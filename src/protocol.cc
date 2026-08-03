@@ -331,6 +331,21 @@ bool Protocol::SendWakeWordDetected(const std::string& wake_word) {
     return SendText(msg);
 }
 
+bool Protocol::SendTextMessage(const std::string& text) {
+    // Same wire format as wake-word detection: the server treats `text` as a
+    // recognized utterance and runs the intent + LLM flow.
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "session_id", session_id_.c_str());
+    cJSON_AddStringToObject(root, "type", "listen");
+    cJSON_AddStringToObject(root, "state", "detect");
+    cJSON_AddStringToObject(root, "text", text.c_str());
+    char* str = cJSON_PrintUnformatted(root);
+    std::string msg(str ? str : "");
+    cJSON_free(str);
+    cJSON_Delete(root);
+    return SendText(msg);
+}
+
 bool Protocol::SendMcpMessage(const std::string& message) {
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "session_id", session_id_.c_str());

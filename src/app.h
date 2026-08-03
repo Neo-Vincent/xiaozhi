@@ -48,6 +48,9 @@ public:
     void StartListening();
     void StopListening();
 
+    // Send a text message to the server (chat). Returns false if not connected.
+    bool SendChatText(const std::string& text);
+
 private:
     void InitAudio();
     void InitProtocol();
@@ -90,6 +93,17 @@ private:
     std::mutex decoder_mutex_;
     std::unique_ptr<OpusCodec> decode_codec_;
     std::vector<int16_t> decode_pcm_;
+
+    // Chat history for the /chat web page. role = "user" / "assistant".
+    struct ChatEntry {
+        std::string role;
+        std::string text;
+    };
+    std::mutex chat_mutex_;
+    std::vector<ChatEntry> chat_history_;
+    // Ring cursor: the last chat_history_.size() - chat_done_ entries are the
+    // assistant's streaming replies not yet fully received.
+    size_t chat_done_ = 0;
 
     bool audio_started_ = false;
 };

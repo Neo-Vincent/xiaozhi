@@ -158,6 +158,9 @@ void App::HandleServerJson(const cJSON* root) {
         const cJSON* text = cJSON_GetObjectItem(root, "text");
         if (cJSON_IsString(text)) {
             fprintf(stderr, "\n[llm] %s\n", text->valuestring);
+            std::lock_guard<std::mutex> lock(chat_mutex_);
+            chat_history_.push_back({"assistant", text->valuestring});
+            chat_done_ = chat_history_.size();
         }
     } else if (t == "system") {
         const cJSON* cmd = cJSON_GetObjectItem(root, "command");
@@ -282,6 +285,21 @@ void App::StopListening() {
     pcm_queue_.clear();
 }
 
+bool App::SendChatText(const std::string& text) {
+    if (protocol_ == nullptr || !protocol_->IsConnected()) {
+        fprintf(stderr, "[chat] not connected to server\n");
+        return false;
+    }
+    // Record the user message, then forward it to the server.
+    {
+        std::lock_guard<std::mutex> lock(chat_mutex_);
+        chat_history_.push_back({"user", text});
+        chat_done_ = chat_history_.size();
+    }
+    fprintf(stderr, "[chat] user: %s\n", text.c_str());
+    return protocol_->SendTextMessage(text);
+}
+
 void App::ProtocolPollLoop() {
     while (running_) {
         if (protocol_ != nullptr) {
@@ -354,6 +372,31 @@ int App::Run() {
                 case DeviceState::kSpeaking: detail = "播报中"; break;
                 case DeviceState::kAborting: detail = "中断中"; break;
             }
+        });
+        config_server_->SetChatSender([this](const std::string& text) {
+            return SendChatText(text);
+        });
+        config_server_->SetChatHistoryProvider([this]() {
+            std::vector<std::pair<std::string, std::string>> out;
+            std::lock_guard<std::mutex> lock(chat_mutex_);
+            for (const auto& e : chat_history_) {
+                out.emplace_back(e.role, e.text);
+            }
+            return out;
+        });
+        config_server_->SetMusicStatusProvider([this]() {
+            if (!media_player_ || !media_player_->Active()) {
+                return std::string();
+            }
+            const char* state = "播放中";
+            if (media_player_->State() == IMediaPlayer::PlayerState::kPaused) {
+                state = "已暂停";
+            }
+            std::string url = media_player_->CurrentUrl();
+            size_t slash = url.find_last_of('/');
+            std::string name = (slash != std::string::npos) ? url.substr(slash + 1) : url;
+            return std::string(state) + " · " + name + " (" +
+                   std::to_string(media_player_->Volume()) + "%)";
         });
         if (http_server_->Start()) {
             fprintf(stderr, "[config] web UI: http://0.0.0.0:%d/\n", config_.http_port);

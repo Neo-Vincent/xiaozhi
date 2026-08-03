@@ -25,12 +25,21 @@ MediaPlayer::~MediaPlayer() {
 
 void MediaPlayer::RingPush(const int16_t* data, size_t samples) {
     std::unique_lock<std::mutex> lock(ring_mutex_);
+    // Apply backpressure: wait until there is room instead of dropping PCM,
+    // so decode stays in sync with playback and the ring never overflows.
+    size_t available = (ring_tail_ + ring_cap_ - ring_head_) % ring_cap_;
+    size_t free_space = ring_cap_ - 1 - available;
+    while (free_space < samples && !abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
+        ring_cv_.wait_for(lock, std::chrono::milliseconds(5));
+        available = (ring_tail_ + ring_cap_ - ring_head_) % ring_cap_;
+        free_space = ring_cap_ - 1 - available;
+    }
+    if (abort_ || state_ == IMediaPlayer::PlayerState::kIdle) {
+        return;
+    }
     for (size_t i = 0; i < samples; i++) {
         ring_[ring_tail_] = data[i];
         ring_tail_ = (ring_tail_ + 1) % ring_cap_;
-        if (ring_tail_ == ring_head_) {
-            ring_head_ = (ring_head_ + 1) % ring_cap_;  // overwrite oldest
-        }
     }
     ring_cv_.notify_all();
 }
@@ -94,15 +103,36 @@ void MediaPlayer::SetVolume(int percent) {
 void MediaPlayer::OutputLoop() {
     const size_t frame = 480;  // 10 ms @ 48 kHz
     std::vector<int16_t> pcm(frame);
+    auto frame_start = std::chrono::steady_clock::now();
     while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
         if (state_ == IMediaPlayer::PlayerState::kPaused) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            frame_start = std::chrono::steady_clock::now();
             continue;
         }
         if (!RingPop(pcm.data(), frame)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            // Ring empty. If the decode loop already ended (state may still be
+            // Playing until we observe it below), wait a bit for it to drain.
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            if (state_ == IMediaPlayer::PlayerState::kIdle) {
+                break;
+            }
             continue;
         }
+        if (audio_ != nullptr) {
+            audio_->Play(pcm.data(), frame);
+        }
+        // Pace output to real time (10 ms per 480 samples @48kHz) so decode
+        // stays in sync even when the audio device is null/headless.
+        auto now = std::chrono::steady_clock::now();
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - frame_start);
+        if (elapsed < std::chrono::milliseconds(10)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10) - elapsed);
+        }
+        frame_start = std::chrono::steady_clock::now();
+    }
+    // Drain any remaining buffered audio after decode finishes.
+    while (!abort_ && RingPop(pcm.data(), frame)) {
         if (audio_ != nullptr) {
             audio_->Play(pcm.data(), frame);
         }

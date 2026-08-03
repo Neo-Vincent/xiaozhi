@@ -88,6 +88,10 @@ public:
     bool SendStopListening();
     bool SendAbortSpeaking(int reason = 0);
     bool SendWakeWordDetected(const std::string& wake_word);
+    // Send text to the server as if it were a recognized utterance. Format:
+    // {"type":"listen","state":"detect","text":"..."}. The server runs the
+    // normal intent + LLM flow and replies with TTS audio.
+    bool SendTextMessage(const std::string& text);
     bool SendMcpMessage(const std::string& message);
 
 private:

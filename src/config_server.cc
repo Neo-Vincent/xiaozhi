@@ -18,6 +18,19 @@ void ConfigServer::SetStatusProvider(
     status_provider_ = std::move(cb);
 }
 
+void ConfigServer::SetChatSender(std::function<bool(const std::string&)> cb) {
+    chat_sender_ = std::move(cb);
+}
+
+void ConfigServer::SetChatHistoryProvider(
+    std::function<std::vector<std::pair<std::string, std::string>>()> cb) {
+    chat_history_provider_ = std::move(cb);
+}
+
+void ConfigServer::SetMusicStatusProvider(std::function<std::string()> cb) {
+    music_status_provider_ = std::move(cb);
+}
+
 void ConfigServer::Attach(HttpServer& server) {
     server.OnGet("/", [this](const HttpRequest& req, HttpResponse& res) {
         HandleIndex(req, res);
@@ -30,6 +43,15 @@ void ConfigServer::Attach(HttpServer& server) {
     });
     server.OnGet("/status", [this](const HttpRequest& req, HttpResponse& res) {
         HandleStatus(req, res);
+    });
+    server.OnGet("/chat", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleChat(req, res);
+    });
+    server.OnPost("/api/chat", [this](const HttpRequest& req, HttpResponse& res) {
+        HandlePostChat(req, res);
+    });
+    server.OnGet("/api/chat", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleGetChatHistory(req, res);
     });
     server.OnGet("/api/status", [this](const HttpRequest& req, HttpResponse& res) {
         (void)req;
@@ -216,6 +238,11 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
         status_provider_(conn_state, session_id, detail);
     }
 
+    std::string music_status;
+    if (music_status_provider_) {
+        music_status = music_status_provider_();
+    }
+
     SystemInfo sys = system_monitor_.Sample();
 
     std::ostringstream html;
@@ -240,6 +267,8 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
          << "<tr><th>客户端 ID</th><td>" << HtmlEscape(cfg_.client_id) << "</td></tr>"
          << "<tr><th>唤醒词</th><td>" << HtmlEscape(cfg_.wake_word) << "</td></tr>"
          << "<tr><th>协议版本</th><td>v" << cfg_.protocol_version << "</td></tr>"
+         << "<tr><th>音乐</th><td>" << HtmlEscape(music_status.empty() ? "未播放" : music_status)
+         << "</td></tr>"
 
          // System info
          << "<tr><th>机型</th><td>" << HtmlEscape(sys.model) << "</td></tr>"
@@ -252,9 +281,87 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
     if (!detail.empty()) {
         html << "<p style=\"color:#888\">" << HtmlEscape(detail) << "</p>";
     }
-    html << "<p><a href=\"/\">返回配置</a> | <a href=\"/status\">刷新</a></p></body></html>";
+    html << "<p><a href=\"/\">返回配置</a> | <a href=\"/chat\">对话</a> | <a href=\"/status\">刷新</a></p></body></html>";
     res.content_type = "text/html; charset=utf-8";
     res.body = html.str();
+}
+
+void ConfigServer::HandleChat(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    std::ostringstream html;
+    html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+         << "<title>小智 对话</title>"
+         << "<style>"
+            "body{font-family:sans-serif;max-width:640px;margin:0 auto;height:100vh;display:flex;"
+            "flex-direction:column;padding:0 12px;box-sizing:border-box}"
+            "#log{flex:1;overflow-y:auto;padding:12px 0}"
+            ".msg{margin:6px 0;padding:10px 12px;border-radius:12px;max-width:80%}"
+            ".user{align-self:flex-end;background:#1E88E5;color:#fff;margin-left:auto}"
+            ".assistant{align-self:flex-start;background:#eee;color:#222}"
+            ".role{font-size:11px;color:#888;margin-bottom:2px}"
+            "form{display:flex;gap:8px;padding:10px 0}"
+            "input{flex:1;padding:10px;border:1px solid #ccc;border-radius:8px;font-size:16px}"
+            "button{padding:10px 18px;border:none;border-radius:8px;background:#1E88E5;color:#fff;"
+            "font-size:16px;cursor:pointer}"
+         << "</style></head><body>"
+         << "<div id=\"log\"></div>"
+         << "<form onsubmit=\"send(event)\"><input id=\"input\" autocomplete=\"off\" "
+            "placeholder=\"输入消息...\"><button>发送</button></form>"
+         << "<script>"
+            "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;')"
+            ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}"
+            "function add(role,text){const log=document.getElementById('log');"
+            "const d=document.createElement('div');d.className='msg '+role;"
+            "d.innerHTML='<div class=\"role\">'+(role==='user'?'我':'小智')+'</div>'+esc(text);"
+            "log.appendChild(d);log.scrollTop=log.scrollHeight;}"
+            "async function load(){const r=await fetch('/api/chat');const j=await r.json();"
+            "const log=document.getElementById('log');log.innerHTML='';"
+            "for(const m of j.messages){add(m.role,m.text);}}"
+            "async function send(e){e.preventDefault();const inp=document.getElementById('input');"
+            "const t=inp.value.trim();if(!t)return;inp.value='';"
+            "const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+            "body:new URLSearchParams({text:t})});await r.json();await load();}"
+            "setInterval(load,2000);load();"
+         << "</script></body></html>";
+    res.content_type = "text/html; charset=utf-8";
+    res.body = html.str();
+}
+
+void ConfigServer::HandlePostChat(const HttpRequest& req, HttpResponse& res) {
+    auto it = req.form.find("text");
+    res.content_type = "application/json";
+    if (it == req.form.end() || it->second.empty()) {
+        res.body = "{\"ok\":false,\"error\":\"empty text\"}";
+        return;
+    }
+    if (!chat_sender_) {
+        res.body = "{\"ok\":false,\"error\":\"chat unavailable\"}";
+        return;
+    }
+    bool ok = chat_sender_(it->second);
+    res.body = ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"not connected\"}";
+}
+
+void ConfigServer::HandleGetChatHistory(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    cJSON* root = cJSON_CreateObject();
+    cJSON* arr = cJSON_CreateArray();
+    if (chat_history_provider_) {
+        auto history = chat_history_provider_();
+        for (const auto& m : history) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "role", m.first.c_str());
+            cJSON_AddStringToObject(item, "text", m.second.c_str());
+            cJSON_AddItemToArray(arr, item);
+        }
+    }
+    cJSON_AddItemToObject(root, "messages", arr);
+    char* str = cJSON_PrintUnformatted(root);
+    res.content_type = "application/json";
+    res.body = str ? str : "{\"messages\":[]}";
+    if (str) cJSON_free(str);
+    cJSON_Delete(root);
 }
 
 }  // namespace xzcli

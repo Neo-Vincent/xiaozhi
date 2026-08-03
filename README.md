@@ -78,8 +78,11 @@ cmake --build build -j$(nproc)
 - `GET  /`           配置页面（HTML 表单：服务器 URL、令牌、设备 ID、唤醒词、协议版本…）
 - `GET  /config`     当前配置（JSON）
 - `POST /config`     保存表单（校验 URL 必须以 `ws://`/`wss://` 开头，自动写入配置文件）
-- `GET  /status`     设备状态页（服务器连接状态、会话 ID、CPU 使用率、内存、运行时间、机型）
+- `GET  /status`     设备状态页（服务器连接状态、会话 ID、**音乐播放状态**、CPU 使用率、内存、运行时间）
 - `GET  /api/status` 设备状态 JSON（`connection`/`session_id`/`cpu_percent`/`mem_percent` 等，供程序调用）
+- `GET  /chat`       对话框聊天页（气泡 UI + 输入框，每 2 秒轮询）
+- `POST /api/chat`   发送文本到服务器（`{"type":"listen","state":"detect","text":"..."}` 格式）
+- `GET  /api/chat`   对话历史 JSON（user/assistant 消息）
 
 保存后的配置写入 `--config-file` 指定的 JSON 文件，下次启动时自动加载；连接服务器失败时
 CLI 会保持运行，方便通过网页修改配置后重启。
@@ -91,6 +94,15 @@ adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. \
   ./xiaozhi_cli --http-port 8080 --config-file /data/local/tmp/xz/config.json --no-audio"
 # 电脑浏览器打开 http://192.168.9.237:8080/
 ```
+
+### 文本对话
+
+`/chat` 页提供一个文字聊天界面：输入文字 → R1 以
+`{"type":"listen","state":"detect","text":"..."}` 发给服务器 → 服务器走意图分析 + LLM 流程，
+回复 TTS 语音（R1 播放），同时 `llm` 文本消息回填到对话历史显示。
+
+> 需要服务器支持该文本入口（把 `state=detect` 的 `text` 当用户语音处理）。若命中服务器
+> `wakeup_words` 且 `enable_greeting:true`，则服务器只回问候语。
 
 ## 单元测试
 
