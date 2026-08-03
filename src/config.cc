@@ -24,7 +24,7 @@ static std::string ReadFile(const std::string& path) {
     return buf;
 }
 
-static bool LoadConfigFile(const std::string& path, Config& cfg) {
+bool LoadConfigFile(const std::string& path, Config& cfg) {
     std::string text = ReadFile(path);
     if (text.empty()) {
         return false;
@@ -63,6 +63,36 @@ static bool LoadConfigFile(const std::string& path, Config& cfg) {
     return true;
 }
 
+bool SaveConfigFile(const std::string& path, const Config& cfg) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "server_url", cfg.server_url.c_str());
+    cJSON_AddStringToObject(root, "token", cfg.token.c_str());
+    cJSON_AddStringToObject(root, "device_id", cfg.device_id.c_str());
+    cJSON_AddStringToObject(root, "client_id", cfg.client_id.c_str());
+    cJSON_AddStringToObject(root, "wake_word_model", cfg.wake_word_model.c_str());
+    cJSON_AddStringToObject(root, "wake_word", cfg.wake_word.c_str());
+    cJSON_AddNumberToObject(root, "protocol_version", cfg.protocol_version);
+    cJSON_AddNumberToObject(root, "sample_rate", cfg.sample_rate);
+    cJSON_AddNumberToObject(root, "frame_duration_ms", cfg.frame_duration_ms);
+    cJSON_AddBoolToObject(root, "use_aec", cfg.use_aec);
+    cJSON_AddBoolToObject(root, "use_audio", cfg.use_audio);
+    cJSON_AddNumberToObject(root, "input_device", cfg.input_device);
+    cJSON_AddNumberToObject(root, "output_device", cfg.output_device);
+    char* str = cJSON_Print(root);
+    bool ok = false;
+    if (str != nullptr) {
+        FILE* f = fopen(path.c_str(), "wb");
+        if (f != nullptr) {
+            fwrite(str, 1, std::strlen(str), f);
+            fclose(f);
+            ok = true;
+        }
+        cJSON_free(str);
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
 void PrintUsage(const char* prog) {
     fprintf(stderr,
             "Usage: %s [options]\n"
@@ -79,6 +109,8 @@ void PrintUsage(const char* prog) {
             "  -f, --frame <ms>         frame duration (default 60)\n"
             "      --no-aec             disable echo cancellation\n"
             "      --no-audio           run without audio devices (protocol test)\n"
+            "      --http-port <port>   start HTTP config server on port (0=off)\n"
+            "      --config-file <path> JSON config file for HTTP persistence\n"
             "  -h, --help               show this help\n"
             "\n"
             "Keys (during a session):\n"
@@ -125,6 +157,7 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             exit(0);
         } else if (arg == "-c" || arg == "--config") {
             config_file = next(arg.c_str());
+            cfg.config_path = config_file;
         } else if (arg == "-u" || arg == "--url") {
             cfg.server_url = next(arg.c_str());
         } else if (arg == "-t" || arg == "--token") {
@@ -147,6 +180,10 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.use_aec = false;
         } else if (arg == "--no-audio") {
             cfg.use_audio = false;
+        } else if (arg == "--http-port") {
+            cfg.http_port = std::atoi(next(arg.c_str()));
+        } else if (arg == "--config-file") {
+            cfg.config_path = next(arg.c_str());
         } else {
             fprintf(stderr, "unknown option: %s\n", arg.c_str());
             PrintUsage(argv[0]);
@@ -156,6 +193,8 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
 
     if (!config_file.empty()) {
         LoadConfigFile(config_file, cfg);
+    } else if (!cfg.config_path.empty()) {
+        LoadConfigFile(cfg.config_path, cfg);
     }
     return true;
 }

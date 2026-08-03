@@ -39,7 +39,16 @@ add_executable(aec_rtl_test aec_rtl_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/aec.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/resampler.cc)
 target_include_directories(aec_rtl_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/webrtc-apm-prefix/include/webrtc-audio-processing-1)
+find_library(WEBRTC_APM_HOST_LIBRARY NAMES webrtc-audio-processing-1
+    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/webrtc-apm-prefix/lib/x86_64-linux-gnu
+          ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/webrtc-apm-prefix/lib)
+if(WEBRTC_APM_HOST_LIBRARY)
+    target_link_libraries(aec_rtl_test PRIVATE ${WEBRTC_APM_HOST_LIBRARY})
+    target_include_directories(aec_rtl_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/webrtc-apm-prefix/include)
+endif()
 
 # Wake word smoke test (optional; needs sherpa-onnx libs)
 find_library(SHERPA_LIBRARY NAMES sherpa-onnx-c-api sherpa-onnx

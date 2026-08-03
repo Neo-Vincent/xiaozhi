@@ -10,6 +10,8 @@
 #include "audio_io.h"
 #include "aec.h"
 #include "config.h"
+#include "config_server.h"
+#include "http_server.h"
 #include "opus_codec.h"
 #include "protocol.h"
 #include "wake_word.h"
@@ -60,6 +62,8 @@ private:
     std::unique_ptr<OpusCodec> decoder_;
     std::unique_ptr<Protocol> protocol_;
     std::unique_ptr<WakeWordEngine> wake_word_;
+    std::unique_ptr<HttpServer> http_server_;
+    std::unique_ptr<ConfigServer> config_server_;
 
     std::atomic<DeviceState> state_{DeviceState::kIdle};
     std::atomic<bool> running_{true};

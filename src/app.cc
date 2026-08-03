@@ -282,6 +282,27 @@ void App::KeyboardLoop() {
 int App::Run() {
     fprintf(stderr, "xiaozhi-cli: server=%s\n", config_.server_url.c_str());
 
+    // Start the HTTP config server first so the device can be configured even
+    // before connecting to the xiaozhi server.
+    if (config_.http_port > 0) {
+        if (config_.config_path.empty()) {
+            config_.config_path = "xiaozhi_config.json";
+        }
+        http_server_ = std::make_unique<HttpServer>(config_.http_port);
+        config_server_ = std::make_unique<ConfigServer>(config_.config_path, config_);
+        config_server_->Attach(*http_server_);
+        config_server_->OnConfigSaved([this](const Config& cfg) {
+            fprintf(stderr, "\n[config] saved by web UI; server_url=%s\n",
+                    cfg.server_url.c_str());
+        });
+        if (http_server_->Start()) {
+            fprintf(stderr, "[config] web UI: http://0.0.0.0:%d/\n", config_.http_port);
+        } else {
+            fprintf(stderr, "[config] failed to bind HTTP port %d\n", config_.http_port);
+            http_server_.reset();
+        }
+    }
+
     InitAudio();
     InitProtocol();
     if (!config_.wake_word_model.empty()) {
@@ -302,7 +323,15 @@ int App::Run() {
 
     if (!protocol_->Connect(config_.server_url, config_.token, config_.device_id,
                             config_.client_id, config_.protocol_version)) {
-        fprintf(stderr, "[app] failed to connect\n");
+        fprintf(stderr, "[app] failed to connect to %s\n", config_.server_url.c_str());
+        fprintf(stderr, "[app] configure the server via the web UI, then restart\n");
+        if (http_server_) {
+            // Keep running to allow remote configuration.
+            while (running_) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            return 0;
+        }
         return 1;
     }
 

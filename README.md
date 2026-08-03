@@ -67,6 +67,30 @@ cmake --build build -j$(nproc)
     -i <client-uuid> -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
 ```
 
+## HTTP 配置服务
+
+内置一个最小 HTTP 服务，用于在设备上配置 xiaozhi 服务器（适合无屏的 R1）：
+
+```sh
+./build/xiaozhi_cli --http-port 8080 --config-file /data/local/tmp/xz/config.json
+```
+
+- `GET  /`       配置页面（HTML 表单：服务器 URL、令牌、设备 ID、唤醒词、协议版本…）
+- `GET  /config` 当前配置（JSON）
+- `POST /config` 保存表单（校验 URL 必须以 `ws://`/`wss://` 开头，自动写入配置文件）
+- `GET  /status` 设备状态页
+
+保存后的配置写入 `--config-file` 指定的 JSON 文件，下次启动时自动加载；连接服务器失败时
+CLI 会保持运行，方便通过网页修改配置后重启。
+
+R1 上示例：
+
+```sh
+adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. \
+  ./xiaozhi_cli --http-port 8080 --config-file /data/local/tmp/xz/config.json --no-audio"
+# 电脑浏览器打开 http://192.168.9.237:8080/
+```
+
 ## 单元测试
 
 ```sh

@@ -19,7 +19,15 @@ struct Config {
     bool use_audio = true;     // set false for headless protocol testing
     int input_device = -1;     // -1 = default
     int output_device = -1;
+    int http_port = 0;         // 0 = HTTP config server disabled
+    std::string config_path;   // JSON config file for HTTP server persistence
 };
+
+// Loads config from a JSON config file into cfg. Returns true if a file was
+// found and parsed.
+bool LoadConfigFile(const std::string& path, Config& cfg);
+// Saves cfg to a JSON config file. Returns true on success.
+bool SaveConfigFile(const std::string& path, const Config& cfg);
 
 // Loads config from CLI args (priority) and a JSON config file (fallback).
 bool LoadConfig(int argc, char** argv, Config& cfg);

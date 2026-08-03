@@ -1,0 +1,199 @@
+#include "config_server.h"
+
+#include <sstream>
+
+#include "cJSON.h"
+
+namespace xzcli {
+
+ConfigServer::ConfigServer(const std::string& config_path, Config& cfg)
+    : config_path_(config_path), cfg_(cfg) {}
+
+void ConfigServer::OnConfigSaved(std::function<void(const Config&)> cb) {
+    on_config_saved_ = std::move(cb);
+}
+
+void ConfigServer::Attach(HttpServer& server) {
+    server.OnGet("/", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleIndex(req, res);
+    });
+    server.OnGet("/config", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleGetConfig(req, res);
+    });
+    server.OnPost("/config", [this](const HttpRequest& req, HttpResponse& res) {
+        HandlePostConfig(req, res);
+    });
+    server.OnGet("/status", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleStatus(req, res);
+    });
+}
+
+void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    std::ostringstream html;
+    html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+         << "<title>xiaozhi-cli 配置</title>"
+         << "<style>body{font-family:sans-serif;max-width:560px;margin:24px auto;"
+            "padding:0 16px;color:#222}label{display:block;margin:10px 0 4px;font-weight:bold}"
+            "input[type=text],input[type=password]{width:100%;padding:8px;box-sizing:border-box}"
+            ".row{display:flex;gap:12px}.row>div{flex:1}"
+            "button{margin-top:16px;padding:10px 18px;font-size:16px;cursor:pointer}"
+            ".hint{color:#888;font-size:12px;margin-top:2px}"
+            "#saved{color:#0a0;display:none;margin-top:12px;font-weight:bold}</style>"
+         << "</head><body>"
+         << "<h2>xiaozhi-cli 配置</h2>"
+         << "<form method=\"POST\" action=\"/config\" onsubmit=\"return save(event)\">";
+
+    auto field = [&](const char* name, const std::string& label, const std::string& value,
+                     const char* hint, bool password = false) {
+        html << "<label for=\"" << name << "\">" << label << "</label>";
+        html << "<input type=\"" << (password ? "password" : "text") << "\" id=\"" << name
+             << "\" name=\"" << name << "\" value=\"" << HtmlEscape(value) << "\"";
+        if (password && !value.empty()) {
+            html << " autocomplete=\"off\"";
+        }
+        html << ">";
+        if (hint) {
+            html << "<div class=\"hint\">" << hint << "</div>";
+        }
+    };
+
+    field("server_url", "服务器地址 (WebSocket URL)", cfg_.server_url,
+          "例如 wss://api.xiaozhi.me/ 或 ws://192.168.1.100:8000/");
+    field("token", "访问令牌 (Token)", cfg_.token, "留空表示无令牌", true);
+    field("device_id", "设备 ID", cfg_.device_id, "服务器用于标识设备（如 MAC）");
+    field("client_id", "客户端 ID (UUID)", cfg_.client_id, "绑定激活用的客户端标识");
+    field("wake_word_model", "唤醒词模型目录", cfg_.wake_word_model,
+          "sherpa-onnx 模型目录路径");
+    field("wake_word", "唤醒词", cfg_.wake_word, "如：你好小智");
+
+    html << "<div class=\"row\">"
+         << "<div>";
+    html << "<label for=\"protocol_version\">协议版本</label>"
+         << "<select id=\"protocol_version\" name=\"protocol_version\">"
+         << "<option value=\"1\"" << (cfg_.protocol_version == 1 ? " selected" : "") << ">v1</option>"
+         << "<option value=\"2\"" << (cfg_.protocol_version == 2 ? " selected" : "") << ">v2</option>"
+         << "<option value=\"3\"" << (cfg_.protocol_version == 3 ? " selected" : "") << ">v3</option>"
+         << "</select></div><div>";
+    html << "<label for=\"frame_duration_ms\">帧长 (ms)</label>"
+         << "<input type=\"text\" id=\"frame_duration_ms\" name=\"frame_duration_ms\" value=\""
+         << cfg_.frame_duration_ms << "\">"
+         << "</div></div>";
+
+    html << "<div class=\"row\"><div>";
+    html << "<label><input type=\"checkbox\" name=\"use_aec\""
+         << (cfg_.use_aec ? " checked" : "") << "> 启用回声抑制 (AEC)</label>";
+    html << "</div><div>";
+    html << "<label><input type=\"checkbox\" name=\"use_audio\""
+         << (cfg_.use_audio ? " checked" : "") << "> 启用音频</label>";
+    html << "</div></div>";
+
+    html << "<button type=\"submit\">保存</button>"
+         << "<div id=\"saved\">已保存</div>"
+         << "<div class=\"hint\" style=\"margin-top:16px\"><a href=\"/status\">状态</a></div>"
+         << "</form>"
+         << "<script>function save(e){e.preventDefault();const f=new FormData(e.target);"
+            "fetch('/config',{method:'POST',body:new URLSearchParams(f)}).then(r=>r.json()).then("
+            "j=>{if(j.ok){const d=document.getElementById('saved');d.style.display='block';"
+            "setTimeout(()=>d.style.display='none',2000);}else{alert(j.error||'保存失败');}});"
+            "return false;}</script>"
+         << "</body></html>";
+    res.content_type = "text/html; charset=utf-8";
+    res.body = html.str();
+}
+
+void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "server_url", cfg_.server_url.c_str());
+    cJSON_AddStringToObject(root, "token", cfg_.token.c_str());
+    cJSON_AddStringToObject(root, "device_id", cfg_.device_id.c_str());
+    cJSON_AddStringToObject(root, "client_id", cfg_.client_id.c_str());
+    cJSON_AddStringToObject(root, "wake_word_model", cfg_.wake_word_model.c_str());
+    cJSON_AddStringToObject(root, "wake_word", cfg_.wake_word.c_str());
+    cJSON_AddNumberToObject(root, "protocol_version", cfg_.protocol_version);
+    cJSON_AddNumberToObject(root, "sample_rate", cfg_.sample_rate);
+    cJSON_AddNumberToObject(root, "frame_duration_ms", cfg_.frame_duration_ms);
+    cJSON_AddBoolToObject(root, "use_aec", cfg_.use_aec);
+    cJSON_AddBoolToObject(root, "use_audio", cfg_.use_audio);
+    char* str = cJSON_Print(root);
+    res.content_type = "application/json";
+    res.body = str ? str : "{}";
+    if (str) cJSON_free(str);
+    cJSON_Delete(root);
+}
+
+void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
+    auto set_str = [&](const char* key) {
+        auto it = req.form.find(key);
+        if (it != req.form.end()) {
+            return it->second;
+        }
+        return std::string();
+    };
+
+    std::string server_url = set_str("server_url");
+    if (!server_url.empty()) {
+        // Basic validation: must start with ws:// or wss://
+        if (server_url.rfind("ws://", 0) != 0 && server_url.rfind("wss://", 0) != 0) {
+            res.status = 400;
+            res.content_type = "application/json";
+            res.body = "{\"ok\":false,\"error\":\"server_url 必须以 ws:// 或 wss:// 开头\"}";
+            return;
+        }
+        cfg_.server_url = server_url;
+    }
+    std::string token = set_str("token");
+    if (req.form.count("token")) cfg_.token = token;
+    std::string device_id = set_str("device_id");
+    if (!device_id.empty()) cfg_.device_id = device_id;
+    std::string client_id = set_str("client_id");
+    if (!client_id.empty()) cfg_.client_id = client_id;
+    std::string wwm = set_str("wake_word_model");
+    if (!wwm.empty()) cfg_.wake_word_model = wwm;
+    std::string ww = set_str("wake_word");
+    if (!ww.empty()) cfg_.wake_word = ww;
+
+    if (req.form.count("protocol_version")) {
+        cfg_.protocol_version = std::atoi(set_str("protocol_version").c_str());
+    }
+    if (req.form.count("frame_duration_ms")) {
+        cfg_.frame_duration_ms = std::atoi(set_str("frame_duration_ms").c_str());
+    }
+    cfg_.use_aec = req.form.count("use_aec") > 0;
+    cfg_.use_audio = req.form.count("use_audio") > 0;
+
+    bool ok = SaveConfigFile(config_path_, cfg_);
+    if (on_config_saved_) {
+        on_config_saved_(cfg_);
+    }
+    res.content_type = "application/json";
+    if (ok) {
+        res.body = "{\"ok\":true}";
+    } else {
+        res.status = 500;
+        res.body = "{\"ok\":false,\"error\":\"写入配置文件失败\"}";
+    }
+}
+
+void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    std::ostringstream html;
+    html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+         << "<title>xiaozhi-cli 状态</title>"
+         << "<style>body{font-family:sans-serif;max-width:560px;margin:24px auto;padding:0 16px}"
+            "table{width:100%;border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px;"
+            "text-align:left}th{width:160px;background:#f5f5f5}</style></head><body>"
+         << "<h2>设备状态</h2><table>"
+         << "<tr><th>服务器</th><td>" << HtmlEscape(cfg_.server_url) << "</td></tr>"
+         << "<tr><th>设备 ID</th><td>" << HtmlEscape(cfg_.device_id) << "</td></tr>"
+         << "<tr><th>客户端 ID</th><td>" << HtmlEscape(cfg_.client_id) << "</td></tr>"
+         << "<tr><th>唤醒词</th><td>" << HtmlEscape(cfg_.wake_word) << "</td></tr>"
+         << "<tr><th>协议版本</th><td>v" << cfg_.protocol_version << "</td></tr>"
+         << "</table><p><a href=\"/\">返回配置</a></p></body></html>";
+    res.content_type = "text/html; charset=utf-8";
+    res.body = html.str();
+}
+
+}  // namespace xzcli
