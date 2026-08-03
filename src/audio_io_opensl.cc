@@ -17,14 +17,6 @@ SLDataFormat_PCM CreatePcmFormat(int sample_rate) {
     format.endianness = SL_BYTEORDER_LITTLEENDIAN;
     return format;
 }
-
-// Playback queue callback: re-enqueue an empty buffer so the queue stays fed.
-SLAndroidSimpleBufferQueueItf g_player_queue = nullptr;
-void PlayerBufferCallback(SLAndroidSimpleBufferQueueItf queue, void* ctx) {
-    (void)ctx;
-    static int16_t dummy[1] = {0};
-    (*queue)->Enqueue(queue, dummy, sizeof(dummy));
-}
 }  // namespace
 
 OpenSlAudioIO::OpenSlAudioIO() = default;
@@ -55,6 +47,9 @@ bool OpenSlAudioIO::Init(int sample_rate, size_t frame_samples) {
 
     rec_bufs_[0].resize(frame_samples_ * 2);
     rec_bufs_[1].resize(frame_samples_ * 2);
+    for (int i = 0; i < kNumPlayBufs; i++) {
+        play_bufs_[i].resize(frame_samples_);
+    }
     if (!InitRecorder()) {
         return false;
     }
@@ -96,7 +91,6 @@ bool OpenSlAudioIO::InitRecorder() {
         fprintf(stderr, "[opensl] GetInterface record queue failed\n");
         return false;
     }
-
     res = (*recorder_queue_)->RegisterCallback(recorder_queue_, &RecorderCallback, this);
     if (res != SL_RESULT_SUCCESS) {
         fprintf(stderr, "[opensl] RegisterCallback recorder failed\n");
@@ -107,7 +101,7 @@ bool OpenSlAudioIO::InitRecorder() {
 
 bool OpenSlAudioIO::InitPlayer() {
     SLDataFormat_PCM format = CreatePcmFormat(sample_rate_);
-    SLDataLocator_AndroidSimpleBufferQueue locator = {SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 1};
+    SLDataLocator_AndroidSimpleBufferQueue locator = {SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2};
     SLDataSource source = {&locator, &format};
 
     SLDataLocator_OutputMix output_mix_loc = {SL_DATALOCATOR_OUTPUTMIX, nullptr};
@@ -147,7 +141,7 @@ bool OpenSlAudioIO::InitPlayer() {
         fprintf(stderr, "[opensl] GetInterface player queue failed\n");
         return false;
     }
-    res = (*player_queue_)->RegisterCallback(player_queue_, &PlayerBufferCallback, this);
+    res = (*player_queue_)->RegisterCallback(player_queue_, &PlayerCallback, this);
     if (res != SL_RESULT_SUCCESS) {
         fprintf(stderr, "[opensl] RegisterCallback player failed\n");
         return false;
@@ -167,6 +161,58 @@ void OpenSlAudioIO::RecorderCallback(SLAndroidSimpleBufferQueueItf queue, void* 
     self->rec_idx_ ^= 1;
     (*queue)->Enqueue(queue, self->rec_bufs_[self->rec_idx_].data(),
                       static_cast<SLuint32>(self->frame_samples_ * sizeof(int16_t)));
+}
+
+// Player callback: the oldest queued buffer finished playing; free it and pump
+// the next pending chunk into the device queue.
+void OpenSlAudioIO::PlayerCallback(SLAndroidSimpleBufferQueueItf queue, void* ctx) {
+    (void)queue;
+    auto* self = static_cast<OpenSlAudioIO*>(ctx);
+    {
+        std::lock_guard<std::mutex> lock(self->play_mutex_);
+        if (!self->queued_idx_.empty()) {
+            int idx = self->queued_idx_.front();
+            self->queued_idx_.pop_front();
+            self->play_buf_in_use_[idx] = false;
+        }
+    }
+    self->PumpPlayback();
+}
+
+// Fill the device queue from play_pending_ as long as free buffers exist.
+void OpenSlAudioIO::PumpPlayback() {
+    std::lock_guard<std::mutex> lock(play_mutex_);
+    if (!running_ || player_queue_ == nullptr) {
+        return;
+    }
+    while (!play_pending_.empty()) {
+        if (queued_idx_.size() >= static_cast<size_t>(kNumPlayBufs)) {
+            return;
+        }
+        int free_idx = -1;
+        for (int i = 0; i < kNumPlayBufs; i++) {
+            if (!play_buf_in_use_[i]) {
+                free_idx = i;
+                break;
+            }
+        }
+        if (free_idx < 0) {
+            return;
+        }
+        std::vector<int16_t>& buf = play_bufs_[free_idx];
+        buf.clear();
+        size_t take = std::min(frame_samples_, play_pending_.size());
+        buf.insert(buf.end(), play_pending_.begin(), play_pending_.begin() + take);
+        play_pending_.erase(play_pending_.begin(), play_pending_.begin() + take);
+        play_buf_in_use_[free_idx] = true;
+        SLresult res = (*player_queue_)->Enqueue(
+            player_queue_, buf.data(), static_cast<SLuint32>(take * sizeof(int16_t)));
+        if (res != SL_RESULT_SUCCESS) {
+            play_buf_in_use_[free_idx] = false;
+            return;
+        }
+        queued_idx_.push_back(free_idx);
+    }
 }
 
 bool OpenSlAudioIO::Start() {
@@ -199,6 +245,36 @@ bool OpenSlAudioIO::Start() {
     return true;
 }
 
+bool OpenSlAudioIO::Play(const int16_t* data, size_t samples) {
+    if (!running_ || data == nullptr || samples == 0) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(play_mutex_);
+        play_pending_.insert(play_pending_.end(), data, data + samples);
+        // Cap pending to avoid unbounded growth (keep last ~1s).
+        const size_t max_pending = frame_samples_ * 32;
+        if (play_pending_.size() > max_pending) {
+            play_pending_.erase(play_pending_.begin(),
+                                play_pending_.begin() + (play_pending_.size() - max_pending));
+        }
+    }
+    PumpPlayback();
+    return true;
+}
+
+void OpenSlAudioIO::FlushPlayback() {
+    std::lock_guard<std::mutex> lock(play_mutex_);
+    play_pending_.clear();
+    queued_idx_.clear();
+    for (int i = 0; i < kNumPlayBufs; i++) {
+        play_buf_in_use_[i] = false;
+    }
+    if (player_queue_ != nullptr) {
+        (*player_queue_)->Clear(player_queue_);
+    }
+}
+
 void OpenSlAudioIO::Stop() {
     running_ = false;
     if (recorder_ != nullptr) {
@@ -218,26 +294,6 @@ void OpenSlAudioIO::Stop() {
     if (engine_obj_ != nullptr) {
         (*engine_obj_)->Destroy(engine_obj_);
         engine_obj_ = nullptr;
-    }
-}
-
-bool OpenSlAudioIO::Play(const int16_t* data, size_t samples) {
-    std::lock_guard<std::mutex> lock(play_mutex_);
-    if (player_queue_ == nullptr) {
-        return false;
-    }
-    // Clear any queued dummy samples first to avoid pop artifacts.
-    (*player_queue_)->Clear(player_queue_);
-    play_buf_.assign(data, data + samples);
-    SLresult res = (*player_queue_)->Enqueue(player_queue_, play_buf_.data(),
-                                             static_cast<SLuint32>(samples * sizeof(int16_t)));
-    return res == SL_RESULT_SUCCESS;
-}
-
-void OpenSlAudioIO::FlushPlayback() {
-    std::lock_guard<std::mutex> lock(play_mutex_);
-    if (player_queue_ != nullptr) {
-        (*player_queue_)->Clear(player_queue_);
     }
 }
 

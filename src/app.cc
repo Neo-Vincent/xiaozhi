@@ -12,6 +12,13 @@
 #include "mcp/media_player_impl.h"
 #include "mcp/tools/music_tool.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#define XZLOG(...) __android_log_print(ANDROID_LOG_INFO, "xzcli", __VA_ARGS__)
+#else
+#define XZLOG(...) fprintf(stderr, __VA_ARGS__)
+#endif
+
 namespace xzcli {
 
 App::App(const Config& config) : config_(config) {}
@@ -38,6 +45,9 @@ void App::InitAudio() {
         return;
     }
     audio_ = CreateAudioIO();
+    if (!config_.input_device.empty() || !config_.output_device.empty()) {
+        audio_->SetDevices(config_.input_device, config_.output_device);
+    }
     if (!audio_->Init(config_.sample_rate, config_.sample_rate * config_.frame_duration_ms / 1000)) {
         fprintf(stderr, "[app] audio init failed; running without audio\n");
         audio_.reset();
@@ -64,21 +74,38 @@ void App::InitAudio() {
         encoder_.reset();
     }
     decode_codec_ = std::make_unique<OpusCodec>();
+    // Initialize the decode codec; the server may negotiate a different
+    // downlink sample rate, so (re)initialize on server hello if needed.
+    if (!decode_codec_->InitDecoder(config_.sample_rate)) {
+        XZLOG("[app] opus decoder init failed (%d Hz)", config_.sample_rate);
+    }
 }
 
 void App::InitProtocol() {
     protocol_ = std::make_unique<Protocol>();
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
         if (!audio_) {
+            XZLOG("[app] incoming audio but audio_=null, dropping (len=%zu)",
+                  packet->payload.size());
             return;  // headless mode: drop audio
         }
         std::lock_guard<std::mutex> lock(decoder_mutex_);
+        // Re-init the decoder if the server changed the downlink sample rate.
+        if (packet->sample_rate > 0 &&
+            packet->sample_rate != decode_codec_->decoder_sample_rate()) {
+            if (!decode_codec_->InitDecoder(packet->sample_rate)) {
+                XZLOG("[app] re-init decoder failed @ %d Hz", packet->sample_rate);
+                return;
+            }
+        }
         if (!decode_codec_->Decode(packet->payload.data(), packet->payload.size(), decode_pcm_)) {
+            XZLOG("[app] opus decode failed (len=%zu)", packet->payload.size());
             return;
         }
         if (decode_pcm_.empty()) {
             return;
         }
+        XZLOG("[app] decoded %zu samples -> audio_->Play", decode_pcm_.size());
         audio_->Play(decode_pcm_.data(), decode_pcm_.size());
         // Feed far-end signal to AEC so it can cancel the echo.
         if (aec_) {

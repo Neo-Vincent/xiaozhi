@@ -71,6 +71,8 @@ OPENSSL_SSL="$ROOT/third_party/openssl-android/$ABI/lib/libssl.a"
 OPENSSL_CRYPTO="$ROOT/third_party/openssl-android/$ABI/lib/libcrypto.a"
 MAD_INC="$ROOT/third_party/mad-android/$ABI/include"
 MAD_LIB="$ROOT/third_party/mad-android/$ABI/lib/libmad.a"
+ALSA_INC="$ROOT/third_party/alsa-prefix/include"
+ALSA_LIB="$ROOT/third_party/alsa-prefix/lib/libasound.so"
 
 # Build libmad for ARM if missing.
 if [ ! -f "$MAD_LIB" ]; then
@@ -106,7 +108,9 @@ cmake -S "$ROOT/android" -B "$CMAKE_OUT" \
     -DXZ_OPENSSL_SSL_LIB="$OPENSSL_SSL" \
     -DXZ_OPENSSL_CRYPTO_LIB="$OPENSSL_CRYPTO" \
     -DXZ_MAD_INCLUDE="$MAD_INC" \
-    -DXZ_MAD_LIB="$MAD_LIB"
+    -DXZ_MAD_LIB="$MAD_LIB" \
+    -DXZ_ALSA_INCLUDE="$ALSA_INC" \
+    -DXZ_ALSA_LIB="$ALSA_LIB"
 cmake --build "$CMAKE_OUT" -j"$(nproc)"
 cp "$CMAKE_OUT/libxiaozhi.so" "$LIB_OUT/"
 

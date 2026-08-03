@@ -27,6 +27,10 @@ public:
     void Stop() override;
     bool Play(const int16_t* data, size_t samples) override;
     void FlushPlayback() override;
+    void SetDevices(const std::string& capture, const std::string& playback) override {
+        capture_device_ = capture;
+        playback_device_ = playback;
+    }
 
 private:
     void CaptureLoop();
@@ -44,6 +48,8 @@ private:
     // Hardware capture/playback rate (may differ from app sample_rate_).
     int capture_hw_rate_ = 0;
     int playback_hw_rate_ = 0;
+    std::string capture_device_;
+    std::string playback_device_;
     Resampler capture_resampler_;
     Resampler playback_resampler_;
     std::vector<int16_t> playback_resample_buf_;

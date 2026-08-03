@@ -16,17 +16,17 @@ set(SOURCES
     ${XZ_SRC_DIR}/config_server.cc
     ${XZ_SRC_DIR}/http_server.cc
     ${XZ_SRC_DIR}/system_info.cc
-    ${XZ_SRC_DIR}/mcp/mcp_server.cc
-    ${XZ_SRC_DIR}/mcp/http_stream.cc
-    ${XZ_SRC_DIR}/mcp/media_player_impl.cc
-    ${XZ_SRC_DIR}/mcp/tools/music_tool.cc
     ${XZ_SRC_DIR}/websocket.cc
     ${XZ_SRC_DIR}/protocol.cc
     ${XZ_SRC_DIR}/opus_codec.cc
     ${XZ_SRC_DIR}/aec.cc
     ${XZ_SRC_DIR}/resampler.cc
     ${XZ_SRC_DIR}/audio_io.cc
-    ${XZ_SRC_DIR}/audio_io_opensl.cc
+    ${XZ_SRC_DIR}/audio_io_alsa.cc
+    ${XZ_SRC_DIR}/mcp/mcp_server.cc
+    ${XZ_SRC_DIR}/mcp/http_stream.cc
+    ${XZ_SRC_DIR}/mcp/media_player_impl.cc
+    ${XZ_SRC_DIR}/mcp/tools/music_tool.cc
     ${XZ_SRC_DIR}/wake_word_sherpa.cc
     ${XZ_SRC_DIR}/xz_jni.cc
     ${XZ_SRC_DIR}/../third_party/cJSON/cJSON.c
@@ -43,7 +43,12 @@ target_include_directories(xiaozhi PRIVATE
     ${XZ_SHERPA_INCLUDE}
 )
 
-target_compile_definitions(xiaozhi PRIVATE XZ_USE_OPENSL_BACKEND)
+target_compile_definitions(xiaozhi PRIVATE XZ_USE_ALSA_BACKEND)
+
+# ALSA for direct /dev/snd access (the R1 exposes world-accessible ALSA devices;
+# OpenSL ES does not route reliably on this Rockchip ROM).
+target_include_directories(xiaozhi PRIVATE ${XZ_ALSA_INCLUDE})
+target_link_libraries(xiaozhi PRIVATE ${XZ_ALSA_LIB})
 
 # OpenSSL 3.x (static, built by scripts/build_android.sh for ARMv7).
 target_include_directories(xiaozhi PRIVATE ${XZ_OPENSSL_INCLUDE})
@@ -58,7 +63,6 @@ if(XZ_MAD_INCLUDE AND XZ_MAD_LIB)
 endif()
 
 target_link_libraries(xiaozhi PRIVATE
-    ${OPENSL_LIB}
     ${LOG_LIB}
     ${XZ_OPUS_LIB}
     ${XZ_WEBRTC_APM_LIB}

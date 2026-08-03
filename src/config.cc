@@ -59,6 +59,10 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsBool(v)) cfg.use_aec = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "use_audio");
     if (cJSON_IsBool(v)) cfg.use_audio = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "input_device");
+    if (cJSON_IsString(v)) cfg.input_device = v->valuestring;
+    v = cJSON_GetObjectItem(root, "output_device");
+    if (cJSON_IsString(v)) cfg.output_device = v->valuestring;
     cJSON_Delete(root);
     return true;
 }
@@ -76,8 +80,8 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddNumberToObject(root, "frame_duration_ms", cfg.frame_duration_ms);
     cJSON_AddBoolToObject(root, "use_aec", cfg.use_aec);
     cJSON_AddBoolToObject(root, "use_audio", cfg.use_audio);
-    cJSON_AddNumberToObject(root, "input_device", cfg.input_device);
-    cJSON_AddNumberToObject(root, "output_device", cfg.output_device);
+    cJSON_AddStringToObject(root, "input_device", cfg.input_device.c_str());
+    cJSON_AddStringToObject(root, "output_device", cfg.output_device.c_str());
     char* str = cJSON_Print(root);
     bool ok = false;
     if (str != nullptr) {

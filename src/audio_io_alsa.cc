@@ -77,13 +77,13 @@ bool AlsaAudioIO::Init(int sample_rate, size_t frame_samples) {
     frame_samples_ = frame_samples;
     play_buffer_.reserve(frame_samples * 64);
 
-    // Device names via env vars. On the Phicomm R1:
-    //   capture:  "plughw:1,0" (RK_MA4 4-mic array, 48 kHz) or
-    //             "AndroidCapture" (card 2)
-    //   playback: "AndroidPlayback_Speaker_normal" (card 2, AK7755 speaker)
-    // Set XIAOZHI_ALSA_CAPTURE / XIAOZHI_ALSA_PLAYBACK accordingly.
-    const char* capture_name = getenv("XIAOZHI_ALSA_CAPTURE");
-    const char* playback_name = getenv("XIAOZHI_ALSA_PLAYBACK");
+    // Device names via env vars or SetDevices(). On the Phicomm R1:
+    //   capture:  "plughw:1,0" (RK_MA4 4-mic array, 48 kHz) or "AndroidCapture"
+    //   playback: "plughw:2,0" (AK7755 speaker)
+    const char* capture_env = getenv("XIAOZHI_ALSA_CAPTURE");
+    const char* playback_env = getenv("XIAOZHI_ALSA_PLAYBACK");
+    const char* capture_name = capture_env ? capture_env : capture_device_.c_str();
+    const char* playback_name = playback_env ? playback_env : playback_device_.c_str();
     const char* cap_rate = getenv("XIAOZHI_ALSA_CAPTURE_RATE");
     const char* play_rate = getenv("XIAOZHI_ALSA_PLAYBACK_RATE");
 

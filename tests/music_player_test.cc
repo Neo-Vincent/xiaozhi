@@ -31,6 +31,7 @@ public:
         return true;
     }
     void FlushPlayback() override {}
+    void SetDevices(const std::string&, const std::string&) override {}
     std::vector<int16_t> played_;
 };
 

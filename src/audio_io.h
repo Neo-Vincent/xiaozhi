@@ -38,6 +38,10 @@ public:
     // Clear pending playback audio (e.g. on abort).
     virtual void FlushPlayback() = 0;
 
+    // Optionally set explicit capture/playback device names before Init().
+    // ALSA backend uses these directly (e.g. "plughw:1,0" / "plughw:2,0").
+    virtual void SetDevices(const std::string& capture, const std::string& playback) = 0;
+
     int sample_rate() const { return sample_rate_; }
     size_t frame_samples() const { return frame_samples_; }
 

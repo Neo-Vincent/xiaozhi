@@ -32,6 +32,9 @@ void EngineMain(std::string config_path, int http_port) {
     cfg.config_path = config_path;
     cfg.http_port = http_port;
     cfg.use_keyboard = false;  // embedded in an Android app; no console
+    // R1 defaults: 4-mic array (card 1) capture, AK7755 speaker (card 2) output.
+    cfg.input_device = "plughw:1,0";
+    cfg.output_device = "plughw:2,0";
     // Load persisted config if present; fall back to defaults.
     xzcli::LoadConfigFile(config_path, cfg);
     if (cfg.client_id.empty()) {
