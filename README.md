@@ -75,10 +75,11 @@ cmake --build build -j$(nproc)
 ./build/xiaozhi_cli --http-port 8080 --config-file /data/local/tmp/xz/config.json
 ```
 
-- `GET  /`       配置页面（HTML 表单：服务器 URL、令牌、设备 ID、唤醒词、协议版本…）
-- `GET  /config` 当前配置（JSON）
-- `POST /config` 保存表单（校验 URL 必须以 `ws://`/`wss://` 开头，自动写入配置文件）
-- `GET  /status` 设备状态页
+- `GET  /`           配置页面（HTML 表单：服务器 URL、令牌、设备 ID、唤醒词、协议版本…）
+- `GET  /config`     当前配置（JSON）
+- `POST /config`     保存表单（校验 URL 必须以 `ws://`/`wss://` 开头，自动写入配置文件）
+- `GET  /status`     设备状态页（服务器连接状态、会话 ID、CPU 使用率、内存、运行时间、机型）
+- `GET  /api/status` 设备状态 JSON（`connection`/`session_id`/`cpu_percent`/`mem_percent` 等，供程序调用）
 
 保存后的配置写入 `--config-file` 指定的 JSON 文件，下次启动时自动加载；连接服务器失败时
 CLI 会保持运行，方便通过网页修改配置后重启。

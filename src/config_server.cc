@@ -13,6 +13,11 @@ void ConfigServer::OnConfigSaved(std::function<void(const Config&)> cb) {
     on_config_saved_ = std::move(cb);
 }
 
+void ConfigServer::SetStatusProvider(
+    std::function<void(std::string&, std::string&, std::string&)> cb) {
+    status_provider_ = std::move(cb);
+}
+
 void ConfigServer::Attach(HttpServer& server) {
     server.OnGet("/", [this](const HttpRequest& req, HttpResponse& res) {
         HandleIndex(req, res);
@@ -25,6 +30,31 @@ void ConfigServer::Attach(HttpServer& server) {
     });
     server.OnGet("/status", [this](const HttpRequest& req, HttpResponse& res) {
         HandleStatus(req, res);
+    });
+    server.OnGet("/api/status", [this](const HttpRequest& req, HttpResponse& res) {
+        (void)req;
+        std::string conn_state, session_id, detail;
+        if (status_provider_) {
+            status_provider_(conn_state, session_id, detail);
+        }
+        SystemInfo sys = system_monitor_.Sample();
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "server_url", cfg_.server_url.c_str());
+        cJSON_AddStringToObject(root, "connection", conn_state.c_str());
+        cJSON_AddStringToObject(root, "session_id", session_id.c_str());
+        cJSON_AddStringToObject(root, "device_id", cfg_.device_id.c_str());
+        cJSON_AddStringToObject(root, "detail", detail.c_str());
+        cJSON_AddNumberToObject(root, "cpu_percent", sys.cpu_percent);
+        cJSON_AddNumberToObject(root, "mem_used_mb", sys.mem_used_mb);
+        cJSON_AddNumberToObject(root, "mem_total_mb", sys.mem_total_mb);
+        cJSON_AddNumberToObject(root, "mem_percent", sys.mem_percent);
+        cJSON_AddNumberToObject(root, "uptime_hours", sys.uptime_hours);
+        cJSON_AddStringToObject(root, "model", sys.model.c_str());
+        char* str = cJSON_Print(root);
+        res.content_type = "application/json";
+        res.body = str ? str : "{}";
+        if (str) cJSON_free(str);
+        cJSON_Delete(root);
     });
 }
 
@@ -179,19 +209,50 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
 
 void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
     (void)req;
+    std::string conn_state = "未连接";
+    std::string session_id;
+    std::string detail;
+    if (status_provider_) {
+        status_provider_(conn_state, session_id, detail);
+    }
+
+    SystemInfo sys = system_monitor_.Sample();
+
     std::ostringstream html;
     html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
          << "<title>xiaozhi-cli 状态</title>"
          << "<style>body{font-family:sans-serif;max-width:560px;margin:24px auto;padding:0 16px}"
             "table{width:100%;border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px;"
-            "text-align:left}th{width:160px;background:#f5f5f5}</style></head><body>"
+            "text-align:left}th{width:160px;background:#f5f5f5}"
+            ".ok{color:#0a0;font-weight:bold}.bad{color:#c00;font-weight:bold}"
+            ".meter{background:#eee;border-radius:4px;height:14px;overflow:hidden;width:100%}"
+            ".meter>span{display:block;height:100%}</style></head><body>"
          << "<h2>设备状态</h2><table>"
+
+         // Connection status
+         << "<tr><th>服务器连接</th><td>"
+         << (conn_state == "已连接" ? "<span class=\"ok\">已连接</span>"
+                                     : "<span class=\"bad\">" + HtmlEscape(conn_state) + "</span>")
+         << "</td></tr>"
          << "<tr><th>服务器</th><td>" << HtmlEscape(cfg_.server_url) << "</td></tr>"
+         << "<tr><th>会话 ID</th><td>" << HtmlEscape(session_id) << "</td></tr>"
          << "<tr><th>设备 ID</th><td>" << HtmlEscape(cfg_.device_id) << "</td></tr>"
          << "<tr><th>客户端 ID</th><td>" << HtmlEscape(cfg_.client_id) << "</td></tr>"
          << "<tr><th>唤醒词</th><td>" << HtmlEscape(cfg_.wake_word) << "</td></tr>"
          << "<tr><th>协议版本</th><td>v" << cfg_.protocol_version << "</td></tr>"
-         << "</table><p><a href=\"/\">返回配置</a></p></body></html>";
+
+         // System info
+         << "<tr><th>机型</th><td>" << HtmlEscape(sys.model) << "</td></tr>"
+         << "<tr><th>CPU 使用率</th><td>" << sys.cpu_percent << " %</td></tr>"
+         << "<tr><th>内存</th><td>" << sys.mem_used_mb << " / " << sys.mem_total_mb
+         << " MB (" << sys.mem_percent << " %)</td></tr>"
+         << "<tr><th>运行时间</th><td>" << sys.uptime_hours << " 小时</td></tr>"
+         << "</table>";
+
+    if (!detail.empty()) {
+        html << "<p style=\"color:#888\">" << HtmlEscape(detail) << "</p>";
+    }
+    html << "<p><a href=\"/\">返回配置</a> | <a href=\"/status\">刷新</a></p></body></html>";
     res.content_type = "text/html; charset=utf-8";
     res.body = html.str();
 }

@@ -96,6 +96,7 @@ set(XZ_SOURCES
     src/config.cc
     src/config_server.cc
     src/http_server.cc
+    src/system_info.cc
     src/websocket.cc
     src/protocol.cc
     src/opus_codec.cc

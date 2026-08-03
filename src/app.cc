@@ -298,6 +298,22 @@ int App::Run() {
             fprintf(stderr, "\n[config] saved by web UI; server_url=%s\n",
                     cfg.server_url.c_str());
         });
+        config_server_->SetStatusProvider([this](std::string& conn, std::string& sid,
+                                                 std::string& detail) {
+            if (protocol_ != nullptr && protocol_->IsConnected()) {
+                conn = "已连接";
+                sid = protocol_->session_id();
+            } else {
+                conn = "未连接";
+            }
+            switch (state_.load()) {
+                case DeviceState::kIdle: detail = "空闲"; break;
+                case DeviceState::kConnecting: detail = "连接中"; break;
+                case DeviceState::kListening: detail = "聆听中"; break;
+                case DeviceState::kSpeaking: detail = "播报中"; break;
+                case DeviceState::kAborting: detail = "中断中"; break;
+            }
+        });
         if (http_server_->Start()) {
             fprintf(stderr, "[config] web UI: http://0.0.0.0:%d/\n", config_.http_port);
         } else {

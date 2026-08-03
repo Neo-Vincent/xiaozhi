@@ -15,6 +15,7 @@ set(SOURCES
     ${XZ_SRC_DIR}/config.cc
     ${XZ_SRC_DIR}/config_server.cc
     ${XZ_SRC_DIR}/http_server.cc
+    ${XZ_SRC_DIR}/system_info.cc
     ${XZ_SRC_DIR}/websocket.cc
     ${XZ_SRC_DIR}/protocol.cc
     ${XZ_SRC_DIR}/opus_codec.cc
