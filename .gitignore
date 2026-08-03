@@ -1,0 +1,27 @@
+# Build artifacts
+build/
+build-*/
+*.o
+*.a
+*.so
+
+# Third-party sources fetched by scripts
+third_party/sherpa-x64/
+third_party/sherpa-android/
+third_party/sherpa-112/
+third_party/sherpa-prefix/
+third_party/opus-src/
+third_party/opus-android/
+third_party/openssl-src/
+third_party/openssl-android/
+third_party/webrtc-audio-processing/
+third_party/webrtc-apm-build/
+third_party/webrtc-apm-prefix/
+third_party/webrtc-apm-android/
+third_party/local-prefix/
+third_party/alsa-prefix/
+
+# Model files are large; download via scripts/fetch_models.sh
+models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/*.onnx
+models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/tokens.txt
+models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/test_wavs/

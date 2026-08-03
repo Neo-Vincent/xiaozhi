@@ -1,0 +1,59 @@
+# Protocol / Opus unit tests (host).
+cmake_minimum_required(VERSION 3.16)
+project(xiaozhi_cli_tests C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+
+find_package(Threads REQUIRED)
+
+find_path(OPUS_INCLUDE_DIR opus.h
+    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/local-prefix/include)
+find_library(OPUS_LIBRARY opus
+    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/local-prefix/lib)
+if(NOT OPUS_INCLUDE_DIR OR NOT OPUS_LIBRARY)
+    message(FATAL_ERROR "libopus not found")
+endif()
+
+add_executable(protocol_test protocol_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/opus_codec.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON/cJSON.c)
+target_include_directories(protocol_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON
+    ${OPUS_INCLUDE_DIR})
+target_link_libraries(protocol_test PRIVATE ${OPUS_LIBRARY})
+
+add_executable(resampler_test resampler_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/resampler.cc)
+target_include_directories(resampler_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+enable_testing()
+add_test(NAME protocol_test COMMAND protocol_test)
+add_test(NAME resampler_test COMMAND resampler_test)
+
+# AEC echo-suppression test (requires webrtc-audio-processing; run on host with
+# captured mic+ref files, or on the R1 with echo_cap.raw + ref.raw).
+add_executable(aec_rtl_test aec_rtl_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/aec.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/resampler.cc)
+target_include_directories(aec_rtl_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+# Wake word smoke test (optional; needs sherpa-onnx libs)
+find_library(SHERPA_LIBRARY NAMES sherpa-onnx-c-api sherpa-onnx
+    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/sherpa-prefix/lib)
+find_path(SHERPA_INCLUDE_DIR c-api/c-api.h
+    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/sherpa-onnx)
+if(SHERPA_LIBRARY AND SHERPA_INCLUDE_DIR)
+    add_executable(wake_word_test wake_word_test.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/wake_word_sherpa.cc)
+    target_include_directories(wake_word_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../third_party
+        ${SHERPA_INCLUDE_DIR})
+    target_link_libraries(wake_word_test PRIVATE ${SHERPA_LIBRARY})
+    add_test(NAME wake_word_test COMMAND wake_word_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/../models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01)
+endif()

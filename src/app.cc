@@ -1,0 +1,325 @@
+#include "app.h"
+
+#include <termios.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+
+#include "cJSON.h"
+
+namespace xzcli {
+
+App::App(const Config& config) : config_(config) {}
+
+App::~App() {
+    running_ = false;
+    if (poll_thread_.joinable()) poll_thread_.join();
+    if (keyboard_thread_.joinable()) keyboard_thread_.join();
+    if (encoder_thread_.joinable()) encoder_thread_.join();
+    if (audio_) {
+        audio_->Stop();
+    }
+}
+
+void App::SetState(DeviceState s) {
+    state_ = s;
+    const char* names[] = {"idle", "connecting", "listening", "speaking", "aborting"};
+    fprintf(stderr, "\r[state] %s\n", names[static_cast<int>(s)]);
+}
+
+void App::InitAudio() {
+    if (!config_.use_audio) {
+        fprintf(stderr, "[app] audio disabled; running headless\n");
+        return;
+    }
+    audio_ = CreateAudioIO();
+    if (!audio_->Init(config_.sample_rate, config_.sample_rate * config_.frame_duration_ms / 1000)) {
+        fprintf(stderr, "[app] audio init failed\n");
+        exit(1);
+    }
+    audio_->SetCaptureCallback([this](const int16_t* data, size_t samples) {
+        AudioCaptureHandler(data, samples);
+    });
+
+    if (config_.use_aec) {
+        aec_ = std::make_unique<Aec>();
+        if (!aec_->Init(config_.sample_rate, config_.frame_duration_ms)) {
+            fprintf(stderr, "[app] AEC3 init failed; continuing without AEC\n");
+            aec_.reset();
+        } else {
+            fprintf(stderr, "[app] AEC3 enabled (%d Hz, %d ms)\n", config_.sample_rate,
+                    config_.frame_duration_ms);
+        }
+    }
+
+    encoder_ = std::make_unique<OpusCodec>();
+    if (!encoder_->InitEncoder(config_.sample_rate, config_.frame_duration_ms)) {
+        fprintf(stderr, "[app] opus encoder init failed\n");
+        exit(1);
+    }
+    decode_codec_ = std::make_unique<OpusCodec>();
+}
+
+void App::InitProtocol() {
+    protocol_ = std::make_unique<Protocol>();
+    protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
+        if (!audio_) {
+            return;  // headless mode: drop audio
+        }
+        std::lock_guard<std::mutex> lock(decoder_mutex_);
+        if (!decode_codec_->Decode(packet->payload.data(), packet->payload.size(), decode_pcm_)) {
+            return;
+        }
+        if (decode_pcm_.empty()) {
+            return;
+        }
+        audio_->Play(decode_pcm_.data(), decode_pcm_.size());
+        // Feed far-end signal to AEC so it can cancel the echo.
+        if (aec_) {
+            for (size_t off = 0; off + aec_->frame_samples() <= decode_pcm_.size();
+                 off += aec_->frame_samples()) {
+                aec_->ProcessRender(decode_pcm_.data() + off, aec_->frame_samples());
+            }
+        }
+    });
+    protocol_->OnIncomingJson([this](const cJSON* root) { HandleServerJson(root); });
+    protocol_->OnDisconnected([this]() {
+        fprintf(stderr, "\n[app] disconnected from server\n");
+        SetState(DeviceState::kIdle);
+    });
+}
+
+void App::HandleServerJson(const cJSON* root) {
+    const cJSON* type = cJSON_GetObjectItem(root, "type");
+    if (type == nullptr || !cJSON_IsString(type)) {
+        return;
+    }
+    std::string t = type->valuestring;
+    if (t == "tts") {
+        const cJSON* st = cJSON_GetObjectItem(root, "state");
+        if (st != nullptr && cJSON_IsString(st)) {
+            if (std::strcmp(st->valuestring, "start") == 0) {
+                SetState(DeviceState::kSpeaking);
+            } else if (std::strcmp(st->valuestring, "stop") == 0) {
+                SetState(DeviceState::kIdle);
+            }
+        }
+    } else if (t == "stt") {
+        const cJSON* text = cJSON_GetObjectItem(root, "text");
+        if (cJSON_IsString(text)) {
+            fprintf(stderr, "\n[asr] %s\n", text->valuestring);
+        }
+    } else if (t == "llm") {
+        const cJSON* text = cJSON_GetObjectItem(root, "text");
+        if (cJSON_IsString(text)) {
+            fprintf(stderr, "\n[llm] %s\n", text->valuestring);
+        }
+    } else if (t == "system") {
+        const cJSON* cmd = cJSON_GetObjectItem(root, "command");
+        if (cmd != nullptr && cJSON_IsString(cmd) && std::strcmp(cmd->valuestring, "reboot") == 0) {
+            fprintf(stderr, "[app] server requested reboot, ignoring\n");
+        }
+    } else if (t == "alert") {
+        const cJSON* msg = cJSON_GetObjectItem(root, "message");
+        const cJSON* status = cJSON_GetObjectItem(root, "status");
+        fprintf(stderr, "\n[alert] %s: %s\n",
+                status && cJSON_IsString(status) ? status->valuestring : "",
+                msg && cJSON_IsString(msg) ? msg->valuestring : "");
+    } else {
+        fprintf(stderr, "[server] %s\n", t.c_str());
+    }
+}
+
+void App::StartWakeWord() {
+    if (wake_word_ == nullptr) {
+        return;
+    }
+    wake_word_->SetDetectedCallback([this](const std::string& ww) {
+        fprintf(stderr, "\n[wake] detected: %s\n", ww.c_str());
+        if (state_ == DeviceState::kIdle) {
+            StartListening();
+        }
+    });
+    wake_word_enabled_ = true;
+}
+
+void App::StopWakeWord() {
+    wake_word_enabled_ = false;
+}
+
+void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
+    // Apply AEC if enabled.
+    if (aec_ && (state_ == DeviceState::kListening)) {
+        std::vector<int16_t> buf(data, data + samples);
+        for (size_t off = 0; off + aec_->frame_samples() <= buf.size();
+             off += aec_->frame_samples()) {
+            aec_->ProcessCapture(buf.data() + off, aec_->frame_samples());
+        }
+        // Feed AEC output to wake word too.
+        if (wake_word_enabled_) {
+            wake_word_->Feed(buf.data(), buf.size());
+        }
+        std::lock_guard<std::mutex> lock(pcm_mutex_);
+        pcm_queue_.insert(pcm_queue_.end(), buf.begin(), buf.end());
+        return;
+    }
+
+    // Idle: feed to wake word only (raw mic, no AEC needed yet).
+    if (wake_word_enabled_ && state_ == DeviceState::kIdle) {
+        wake_word_->Feed(data, samples);
+    }
+
+    if (state_ == DeviceState::kListening && aec_ == nullptr) {
+        std::lock_guard<std::mutex> lock(pcm_mutex_);
+        pcm_queue_.insert(pcm_queue_.end(), data, data + samples);
+    }
+}
+
+void App::RunEncoderLoop() {
+    const size_t frame_samples =
+        static_cast<size_t>(config_.sample_rate) * config_.frame_duration_ms / 1000;
+    std::vector<int16_t> frame;
+    frame.reserve(frame_samples);
+
+    while (running_) {
+        int16_t sample;
+        {
+            std::lock_guard<std::mutex> lock(pcm_mutex_);
+            if (pcm_queue_.empty()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            sample = pcm_queue_.front();
+            pcm_queue_.erase(pcm_queue_.begin());
+        }
+        frame.push_back(sample);
+        if (frame.size() == frame_samples) {
+            std::vector<uint8_t> opus;
+            if (encoder_->Encode(frame.data(), frame.size(), opus) && !opus.empty()) {
+                auto packet = std::make_unique<AudioStreamPacket>();
+                packet->sample_rate = config_.sample_rate;
+                packet->frame_duration = config_.frame_duration_ms;
+                packet->timestamp = 0;
+                packet->payload = std::move(opus);
+                protocol_->SendAudio(std::move(packet));
+            }
+            frame.clear();
+        }
+    }
+}
+
+void App::StartListening() {
+    if (state_ != DeviceState::kIdle && state_ != DeviceState::kSpeaking) {
+        return;
+    }
+    if (protocol_ == nullptr || !protocol_->IsConnected()) {
+        fprintf(stderr, "[app] not connected to server\n");
+        return;
+    }
+    if (state_ == DeviceState::kSpeaking) {
+        protocol_->SendAbortSpeaking();
+    }
+    // Buffer the mic audio already arriving before the listen command lands.
+    SetState(DeviceState::kListening);
+    protocol_->SendStartListening(kListeningModeAutoStop);
+    audio_->FlushPlayback();
+}
+
+void App::StopListening() {
+    if (state_ != DeviceState::kListening) {
+        return;
+    }
+    protocol_->SendStopListening();
+    SetState(DeviceState::kIdle);
+    std::lock_guard<std::mutex> lock(pcm_mutex_);
+    pcm_queue_.clear();
+}
+
+void App::ProtocolPollLoop() {
+    while (running_) {
+        if (protocol_ != nullptr) {
+            if (!protocol_->Poll(50)) {
+                fprintf(stderr, "\n[app] connection lost\n");
+                SetState(DeviceState::kIdle);
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+        }
+    }
+}
+
+void App::KeyboardLoop() {
+    // Put stdin into raw mode for space-bar handling.
+    termios oldt, newt;
+    tcgetattr(STDIN_FILENO, &oldt);
+    newt = oldt;
+    newt.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO);
+    tcsetattr(STDIN_FILENO, TCSANOW, &newt);
+
+    while (running_) {
+        char c;
+        ssize_t n = read(STDIN_FILENO, &c, 1);
+        if (n <= 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
+        if (c == ' ') {
+            if (state_ == DeviceState::kListening) {
+                StopListening();
+            } else {
+                StartListening();
+            }
+        } else if (c == 'q') {
+            running_ = false;
+            break;
+        }
+    }
+    tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+}
+
+int App::Run() {
+    fprintf(stderr, "xiaozhi-cli: server=%s\n", config_.server_url.c_str());
+
+    InitAudio();
+    InitProtocol();
+    if (!config_.wake_word_model.empty()) {
+        wake_word_ = WakeWordEngine::Create();
+        std::vector<std::string> keywords;
+        if (!config_.wake_word.empty()) {
+            keywords.push_back(config_.wake_word);
+        }
+        if (!wake_word_->Init(config_.wake_word_model, config_.sample_rate, keywords)) {
+            fprintf(stderr, "[app] wake word init failed; continuing without it\n");
+            wake_word_.reset();
+        } else {
+            fprintf(stderr, "[app] wake word engine ready: %s\n",
+                    config_.wake_word.c_str());
+            StartWakeWord();
+        }
+    }
+
+    if (!protocol_->Connect(config_.server_url, config_.token, config_.device_id,
+                            config_.client_id, config_.protocol_version)) {
+        fprintf(stderr, "[app] failed to connect\n");
+        return 1;
+    }
+
+    if (audio_) {
+        audio_->Start();
+        audio_started_ = true;
+    }
+
+    poll_thread_ = std::thread(&App::ProtocolPollLoop, this);
+    encoder_thread_ = std::thread(&App::RunEncoderLoop, this);
+    keyboard_thread_ = std::thread(&App::KeyboardLoop, this);
+
+    fprintf(stderr, "\nReady. Press SPACE to talk, q to quit.\n");
+    while (running_) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return 0;
+}
+
+}  // namespace xzcli

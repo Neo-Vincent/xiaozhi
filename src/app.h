@@ -1,0 +1,86 @@
+#ifndef XIAOZHI_CLI_APP_H
+#define XIAOZHI_CLI_APP_H
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "audio_io.h"
+#include "aec.h"
+#include "config.h"
+#include "opus_codec.h"
+#include "protocol.h"
+#include "wake_word.h"
+
+namespace xzcli {
+
+enum class DeviceState {
+    kIdle,
+    kConnecting,
+    kListening,
+    kSpeaking,
+    kAborting,
+};
+
+// Top-level application: wires protocol, audio, AEC, wake word together.
+class App {
+public:
+    explicit App(const Config& config);
+    ~App();
+
+    App(const App&) = delete;
+    App& operator=(const App&) = delete;
+
+    // Runs the CLI loop (blocking). Returns 0 on clean exit.
+    int Run();
+
+    // Start/stop a listening session (thread-safe).
+    void StartListening();
+    void StopListening();
+
+private:
+    void InitAudio();
+    void InitProtocol();
+    void StartWakeWord();
+    void StopWakeWord();
+    void AudioCaptureHandler(const int16_t* data, size_t samples);
+    void ProtocolPollLoop();
+    void KeyboardLoop();
+    void HandleServerJson(const cJSON* root);
+    void SetState(DeviceState s);
+    void ResetAudioStreams();
+    void RunEncoderLoop();
+
+    Config config_;
+    std::unique_ptr<AudioIO> audio_;
+    std::unique_ptr<Aec> aec_;
+    std::unique_ptr<OpusCodec> encoder_;
+    std::unique_ptr<OpusCodec> decoder_;
+    std::unique_ptr<Protocol> protocol_;
+    std::unique_ptr<WakeWordEngine> wake_word_;
+
+    std::atomic<DeviceState> state_{DeviceState::kIdle};
+    std::atomic<bool> running_{true};
+    std::atomic<bool> wake_word_enabled_{false};
+
+    // Audio thread -> encoder queue.
+    std::mutex pcm_mutex_;
+    std::vector<int16_t> pcm_queue_;
+    std::thread encoder_thread_;
+
+    std::thread poll_thread_;
+    std::thread keyboard_thread_;
+
+    // Playback side (server audio -> decoder -> audio out).
+    std::mutex decoder_mutex_;
+    std::unique_ptr<OpusCodec> decode_codec_;
+    std::vector<int16_t> decode_pcm_;
+
+    bool audio_started_ = false;
+};
+
+}  // namespace xzcli
+
+#endif  // XIAOZHI_CLI_APP_H

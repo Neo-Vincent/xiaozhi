@@ -1,0 +1,12 @@
+{
+  "server_url": "wss://api.xiaozhi.me/",
+  "token": "",
+  "device_id": "00:11:22:33:44:55",
+  "client_id": "00000000-0000-0000-0000-000000000000",
+  "wake_word_model": "models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
+  "wake_word": "你好小智",
+  "protocol_version": 2,
+  "sample_rate": 16000,
+  "frame_duration_ms": 60,
+  "use_aec": true
+}

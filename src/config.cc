@@ -1,0 +1,163 @@
+#include "config.h"
+
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+
+#include "cJSON.h"
+
+namespace xzcli {
+
+static std::string ReadFile(const std::string& path) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (f == nullptr) {
+        return "";
+    }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    std::string buf;
+    buf.resize(static_cast<size_t>(size));
+    size_t got = fread(&buf[0], 1, buf.size(), f);
+    buf.resize(got);
+    fclose(f);
+    return buf;
+}
+
+static bool LoadConfigFile(const std::string& path, Config& cfg) {
+    std::string text = ReadFile(path);
+    if (text.empty()) {
+        return false;
+    }
+    cJSON* root = cJSON_Parse(text.c_str());
+    if (root == nullptr) {
+        return false;
+    }
+    auto get_str = [&](const char* key) -> const char* {
+        const cJSON* v = cJSON_GetObjectItem(root, key);
+        return (v != nullptr && cJSON_IsString(v)) ? v->valuestring : nullptr;
+    };
+    const cJSON* v = cJSON_GetObjectItem(root, "server_url");
+    if (cJSON_IsString(v)) cfg.server_url = v->valuestring;
+    v = cJSON_GetObjectItem(root, "token");
+    if (cJSON_IsString(v)) cfg.token = v->valuestring;
+    v = cJSON_GetObjectItem(root, "device_id");
+    if (cJSON_IsString(v)) cfg.device_id = v->valuestring;
+    v = cJSON_GetObjectItem(root, "client_id");
+    if (cJSON_IsString(v)) cfg.client_id = v->valuestring;
+    v = cJSON_GetObjectItem(root, "wake_word_model");
+    if (cJSON_IsString(v)) cfg.wake_word_model = v->valuestring;
+    v = cJSON_GetObjectItem(root, "wake_word");
+    if (cJSON_IsString(v)) cfg.wake_word = v->valuestring;
+    v = cJSON_GetObjectItem(root, "protocol_version");
+    if (cJSON_IsNumber(v)) cfg.protocol_version = v->valueint;
+    v = cJSON_GetObjectItem(root, "sample_rate");
+    if (cJSON_IsNumber(v)) cfg.sample_rate = v->valueint;
+    v = cJSON_GetObjectItem(root, "frame_duration_ms");
+    if (cJSON_IsNumber(v)) cfg.frame_duration_ms = v->valueint;
+    v = cJSON_GetObjectItem(root, "use_aec");
+    if (cJSON_IsBool(v)) cfg.use_aec = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "use_audio");
+    if (cJSON_IsBool(v)) cfg.use_audio = cJSON_IsTrue(v);
+    cJSON_Delete(root);
+    return true;
+}
+
+void PrintUsage(const char* prog) {
+    fprintf(stderr,
+            "Usage: %s [options]\n"
+            "Options:\n"
+            "  -c, --config <file>      JSON config file\n"
+            "  -u, --url <url>          xiaozhi server WebSocket URL (default wss://api.xiaozhi.me/)\n"
+            "  -t, --token <token>      access token\n"
+            "  -d, --device-id <id>     device id (default: MAC address)\n"
+            "  -i, --client-id <id>     client uuid\n"
+            "  -m, --wake-model <dir>   sherpa-onnx KWS model directory\n"
+            "  -w, --wake-word <word>   wake word text (default 你好小智)\n"
+            "  -p, --protocol <1|2|3>   binary protocol version (default 1)\n"
+            "  -r, --rate <hz>          sample rate (default 16000)\n"
+            "  -f, --frame <ms>         frame duration (default 60)\n"
+            "      --no-aec             disable echo cancellation\n"
+            "      --no-audio           run without audio devices (protocol test)\n"
+            "  -h, --help               show this help\n"
+            "\n"
+            "Keys (during a session):\n"
+            "  SPACE  start/stop listening\n"
+            "  q      quit\n",
+            prog);
+}
+
+bool LoadConfig(int argc, char** argv, Config& cfg) {
+    // Defaults for a Linux dev box: read MAC from /sys.
+    if (cfg.device_id.empty()) {
+        FILE* f = fopen("/sys/class/net/wlan0/address", "r");
+        if (f == nullptr) {
+            f = fopen("/sys/class/net/eth0/address", "r");
+        }
+        if (f != nullptr) {
+            char mac[32] = {0};
+            if (fgets(mac, sizeof(mac), f)) {
+                cfg.device_id = mac;
+            }
+            fclose(f);
+        }
+    }
+    if (cfg.device_id.empty()) {
+        cfg.device_id = "00:00:00:00:00:00";
+    }
+    while (!cfg.device_id.empty() &&
+           (cfg.device_id.back() == '\n' || cfg.device_id.back() == ' ')) {
+        cfg.device_id.pop_back();
+    }
+
+    std::string config_file;
+    for (int i = 1; i < argc; i++) {
+        std::string arg = argv[i];
+        auto next = [&](const char* name) -> const char* {
+            if (i + 1 < argc) {
+                return argv[++i];
+            }
+            fprintf(stderr, "missing value for %s\n", name);
+            return nullptr;
+        };
+        if (arg == "-h" || arg == "--help") {
+            PrintUsage(argv[0]);
+            exit(0);
+        } else if (arg == "-c" || arg == "--config") {
+            config_file = next(arg.c_str());
+        } else if (arg == "-u" || arg == "--url") {
+            cfg.server_url = next(arg.c_str());
+        } else if (arg == "-t" || arg == "--token") {
+            cfg.token = next(arg.c_str());
+        } else if (arg == "-d" || arg == "--device-id") {
+            cfg.device_id = next(arg.c_str());
+        } else if (arg == "-i" || arg == "--client-id") {
+            cfg.client_id = next(arg.c_str());
+        } else if (arg == "-m" || arg == "--wake-model") {
+            cfg.wake_word_model = next(arg.c_str());
+        } else if (arg == "-w" || arg == "--wake-word") {
+            cfg.wake_word = next(arg.c_str());
+        } else if (arg == "-p" || arg == "--protocol") {
+            cfg.protocol_version = std::atoi(next(arg.c_str()));
+        } else if (arg == "-r" || arg == "--rate") {
+            cfg.sample_rate = std::atoi(next(arg.c_str()));
+        } else if (arg == "-f" || arg == "--frame") {
+            cfg.frame_duration_ms = std::atoi(next(arg.c_str()));
+        } else if (arg == "--no-aec") {
+            cfg.use_aec = false;
+        } else if (arg == "--no-audio") {
+            cfg.use_audio = false;
+        } else {
+            fprintf(stderr, "unknown option: %s\n", arg.c_str());
+            PrintUsage(argv[0]);
+            return false;
+        }
+    }
+
+    if (!config_file.empty()) {
+        LoadConfigFile(config_file, cfg);
+    }
+    return true;
+}
+
+}  // namespace xzcli

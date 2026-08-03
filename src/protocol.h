@@ -1,0 +1,123 @@
+#ifndef XIAOZHI_CLI_PROTOCOL_H
+#define XIAOZHI_CLI_PROTOCOL_H
+
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "websocket.h"
+#include "cJSON.h"
+
+namespace xzcli {
+
+struct AudioStreamPacket {
+    int sample_rate = 0;
+    int frame_duration = 0;
+    uint32_t timestamp = 0;
+    std::vector<uint8_t> payload;
+};
+
+// Packed binary protocol v2/v3 wire formats (see docs/websocket.md).
+struct BinaryProtocol2 {
+    uint16_t version;
+    uint16_t type;          // 0: OPUS, 1: JSON
+    uint32_t reserved;
+    uint32_t timestamp;     // ms, for server-side AEC
+    uint32_t payload_size;
+    uint8_t payload[];
+} __attribute__((packed));
+
+struct BinaryProtocol3 {
+    uint8_t type;
+    uint8_t reserved;
+    uint16_t payload_size;
+    uint8_t payload[];
+} __attribute__((packed));
+
+enum ListeningMode {
+    kListeningModeAutoStop,
+    kListeningModeManualStop,
+    kListeningModeRealtime,
+};
+
+// Server-side events delivered to the application.
+struct ServerMessage {
+    std::string type;       // tts / stt / llm / mcp / system / alert / custom
+    cJSON* root = nullptr;  // owned by the callback (copy if retained)
+};
+
+class Protocol {
+public:
+    Protocol();
+    ~Protocol();
+
+    Protocol(const Protocol&) = delete;
+    Protocol& operator=(const Protocol&) = delete;
+
+    // Connect and complete the hello handshake. Blocks until server hello or timeout.
+    bool Connect(const std::string& url, const std::string& token,
+                 const std::string& device_id, const std::string& client_id,
+                 int version = 1, int timeout_ms = 10000);
+
+    void Close();
+
+    bool IsConnected() const { return connected_; }
+    bool IsAudioChannelOpened() const { return connected_ && !error_occurred_; }
+
+    int server_sample_rate() const { return server_sample_rate_; }
+    int server_frame_duration() const { return server_frame_duration_; }
+    const std::string& session_id() const { return session_id_; }
+    int version() const { return version_; }
+
+    // Callbacks. Invoked from Poll().
+    void OnIncomingAudio(std::function<void(std::unique_ptr<AudioStreamPacket>)> cb);
+    void OnIncomingJson(std::function<void(const cJSON*)> cb);
+    void OnConnected(std::function<void()> cb);
+    void OnDisconnected(std::function<void()> cb);
+    void OnNetworkError(std::function<void(const std::string&)> cb);
+
+    // Must be called periodically (e.g. every 50ms) from the poll thread.
+    bool Poll(int timeout_ms = 50);
+
+    // Sends an Opus audio frame using the negotiated protocol version.
+    bool SendAudio(std::unique_ptr<AudioStreamPacket> packet);
+
+    bool SendStartListening(ListeningMode mode);
+    bool SendStopListening();
+    bool SendAbortSpeaking(int reason = 0);
+    bool SendWakeWordDetected(const std::string& wake_word);
+    bool SendMcpMessage(const std::string& message);
+
+private:
+    std::string GetHelloMessage() const;
+    void ParseServerHello(const cJSON* root);
+    void HandleTextMessage(const std::string& text);
+    void HandleBinaryMessage(const uint8_t* data, size_t len);
+    bool SendText(const std::string& text);
+    static void AddTextFontCapabilities(cJSON* root);
+
+    WebSocket ws_;
+    bool connected_ = false;
+    bool error_occurred_ = false;
+    bool handshake_ok_ = false;
+    int version_ = 1;
+    std::string device_id_;
+    std::string client_id_;
+    std::string token_;
+
+    int server_sample_rate_ = 16000;
+    int server_frame_duration_ = 60;
+    std::string session_id_;
+
+    std::function<void(std::unique_ptr<AudioStreamPacket>)> on_incoming_audio_;
+    std::function<void(const cJSON*)> on_incoming_json_;
+    std::function<void()> on_connected_;
+    std::function<void()> on_disconnected_;
+    std::function<void(const std::string&)> on_network_error_;
+};
+
+}  // namespace xzcli
+
+#endif  // XIAOZHI_CLI_PROTOCOL_H
