@@ -301,12 +301,32 @@ bool App::SendChatText(const std::string& text) {
 }
 
 void App::ProtocolPollLoop() {
+    bool ever_connected = false;
     while (running_) {
-        if (protocol_ != nullptr) {
+        if (protocol_ == nullptr) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            continue;
+        }
+        if (protocol_->IsConnected()) {
+            ever_connected = true;
             if (!protocol_->Poll(50)) {
                 fprintf(stderr, "\n[app] connection lost\n");
                 SetState(DeviceState::kIdle);
-                std::this_thread::sleep_for(std::chrono::seconds(1));
+                // Fall through to reconnect below.
+            } else {
+                continue;
+            }
+        }
+        // Not connected (initial connect failed, or was dropped): retry.
+        if (running_) {
+            fprintf(stderr, "[app] reconnecting to %s...\n", config_.server_url.c_str());
+            SetState(DeviceState::kConnecting);
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+            if (running_ && protocol_->Connect(config_.server_url, config_.token,
+                                               config_.device_id, config_.client_id,
+                                               config_.protocol_version)) {
+                fprintf(stderr, "[app] reconnected\n");
+                SetState(DeviceState::kIdle);
             }
         }
     }
@@ -425,29 +445,17 @@ int App::Run() {
         }
     }
 
-    if (!protocol_->Connect(config_.server_url, config_.token, config_.device_id,
-                            config_.client_id, config_.protocol_version)) {
-        fprintf(stderr, "[app] failed to connect to %s\n", config_.server_url.c_str());
-        fprintf(stderr, "[app] configure the server via the web UI, then restart\n");
-        if (http_server_) {
-            // Keep running to allow remote configuration.
-            while (running_) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            }
-            return 0;
-        }
-        return 1;
+    // Start the poll thread first; it performs the initial connect and all
+    // reconnects automatically (also handles server-not-ready right after boot).
+    poll_thread_ = std::thread(&App::ProtocolPollLoop, this);
+    encoder_thread_ = std::thread(&App::RunEncoderLoop, this);
+    if (config_.use_keyboard) {
+        keyboard_thread_ = std::thread(&App::KeyboardLoop, this);
     }
 
     if (audio_) {
         audio_->Start();
         audio_started_ = true;
-    }
-
-    poll_thread_ = std::thread(&App::ProtocolPollLoop, this);
-    encoder_thread_ = std::thread(&App::RunEncoderLoop, this);
-    if (config_.use_keyboard) {
-        keyboard_thread_ = std::thread(&App::KeyboardLoop, this);
     }
 
     fprintf(stderr, "\nReady. Press SPACE to talk, q to quit.\n");
