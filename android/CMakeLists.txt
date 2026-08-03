@@ -16,6 +16,10 @@ set(SOURCES
     ${XZ_SRC_DIR}/config_server.cc
     ${XZ_SRC_DIR}/http_server.cc
     ${XZ_SRC_DIR}/system_info.cc
+    ${XZ_SRC_DIR}/mcp/mcp_server.cc
+    ${XZ_SRC_DIR}/mcp/http_stream.cc
+    ${XZ_SRC_DIR}/mcp/media_player_impl.cc
+    ${XZ_SRC_DIR}/mcp/tools/music_tool.cc
     ${XZ_SRC_DIR}/websocket.cc
     ${XZ_SRC_DIR}/protocol.cc
     ${XZ_SRC_DIR}/opus_codec.cc
@@ -48,12 +52,18 @@ target_link_libraries(xiaozhi PRIVATE
     ${XZ_OPENSSL_CRYPTO_LIB}
 )
 
+# libmad (MP3 decode, built by scripts/build_libmad.sh android).
+if(XZ_MAD_INCLUDE AND XZ_MAD_LIB)
+    target_include_directories(xiaozhi PRIVATE ${XZ_MAD_INCLUDE})
+endif()
+
 target_link_libraries(xiaozhi PRIVATE
     ${OPENSL_LIB}
     ${LOG_LIB}
     ${XZ_OPUS_LIB}
     ${XZ_WEBRTC_APM_LIB}
     ${XZ_SHERPA_LIB}
+    ${XZ_MAD_LIB}
     dl
     m
     c++_shared

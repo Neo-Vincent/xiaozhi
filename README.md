@@ -147,6 +147,39 @@ R1 音频设备映射：
 > 说明：官方服务器 `wss://api.xiaozhi.me` 会对未激活设备返回 404，属正常；使用自己的
 > xiaozhi 服务器或完成设备激活后即可正常对话。
 
+## MCP 模块（音乐播放等工具）
+
+MCP 框架独立成模块，与 xiaozhi 核心解耦（依赖注入）：
+
+```
+src/mcp/
+  mcp_server.{h,cc}       JSON-RPC 2.0 框架（tools/list、tools/call、结果/错误）
+  media_player.{h,cc}     IMediaPlayer 接口（注入给 MCP 工具）
+  media_player_impl.{h,cc} libmad MP3 流式解码 + 软件音量 + 环形缓冲
+  http_stream.{h,cc}      HTTP GET 流（支持 302 重定向、分段读取）
+  tools/
+    music_tool.{h,cc}     music.* 工具集
+```
+
+### 音乐工具
+
+| 工具 | 说明 |
+|------|------|
+| `music.play(url, volume)` | 播放 mp3 URL（HTTP 拉流，libmad 解码） |
+| `music.pause` / `music.resume` | 暂停 / 继续 |
+| `music.stop` | 停止并清空缓冲 |
+| `music.set_volume(0-100)` | 软件音量 |
+| `music.get_status` | 返回 state/url/volume |
+
+特性：
+- **独立播放通道**：音乐解码在独立线程 + 环形缓冲，TTS 开始时自动暂停音乐、结束后恢复
+- **软件音量**：解码后 PCM 乘系数，不干扰 TTS 通道
+- **依赖注入**：MCP 工具通过 `IMediaPlayer` 接口访问播放器，MCP 模块不触碰核心实现
+
+依赖：libmad（`scripts/build_libmad.sh host|android`）。
+
+已在 R1 真机验证：MCP tools/list + music.play 回复正常，R1 成功从局域网服务器拉流下载 mp3。
+
 ## Android APK 应用
 
 把引擎封装成一个简单的 Android App，方便在 R1 上安装部署（无需 adb 命令行）。

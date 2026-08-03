@@ -1,0 +1,153 @@
+// MCP server unit test: register music tools, exercise tools/list and
+// tools/call with a mock media player via dependency injection.
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+
+#include "cJSON.h"
+#include "mcp/mcp_server.h"
+#include "mcp/media_player.h"
+#include "mcp/tools/music_tool.h"
+
+using namespace xzcli;
+
+namespace {
+class MockPlayer : public IMediaPlayer {
+public:
+    bool Play(const std::string& url) override {
+        played_url = url;
+        state_ = PlayerState::kPlaying;
+        return true;
+    }
+    void Pause() override { state_ = PlayerState::kPaused; }
+    void Resume() override { state_ = PlayerState::kPlaying; }
+    void Stop() override { state_ = PlayerState::kIdle; }
+    void SetVolume(int p) override { volume = p; }
+    int Volume() const override { return volume; }
+    PlayerState State() const override { return state_; }
+    std::string CurrentUrl() const override { return played_url; }
+    bool Active() const override { return state_ != PlayerState::kIdle; }
+    PlayerState state_ = PlayerState::kIdle;
+    int volume = 70;
+    std::string played_url;
+};
+
+// Parse JSON, extract id.
+int ParseId(const std::string& s) {
+    cJSON* r = cJSON_Parse(s.c_str());
+    int id = -1;
+    if (r) {
+        cJSON* idj = cJSON_GetObjectItem(r, "id");
+        if (cJSON_IsNumber(idj)) id = idj->valueint;
+        cJSON_Delete(r);
+    }
+    return id;
+}
+}  // namespace
+
+int main() {
+    int failures = 0;
+    MockPlayer player;
+    McpServer server;
+    MusicTools tools(&player);
+    tools.Register(server);
+
+    std::string last_reply;
+    server.OnReply([&](const std::string& r) { last_reply = r; });
+
+    // tools/list
+    {
+        cJSON* msg = cJSON_CreateObject();
+        cJSON_AddStringToObject(msg, "jsonrpc", "2.0");
+        cJSON_AddStringToObject(msg, "method", "tools/list");
+        cJSON_AddNumberToObject(msg, "id", 1);
+        server.HandleMessage(msg);
+        cJSON_Delete(msg);
+        if (last_reply.find("music.play") == std::string::npos ||
+            last_reply.find("music.stop") == std::string::npos) {
+            fprintf(stderr, "FAIL: tools/list missing music tools\n%s\n", last_reply.c_str());
+            failures++;
+        } else {
+            printf("ok: tools/list returns music tools\n");
+        }
+    }
+
+    // tools/call music.play
+    {
+        cJSON* msg = cJSON_CreateObject();
+        cJSON_AddStringToObject(msg, "jsonrpc", "2.0");
+        cJSON_AddStringToObject(msg, "method", "tools/call");
+        cJSON* params = cJSON_CreateObject();
+        cJSON_AddStringToObject(params, "name", "music.play");
+        cJSON* args = cJSON_CreateObject();
+        cJSON_AddStringToObject(args, "url", "http://example.com/song.mp3");
+        cJSON_AddNumberToObject(args, "volume", 55);
+        cJSON_AddItemToObject(params, "arguments", args);
+        cJSON_AddItemToObject(msg, "params", params);
+        cJSON_AddNumberToObject(msg, "id", 2);
+        server.HandleMessage(msg);
+        cJSON_Delete(msg);
+        if (player.played_url != "http://example.com/song.mp3" || player.volume != 55) {
+            fprintf(stderr, "FAIL: music.play did not invoke player (url=%s vol=%d)\n",
+                    player.played_url.c_str(), player.volume);
+            failures++;
+        } else {
+            printf("ok: music.play invoked player (url, volume=%d)\n", player.volume);
+        }
+        if (last_reply.find("result") == std::string::npos ||
+            ParseId(last_reply) != 2) {
+            fprintf(stderr, "FAIL: music.play reply missing/invalid\n%s\n", last_reply.c_str());
+            failures++;
+        } else {
+            printf("ok: music.play reply has result + id=2\n");
+        }
+    }
+
+    // tools/call music.get_status
+    {
+        cJSON* msg = cJSON_CreateObject();
+        cJSON_AddStringToObject(msg, "jsonrpc", "2.0");
+        cJSON_AddStringToObject(msg, "method", "tools/call");
+        cJSON* params = cJSON_CreateObject();
+        cJSON_AddStringToObject(params, "name", "music.get_status");
+        cJSON_AddItemToObject(params, "arguments", cJSON_CreateObject());
+        cJSON_AddItemToObject(msg, "params", params);
+        cJSON_AddNumberToObject(msg, "id", 3);
+        server.HandleMessage(msg);
+        cJSON_Delete(msg);
+        if (last_reply.find("playing") == std::string::npos) {
+            fprintf(stderr, "FAIL: music.get_status not playing\n%s\n", last_reply.c_str());
+            failures++;
+        } else {
+            printf("ok: music.get_status reports playing\n");
+        }
+    }
+
+    // unknown tool -> error
+    {
+        cJSON* msg = cJSON_CreateObject();
+        cJSON_AddStringToObject(msg, "jsonrpc", "2.0");
+        cJSON_AddStringToObject(msg, "method", "tools/call");
+        cJSON* params = cJSON_CreateObject();
+        cJSON_AddStringToObject(params, "name", "unknown.tool");
+        cJSON_AddItemToObject(params, "arguments", cJSON_CreateObject());
+        cJSON_AddItemToObject(msg, "params", params);
+        cJSON_AddNumberToObject(msg, "id", 4);
+        server.HandleMessage(msg);
+        cJSON_Delete(msg);
+        if (last_reply.find("error") == std::string::npos) {
+            fprintf(stderr, "FAIL: unknown tool should error\n%s\n", last_reply.c_str());
+            failures++;
+        } else {
+            printf("ok: unknown tool returns error\n");
+        }
+    }
+
+    if (failures == 0) {
+        printf("ALL MCP TESTS PASSED\n");
+        return 0;
+    }
+    printf("%d FAILURES\n", failures);
+    return 1;
+}

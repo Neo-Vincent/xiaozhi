@@ -37,6 +37,15 @@ if(NOT OPUS_INCLUDE_DIR OR NOT OPUS_LIBRARY)
     message(FATAL_ERROR "libopus not found; run scripts/fetch_linux_deps.sh")
 endif()
 
+# libmad (MP3 decode)
+find_path(MAD_INCLUDE_DIR mad.h
+    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mad-prefix/include)
+find_library(MAD_LIBRARY mad
+    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mad-prefix/lib)
+if(NOT MAD_INCLUDE_DIR OR NOT MAD_LIBRARY)
+    message(FATAL_ERROR "libmad not found; run scripts/build_libmad.sh host")
+endif()
+
 # webrtc-audio-processing (AEC3)
 find_package(PkgConfig QUIET)
 if(PKG_CONFIG_FOUND AND NOT WEBRTC_APM_LIBRARY)
@@ -103,6 +112,10 @@ set(XZ_SOURCES
     src/aec.cc
     src/resampler.cc
     src/audio_io.cc
+    src/mcp/mcp_server.cc
+    src/mcp/http_stream.cc
+    src/mcp/media_player_impl.cc
+    src/mcp/tools/music_tool.cc
     third_party/cJSON/cJSON.c
 )
 
@@ -124,6 +137,7 @@ target_include_directories(xiaozhi_cli PRIVATE
     third_party
     third_party/cJSON
     ${OPUS_INCLUDE_DIR}
+    ${MAD_INCLUDE_DIR}
 )
 
 if(WEBRTC_APM_USE_PKGCONFIG)
@@ -153,6 +167,7 @@ endif()
 
 target_link_libraries(xiaozhi_cli PRIVATE
     ${OPUS_LIBRARY}
+    ${MAD_LIBRARY}
 )
 
 # OpenSSL: prefer explicitly-provided (Android cross) over find_package.

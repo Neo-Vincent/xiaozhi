@@ -15,6 +15,8 @@
 #include "opus_codec.h"
 #include "protocol.h"
 #include "wake_word.h"
+#include "mcp/mcp_server.h"
+#include "mcp/media_player.h"
 
 namespace xzcli {
 
@@ -49,6 +51,7 @@ public:
 private:
     void InitAudio();
     void InitProtocol();
+    void InitMcp();
     void StartWakeWord();
     void StopWakeWord();
     void AudioCaptureHandler(const int16_t* data, size_t samples);
@@ -68,6 +71,8 @@ private:
     std::unique_ptr<WakeWordEngine> wake_word_;
     std::unique_ptr<HttpServer> http_server_;
     std::unique_ptr<ConfigServer> config_server_;
+    std::unique_ptr<McpServer> mcp_server_;
+    std::unique_ptr<IMediaPlayer> media_player_;
 
     std::atomic<DeviceState> state_{DeviceState::kIdle};
     std::atomic<bool> running_{true};

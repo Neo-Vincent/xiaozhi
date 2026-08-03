@@ -1,0 +1,149 @@
+// Media player unit test: serves an MP3 over a local HTTP server (in-test) and
+// verifies the MediaPlayer decodes it into non-silent PCM via a mock AudioIO.
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "audio_io.h"
+#include "mcp/media_player_impl.h"
+#include "mcp/media_player.h"
+
+using namespace xzcli;
+
+namespace {
+// Mock AudioIO that records played PCM for verification.
+class MockAudio : public AudioIO {
+public:
+    bool Init(int, size_t) override { return true; }
+    void SetCaptureCallback(CaptureCallback) override {}
+    bool Start() override { return true; }
+    void Stop() override {}
+    bool Play(const int16_t* data, size_t samples) override {
+        played_.insert(played_.end(), data, data + samples);
+        return true;
+    }
+    void FlushPlayback() override {}
+    std::vector<int16_t> played_;
+};
+
+// Minimal single-request HTTP server that serves mp3 bytes.
+class TinyHttpServer {
+public:
+    TinyHttpServer(std::vector<uint8_t> body) : body_(std::move(body)) {}
+    bool Start() {
+        fd_ = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        if (bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) return false;
+        socklen_t alen = sizeof(addr);
+        getsockname(fd_, reinterpret_cast<sockaddr*>(&addr), &alen);
+        port_ = ntohs(addr.sin_port);
+        if (listen(fd_, 1) < 0) return false;
+        thread_ = std::thread([this]() {
+            int c = accept(fd_, nullptr, nullptr);
+            if (c < 0) return;
+            char buf[2048];
+            recv(c, buf, sizeof(buf), 0);
+            std::string resp = "HTTP/1.1 200 OK\r\nContent-Length: " +
+                               std::to_string(body_.size()) +
+                               "\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n";
+            send(c, resp.data(), resp.size(), MSG_NOSIGNAL);
+            size_t off = 0;
+            while (off < body_.size()) {
+                ssize_t n = send(c, body_.data() + off, body_.size() - off, MSG_NOSIGNAL);
+                if (n <= 0) break;
+                off += static_cast<size_t>(n);
+            }
+            close(c);
+        });
+        return true;
+    }
+    int port() const { return port_; }
+    ~TinyHttpServer() {
+        if (fd_ >= 0) close(fd_);
+        if (thread_.joinable()) thread_.join();
+    }
+
+private:
+    std::vector<uint8_t> body_;
+    int fd_ = -1;
+    int port_ = 0;
+    std::thread thread_;
+};
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <mp3-file>\n", argv[0]);
+        return 1;
+    }
+    // Load mp3 file.
+    FILE* f = fopen(argv[1], "rb");
+    if (!f) {
+        fprintf(stderr, "cannot open %s\n", argv[1]);
+        return 1;
+    }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    std::vector<uint8_t> mp3(static_cast<size_t>(size));
+    if (fread(mp3.data(), 1, mp3.size(), f) != mp3.size()) {
+        fclose(f);
+        return 1;
+    }
+    fclose(f);
+
+    TinyHttpServer server(mp3);
+    if (!server.Start()) {
+        fprintf(stderr, "FAIL: could not start test HTTP server\n");
+        return 1;
+    }
+    std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/song.mp3";
+
+    MockAudio audio;
+    MediaPlayer player(&audio);
+
+    if (!player.Play(url)) {
+        fprintf(stderr, "FAIL: Play() returned false\n");
+        return 1;
+    }
+
+    // Wait up to 10s for decode+play to produce PCM.
+    int waited = 0;
+    while (audio.played_.size() < 48000 && waited < 100) {
+        usleep(100000);
+        waited++;
+    }
+    player.Stop();
+
+    fprintf(stderr, "played samples: %zu\n", audio.played_.size());
+    if (audio.played_.empty()) {
+        fprintf(stderr, "FAIL: no PCM produced\n");
+        return 1;
+    }
+    long peak = 0;
+    for (size_t i = 0; i < audio.played_.size(); i++) {
+        long v = std::abs(static_cast<long>(audio.played_[i]));
+        if (v > peak) peak = v;
+    }
+    fprintf(stderr, "peak amplitude: %ld\n", peak);
+    if (peak < 1000) {
+        fprintf(stderr, "FAIL: decoded audio is too quiet (peak=%ld)\n", peak);
+        return 1;
+    }
+    printf("RESULT: PASS\n");
+    return 0;
+}

@@ -9,6 +9,8 @@
 #include <thread>
 
 #include "cJSON.h"
+#include "mcp/media_player_impl.h"
+#include "mcp/tools/music_tool.h"
 
 namespace xzcli {
 
@@ -93,19 +95,58 @@ void App::InitProtocol() {
     });
 }
 
+// Initializes the MCP server + media player (dependency injection).
+// Media player is constructed first, then injected into the MCP tools.
+void App::InitMcp() {
+    mcp_server_ = std::make_unique<McpServer>();
+
+    // The media player needs an audio output device; if none (headless) we
+    // still create it but it will silently drop PCM (OutputLoop guarded).
+    media_player_ = std::make_unique<MediaPlayer>(audio_.get());
+
+    // Register music tools.
+    MusicTools music_tools(media_player_.get());
+    music_tools.Register(*mcp_server_);
+
+    // Send MCP replies back over the WebSocket transport.
+    mcp_server_->OnReply([this](const std::string& reply) {
+        if (protocol_) {
+            protocol_->SendMcpMessage(reply);
+        }
+    });
+}
+
 void App::HandleServerJson(const cJSON* root) {
     const cJSON* type = cJSON_GetObjectItem(root, "type");
     if (type == nullptr || !cJSON_IsString(type)) {
         return;
     }
     std::string t = type->valuestring;
+    if (t == "mcp") {
+        // MCP: payload is JSON-RPC 2.0.
+        if (mcp_server_) {
+            const cJSON* payload = cJSON_GetObjectItem(root, "payload");
+            if (payload != nullptr) {
+                mcp_server_->HandleMessage(payload);
+            }
+        }
+        return;
+    }
     if (t == "tts") {
         const cJSON* st = cJSON_GetObjectItem(root, "state");
         if (st != nullptr && cJSON_IsString(st)) {
             if (std::strcmp(st->valuestring, "start") == 0) {
                 SetState(DeviceState::kSpeaking);
+                // Pause music while the assistant speaks; the R1 has a single
+                // speaker, so the two cannot overlap.
+                if (media_player_ && media_player_->Active()) {
+                    media_player_->Pause();
+                }
             } else if (std::strcmp(st->valuestring, "stop") == 0) {
                 SetState(DeviceState::kIdle);
+                if (media_player_ && media_player_->Active()) {
+                    media_player_->Resume();
+                }
             }
         }
     } else if (t == "stt") {
@@ -324,6 +365,7 @@ int App::Run() {
 
     InitAudio();
     InitProtocol();
+    InitMcp();
     if (!config_.wake_word_model.empty()) {
         wake_word_ = WakeWordEngine::Create();
         std::vector<std::string> keywords;

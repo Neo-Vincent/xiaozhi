@@ -69,6 +69,14 @@ SHERPA_LIB="$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-c-api.so"
 OPENSSL_INC="$ROOT/third_party/openssl-android/$ABI/include"
 OPENSSL_SSL="$ROOT/third_party/openssl-android/$ABI/lib/libssl.a"
 OPENSSL_CRYPTO="$ROOT/third_party/openssl-android/$ABI/lib/libcrypto.a"
+MAD_INC="$ROOT/third_party/mad-android/$ABI/include"
+MAD_LIB="$ROOT/third_party/mad-android/$ABI/lib/libmad.a"
+
+# Build libmad for ARM if missing.
+if [ ! -f "$MAD_LIB" ]; then
+    echo "[apk] building libmad (ARM)..."
+    ANDROID_NDK="$NDK" "$ROOT/scripts/build_libmad.sh" android >/dev/null 2>&1
+fi
 
 rm -rf "$OUT"
 mkdir -p "$LIB_OUT" "$OUT/dex" "$OUT/classes" "$OUT/res"
@@ -96,7 +104,9 @@ cmake -S "$ROOT/android" -B "$CMAKE_OUT" \
     -DXZ_SHERPA_LIB="$SHERPA_LIB" \
     -DXZ_OPENSSL_INCLUDE="$OPENSSL_INC" \
     -DXZ_OPENSSL_SSL_LIB="$OPENSSL_SSL" \
-    -DXZ_OPENSSL_CRYPTO_LIB="$OPENSSL_CRYPTO"
+    -DXZ_OPENSSL_CRYPTO_LIB="$OPENSSL_CRYPTO" \
+    -DXZ_MAD_INCLUDE="$MAD_INC" \
+    -DXZ_MAD_LIB="$MAD_LIB"
 cmake --build "$CMAKE_OUT" -j"$(nproc)"
 cp "$CMAKE_OUT/libxiaozhi.so" "$LIB_OUT/"
 

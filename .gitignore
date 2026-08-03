@@ -27,3 +27,7 @@ third_party/alsa-prefix/
 models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/*.onnx
 models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/tokens.txt
 models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/test_wavs/
+third_party/libmad-src/
+third_party/mad-android/
+third_party/mad-prefix/
+test_data/
