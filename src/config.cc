@@ -53,6 +53,8 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsNumber(v)) cfg.protocol_version = v->valueint;
     v = cJSON_GetObjectItem(root, "sample_rate");
     if (cJSON_IsNumber(v)) cfg.sample_rate = v->valueint;
+    v = cJSON_GetObjectItem(root, "playback_rate");
+    if (cJSON_IsNumber(v)) cfg.playback_rate = v->valueint;
     v = cJSON_GetObjectItem(root, "frame_duration_ms");
     if (cJSON_IsNumber(v)) cfg.frame_duration_ms = v->valueint;
     v = cJSON_GetObjectItem(root, "use_aec");
@@ -77,6 +79,7 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddStringToObject(root, "wake_word", cfg.wake_word.c_str());
     cJSON_AddNumberToObject(root, "protocol_version", cfg.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg.sample_rate);
+    cJSON_AddNumberToObject(root, "playback_rate", cfg.playback_rate);
     cJSON_AddNumberToObject(root, "frame_duration_ms", cfg.frame_duration_ms);
     cJSON_AddBoolToObject(root, "use_aec", cfg.use_aec);
     cJSON_AddBoolToObject(root, "use_audio", cfg.use_audio);
@@ -110,6 +113,7 @@ void PrintUsage(const char* prog) {
             "  -w, --wake-word <word>   wake word text (default 你好小智)\n"
             "  -p, --protocol <1|2|3>   binary protocol version (default 1)\n"
             "  -r, --rate <hz>          sample rate (default 16000)\n"
+            "  -P, --playback-rate <hz> playback sample rate (R1: use 48000; 0=rate)\n"
             "  -f, --frame <ms>         frame duration (default 60)\n"
             "      --no-aec             disable echo cancellation\n"
             "      --no-audio           run without audio devices (protocol test)\n"
@@ -178,6 +182,8 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.protocol_version = std::atoi(next(arg.c_str()));
         } else if (arg == "-r" || arg == "--rate") {
             cfg.sample_rate = std::atoi(next(arg.c_str()));
+        } else if (arg == "-P" || arg == "--playback-rate") {
+            cfg.playback_rate = std::atoi(next(arg.c_str()));
         } else if (arg == "-f" || arg == "--frame") {
             cfg.frame_duration_ms = std::atoi(next(arg.c_str()));
         } else if (arg == "--no-aec") {

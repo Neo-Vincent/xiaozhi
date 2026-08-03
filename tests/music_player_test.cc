@@ -122,9 +122,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Wait up to 10s for decode+play to produce PCM.
+    // Wait up to 10s for decode+play to produce PCM. The player resamples to
+    // the app rate (MockAudio has none -> 16 kHz fallback), so ~2.6s of
+    // tone.mp3 yields ~42k samples @16k.
     int waited = 0;
-    while (audio.played_.size() < 48000 && waited < 100) {
+    while (audio.played_.size() < 16000 && waited < 100) {
         usleep(100000);
         waited++;
     }

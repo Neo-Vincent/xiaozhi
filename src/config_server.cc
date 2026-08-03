@@ -71,12 +71,19 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddNumberToObject(root, "mem_total_mb", sys.mem_total_mb);
         cJSON_AddNumberToObject(root, "mem_percent", sys.mem_percent);
         cJSON_AddNumberToObject(root, "uptime_hours", sys.uptime_hours);
+        cJSON_AddNumberToObject(root, "volume", CurrentVolume());
         cJSON_AddStringToObject(root, "model", sys.model.c_str());
         char* str = cJSON_Print(root);
         res.content_type = "application/json";
         res.body = str ? str : "{}";
         if (str) cJSON_free(str);
         cJSON_Delete(root);
+    });
+    server.OnGet("/api/volume", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleGetVolume(req, res);
+    });
+    server.OnPost("/api/volume", [this](const HttpRequest& req, HttpResponse& res) {
+        HandlePostVolume(req, res);
     });
 }
 
@@ -229,6 +236,47 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
     }
 }
 
+int ConfigServer::CurrentVolume() const {
+    if (volume_getter_) {
+        return volume_getter_();
+    }
+    return 100;
+}
+
+void ConfigServer::HandleGetVolume(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "volume", CurrentVolume());
+    char* str = cJSON_Print(root);
+    res.content_type = "application/json";
+    res.body = str ? str : "{}";
+    if (str) cJSON_free(str);
+    cJSON_Delete(root);
+}
+
+void ConfigServer::HandlePostVolume(const HttpRequest& req, HttpResponse& res) {
+    auto it = req.form.find("volume");
+    res.content_type = "application/json";
+    if (it == req.form.end()) {
+        res.status = 400;
+        res.body = "{\"ok\":false,\"error\":\"missing volume\"}";
+        return;
+    }
+    int vol = std::atoi(it->second.c_str());
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+    if (volume_setter_) {
+        volume_setter_(vol);
+    }
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddNumberToObject(root, "volume", vol);
+    char* str = cJSON_Print(root);
+    res.body = str ? str : "{\"ok\":true}";
+    if (str) cJSON_free(str);
+    cJSON_Delete(root);
+}
+
 void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
     (void)req;
     std::string conn_state = "未连接";
@@ -269,6 +317,9 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
          << "<tr><th>协议版本</th><td>v" << cfg_.protocol_version << "</td></tr>"
          << "<tr><th>音乐</th><td>" << HtmlEscape(music_status.empty() ? "未播放" : music_status)
          << "</td></tr>"
+         << "<tr><th>音量</th><td><input type=\"range\" id=\"vol\" min=\"0\" max=\"100\" "
+            "value=\"" << CurrentVolume() << "\" style=\"width:60%\">"
+            "<span id=\"volv\">" << CurrentVolume() << "%</span></td></tr>"
 
          // System info
          << "<tr><th>机型</th><td>" << HtmlEscape(sys.model) << "</td></tr>"
@@ -281,7 +332,12 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
     if (!detail.empty()) {
         html << "<p style=\"color:#888\">" << HtmlEscape(detail) << "</p>";
     }
-    html << "<p><a href=\"/\">返回配置</a> | <a href=\"/chat\">对话</a> | <a href=\"/status\">刷新</a></p></body></html>";
+    html << "<script>"
+            "const v=document.getElementById('vol'),vv=document.getElementById('volv');"
+            "v.oninput=()=>{vv.textContent=v.value+'%';"
+            "fetch('/api/volume',{method:'POST',body:new URLSearchParams({volume:v.value})});};"
+         << "</script>"
+         << "<p><a href=\"/\">返回配置</a> | <a href=\"/chat\">对话</a> | <a href=\"/status\">刷新</a></p></body></html>";
     res.content_type = "text/html; charset=utf-8";
     res.body = html.str();
 }

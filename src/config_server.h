@@ -47,6 +47,11 @@ public:
     // Fetch music playback state as a short string (e.g. "playing - song.mp3 (70%)").
     void SetMusicStatusProvider(std::function<std::string()> cb);
 
+    // Get/set the playback volume (0-100). The application wires these to its
+    // audio backend so the web UI slider actually changes the output level.
+    void SetVolumeGetter(std::function<int()> cb) { volume_getter_ = std::move(cb); }
+    void SetVolumeSetter(std::function<void(int)> cb) { volume_setter_ = std::move(cb); }
+
 private:
     void HandleIndex(const HttpRequest& req, HttpResponse& res);
     void HandleGetConfig(const HttpRequest& req, HttpResponse& res);
@@ -55,6 +60,9 @@ private:
     void HandleChat(const HttpRequest& req, HttpResponse& res);
     void HandlePostChat(const HttpRequest& req, HttpResponse& res);
     void HandleGetChatHistory(const HttpRequest& req, HttpResponse& res);
+    void HandleGetVolume(const HttpRequest& req, HttpResponse& res);
+    void HandlePostVolume(const HttpRequest& req, HttpResponse& res);
+    int CurrentVolume() const;
 
     std::string config_path_;
     Config& cfg_;
@@ -64,6 +72,8 @@ private:
     std::function<bool(const std::string&)> chat_sender_;
     std::function<std::vector<std::pair<std::string, std::string>>()> chat_history_provider_;
     std::function<std::string()> music_status_provider_;
+    std::function<int()> volume_getter_;
+    std::function<void(int)> volume_setter_;
 };
 
 }  // namespace xzcli

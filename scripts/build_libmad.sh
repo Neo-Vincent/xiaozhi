@@ -43,13 +43,14 @@ elif [ "$MODE" = "android" ]; then
     PREFIX="$ROOT/third_party/mad-android/armeabi-v7a"
     rm -rf build-android && mkdir -p build-android
     cd build-android
-    # Use -O2 and force portable C fixed-point (--enable-fpm=default) so
+    # Use -O2, force portable C fixed-point (--enable-fpm=default) so
     # configure selects FPM_DEFAULT instead of the ARM inline-asm path that
-    # clang rejects.
+    # clang rejects, and build ARM (not Thumb) code so lld can resolve the
+    # R_ARM_THM_CALL interworking for layer3.o's III_imdct_l symbol.
     ../configure --host=armv7a-linux-androideabi --prefix="$PREFIX" \
         --disable-shared --enable-static --enable-fpm=default \
         CC="$CC" AR="$AR" RANLIB="$RANLIB" \
-        CFLAGS="-O2 -mthumb"
+        CFLAGS="-O2 -marm"
     # Replace the fragile -O optimization flags with -O2 in the generated Makefile.
     sed -i 's/-fforce-addr -fthread-jumps -fcse-follow-jumps -fcse-skip-blocks -fexpensive-optimizations -fregmove -fschedule-insns2 -fstrength-reduce//g' Makefile
     make -j"$(nproc)"

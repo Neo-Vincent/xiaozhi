@@ -6,9 +6,10 @@
 
 namespace xzcli {
 
-// Simple streaming linear-interpolation resampler for int16 mono audio.
-// Good enough for speech when the rate ratio is small (e.g. 48k->16k).
-// For production quality consider a polyphase/sinc resampler.
+// Streaming windowed-sinc (band-limited) resampler for int16 mono audio.
+// Handles arbitrary from_rate -> to_rate including streaming across Process()
+// calls via a small input history buffer. Used for 16k TTS -> 48k playback
+// (R1 AK7755 runs at 48 kHz) and for MP3 (44.1/48k) -> app rate.
 class Resampler {
 public:
     Resampler() = default;
@@ -28,13 +29,21 @@ public:
     float ratio() const { return ratio_; }
 
 private:
+    // Filter tap count (each side). A windowed sinc with this many taps keeps
+    // music intelligible; larger costs more CPU on the ARMv7 R1.
+    static const int kTaps = 48;
+    static const int kHalf = kTaps / 2;
+
     bool configured_ = false;
     int from_rate_ = 0;
     int to_rate_ = 0;
     float ratio_ = 1.0f;   // to_rate / from_rate
-    double pos_ = 0.0;     // read position in input domain (samples)
-    int16_t last_in_ = 0;
-    bool have_last_ = false;
+    double pos_ = 0.0;     // next output's position in input-sample domain
+    double step_ = 1.0;    // input samples per output sample (1/ratio)
+    double cutoff_ = 0.0;  // normalized low-pass cutoff (fraction of input rate)
+    // The last kHalf input samples of the previous chunk (for the filter taps
+    // that reach before the current chunk).
+    std::vector<int16_t> history_;
     std::vector<int16_t> pending_out_;
 };
 

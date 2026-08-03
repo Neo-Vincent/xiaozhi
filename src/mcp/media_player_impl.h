@@ -9,6 +9,7 @@
 
 #include "audio_io.h"
 #include "media_player.h"
+#include "resampler.h"
 
 struct mad_decoder;
 
@@ -60,6 +61,10 @@ private:
     size_t ring_head_ = 0;
     size_t ring_tail_ = 0;
     size_t ring_cap_ = 0;
+
+    // Sinc resampler from MP3 native rate to the app output rate.
+    Resampler player_resampler_;
+    int resample_from_rate_ = 0;
 };
 
 }  // namespace xzcli

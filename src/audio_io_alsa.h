@@ -31,6 +31,13 @@ public:
         capture_device_ = capture;
         playback_device_ = playback;
     }
+    void SetPlaybackRate(int rate) override { playback_pref_rate_ = rate; }
+    void SetVolume(int percent) override {
+        if (percent < 0) percent = 0;
+        if (percent > 100) percent = 100;
+        volume_percent_ = percent;
+    }
+    int Volume() const override { return volume_percent_; }
 
 private:
     void CaptureLoop();
@@ -48,11 +55,17 @@ private:
     // Hardware capture/playback rate (may differ from app sample_rate_).
     int capture_hw_rate_ = 0;
     int playback_hw_rate_ = 0;
+    int playback_pref_rate_ = 0;  // forced playback rate (0 = app rate)
+    int playback_channels_ = 1;   // negotiated playback channels (R1: 2)
+    int codec_card_ = -1;         // R1 AK7755 mixer card, or -1 if not R1
+    int volume_percent_ = 100;    // software playback volume
     std::string capture_device_;
     std::string playback_device_;
+    std::vector<int16_t> playback_volume_buf_;
     Resampler capture_resampler_;
     Resampler playback_resampler_;
     std::vector<int16_t> playback_resample_buf_;
+    std::vector<int16_t> playback_stereo_buf_;
 };
 
 }  // namespace xzcli

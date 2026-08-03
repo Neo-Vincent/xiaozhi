@@ -30,6 +30,8 @@ src/                 CLI 源码
   wake_word_sherpa.* sherpa-onnx 唤醒词实现
   app.*              CLI 主循环与状态机
   config.*           配置解析
+tools/
+  audio_test.cc      独立音频链路测试工具（ALSA，见下）
 third_party/         依赖（见 fetch 脚本）
 cmake/               Android ARMv7 NDK 工具链
 scripts/             构建/下载脚本
@@ -134,13 +136,47 @@ ANDROID_NDK=/path/to/ndk ./scripts/deploy_r1.sh run
 ```sh
 adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. sh r1-setup-audio.sh; \
   XIAOZHI_ALSA_CAPTURE=plughw:1,0 XIAOZHI_ALSA_PLAYBACK=plughw:2,0 LD_LIBRARY_PATH=. \
-  ./xiaozhi_cli -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 -u wss://... -d <MAC> -i <uuid>"
+  ./xiaozhi_cli -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 -u wss://... -d <MAC> -i <uuid> --playback-rate 48000"
 ```
 
 R1 音频设备映射：
 - 麦克风阵列：`plughw:1,0`（RK_MA4，4 麦，48 kHz，CLI 自动重采样到 16 kHz）
-- 扬声器：`plughw:2,0`（AK7755）
-- `scripts/r1-setup-audio.sh` 负责配置 AK7755 混音器（解除 DAC Mute、打开 SDOUT 采集）。
+- 扬声器：`plughw:2,0`（AK7755 → TPA3118D2 功放）
+
+**AK7755 扬声器播放的正确配置（真机验证）**：DAC 必须**直连 SDIN1**（`DAC MUX=SDIN1`，
+不走内部 DSP），并**开启 CLKO 主时钟**（`CLKO pin=CLKO Out Enable`、`CLKO Output Clock=256fs`
+自动跟随采样率），`LineOut Amp1/2=On`。三个坑：
+1. 默认 `CLKO pin=CLKO=L` → codec 无主时钟 → 播放完全静音。
+2. `DAC MUX=DSP` 是原厂小爱用的路径，需要 DSP 固件，容易静音；直连 SDIN1 更稳。
+3. **必须立体声（2 声道）播放**，单声道只出「嘟」一声瞬态。
+4. 播放结束后驱动会重置混音器，应用需在每次会话开始重新配置（`AlsaAudioIO` 已自动处理）。
+
+`scripts/r1-setup-audio.sh` 已包含上述配置。`xiaozhi_cli` 的 ALSA 后端会在初始化时自动
+应用该配置，并把播放采样率固定为 48 kHz（`Config.playback_rate=48000`，AK7755 在 16 kHz
+下失真），由软件重采样器把 16 kHz TTS/音乐转成 48 kHz 立体声输出。
+
+## 独立音频链路测试工具 `xz_audio_test`
+
+用于把 R1 扬声器链路（混音器→DAC→功放→喇叭）从 xiaozhi 协议/TTS/音乐栈中隔离出来，
+只依赖 ALSA。与 `xiaozhi_cli` 一同交叉编译：
+
+```sh
+# 推到 R1
+adb push build-android/xz_audio_test /data/local/tmp/xz/
+adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_audio_test list"   # 枚举声卡
+adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_audio_test tone -d plughw:2,0 -r 48000 -f 440 -s 5"
+adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_audio_test rec out.raw -i plughw:1,0 -r 48000 -s 5"
+```
+
+常用模式：
+- `list` / `probe`：枚举声卡、打印设备支持的采样率/声道
+- `tone`：正弦波（`-f` 频率、`-s` 秒、`-v` 音量、`--sweep` 扫频、`-c 2` 立体声）
+- `wav <file>`：播放 WAV（PCM 16-bit）
+- `raw <file> -r <hz>`：播放裸 PCM
+- `rec <out.raw> -i <capture-dev>`：录音，用于配合播放做“回声路径”验证
+
+> 提示：AK7755 是**立体声**设备（`tinyplay` 提示 `device only supports >= 2 channels`），
+> 但 `plughw` 插件会自动做单/双声道转换，`tone -c 1` 也能正常写入。
 
 ## 真机验证结果（斐讯 R1 / Android 5.1.1 / rk322x）
 
@@ -232,6 +268,12 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"
 > 注意：`pm install` 必须用 `su -c` 以 root 执行 —— R1 固件对 shell 用户的 `pm install`
 > 做了拦截（`create_subproc not support`），会导致 adb 连接断开。
 
+> **SELinux 必须设为 permissive**：R1 默认 Enforcing，会拒绝 APK（`untrusted_app`）
+> 访问 `/dev/snd`（内核日志 `avc: denied { search } ... name="snd" tclass=dir`），
+> 导致应用即使配置正确也完全无声音。APK 启动时会尝试 `su -c setenforce 0`；
+> CLI 方式请先执行 `scripts/r1-selinux-permissive.sh`（或 `adb shell su -c setenforce 0`）。
+> 若重启后恢复 Enforcing，可把该脚本放到 Magisk `service.d/` 开机执行。
+
 ### 与 xiaozhi-esp32 的对应关系
 
 | xiaozhi-esp32                 | xiaozhi-cli                       |
@@ -258,3 +300,6 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
   其它 zipformer KWS 模型结构相同也可用。
 - 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
 - Android 端 OpenSL ES 后端需要真机验证（无硬件无法在本仓库自动测试）。
+- **AK7755 扬声器播放已解决**（见「R1 音频设备映射」）：直连 SDIN1 + CLKO=256fs + 立体声
+  48 kHz。排查过程详见 `tools/audio_test.cc` 注释；曾误以为需要 DSP 固件，实际直连路径即可。
+- 16 kHz 播放采样率在 AK7755 上失真/断续，必须用 48 kHz（`--playback-rate 48000`）。

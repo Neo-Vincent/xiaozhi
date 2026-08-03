@@ -48,7 +48,8 @@ find_library(MAD_TEST_LIBRARY mad
 if(MAD_TEST_INCLUDE_DIR AND MAD_TEST_LIBRARY)
     add_executable(music_player_test music_player_test.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/media_player_impl.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/http_stream.cc)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/http_stream.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/resampler.cc)
     target_include_directories(music_player_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../src
         ${MAD_TEST_INCLUDE_DIR})

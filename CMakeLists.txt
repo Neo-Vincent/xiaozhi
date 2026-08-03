@@ -165,6 +165,14 @@ if(XZ_USE_ALSA)
     target_link_libraries(xiaozhi_cli PRIVATE ${ALSA_LIBRARY})
 endif()
 
+# Standalone audio-path test tool (ALSA only). Used to isolate the R1 speaker
+# chain from the xiaozhi protocol / TTS / music stack.
+if(XZ_USE_ALSA)
+    add_executable(xz_audio_test tools/audio_test.cc src/resampler.cc)
+    target_include_directories(xz_audio_test PRIVATE ${ALSA_INCLUDE_DIR} src)
+    target_link_libraries(xz_audio_test PRIVATE ${ALSA_LIBRARY})
+endif()
+
 target_link_libraries(xiaozhi_cli PRIVATE
     ${OPUS_LIBRARY}
     ${MAD_LIBRARY}

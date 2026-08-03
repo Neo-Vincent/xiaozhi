@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "http_stream.h"
+#include "resampler.h"
 
 namespace xzcli {
 
@@ -101,7 +102,13 @@ void MediaPlayer::SetVolume(int percent) {
 }
 
 void MediaPlayer::OutputLoop() {
-    const size_t frame = 480;  // 10 ms @ 48 kHz
+    // Playback pace runs at the app's audio sample rate (16 kHz typically).
+    // The decode loop resamples MP3-native PCM to this rate before pushing to
+    // the ring buffer, so the frame size here is 10 ms @ app rate.
+    const int app_rate = (audio_ != nullptr && audio_->sample_rate() > 0)
+                             ? audio_->sample_rate()
+                             : 16000;
+    const size_t frame = static_cast<size_t>(app_rate) / 100;  // 10 ms
     std::vector<int16_t> pcm(frame);
     auto frame_start = std::chrono::steady_clock::now();
     while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
@@ -122,8 +129,8 @@ void MediaPlayer::OutputLoop() {
         if (audio_ != nullptr) {
             audio_->Play(pcm.data(), frame);
         }
-        // Pace output to real time (10 ms per 480 samples @48kHz) so decode
-        // stays in sync even when the audio device is null/headless.
+        // Pace output to real time (10 ms per frame) so decode stays in sync
+        // even when the audio device is null/headless.
         auto now = std::chrono::steady_clock::now();
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - frame_start);
         if (elapsed < std::chrono::milliseconds(10)) {
@@ -185,6 +192,10 @@ void MediaPlayer::DecodeLoop() {
         }
 
         mad_synth_frame(&synth, &frame);
+        // Decode native-rate mono PCM, then resample to the app output rate so
+        // the ring buffer + AudioIO::Play() see samples at the rate they expect.
+        std::vector<int16_t> mono_native;
+        mono_native.reserve(synth.pcm.length);
         for (unsigned i = 0; i < synth.pcm.length; i++) {
             int32_t acc = 0;
             for (unsigned c = 0; c < synth.pcm.channels; c++) {
@@ -195,8 +206,22 @@ void MediaPlayer::DecodeLoop() {
             int32_t sample = acc / (MAD_F_ONE / 32768);
             if (sample > 32767) sample = 32767;
             if (sample < -32768) sample = -32768;
-            int16_t mono = static_cast<int16_t>(sample);
-            int32_t scaled = (static_cast<int32_t>(mono) * volume_percent_) / 100;
+            mono_native.push_back(static_cast<int16_t>(sample));
+        }
+        const int app_rate = (audio_ != nullptr && audio_->sample_rate() > 0)
+                                 ? audio_->sample_rate()
+                                 : 16000;
+        // Windowed-sinc resample from the MP3 native rate to the app rate so
+        // music stays clean (linear interpolation aliases badly).
+        if (!player_resampler_.configured() ||
+            resample_from_rate_ != synth.pcm.samplerate) {
+            player_resampler_.Configure(synth.pcm.samplerate, app_rate);
+            resample_from_rate_ = synth.pcm.samplerate;
+        }
+        std::vector<int16_t> mono;
+        player_resampler_.Process(mono_native.data(), mono_native.size(), mono);
+        for (size_t i = 0; i < mono.size(); i++) {
+            int32_t scaled = (static_cast<int32_t>(mono[i]) * volume_percent_) / 100;
             if (scaled > 32767) scaled = 32767;
             if (scaled < -32768) scaled = -32768;
             int16_t v = static_cast<int16_t>(scaled);

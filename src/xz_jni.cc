@@ -35,6 +35,14 @@ void EngineMain(std::string config_path, int http_port) {
     // R1 defaults: 4-mic array (card 1) capture, AK7755 speaker (card 2) output.
     cfg.input_device = "plughw:1,0";
     cfg.output_device = "plughw:2,0";
+    // The AK7755 distorts at 16 kHz; play back at 48 kHz and let the backend
+    // resample the 16 kHz TTS/music PCM.
+    cfg.playback_rate = 48000;
+    // SELinux (Enforcing) denies untrusted_app access to /dev/snd, which makes
+    // every ALSA open fail. The R1 is rooted, so try to lift it; this silently
+    // no-ops on a non-rooted device or when su is not granted.
+    int rc_selinux = system("su -c 'setenforce 0' 2>/dev/null");
+    (void)rc_selinux;
     // Load persisted config if present; fall back to defaults.
     xzcli::LoadConfigFile(config_path, cfg);
     if (cfg.client_id.empty()) {

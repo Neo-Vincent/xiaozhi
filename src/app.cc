@@ -48,6 +48,9 @@ void App::InitAudio() {
     if (!config_.input_device.empty() || !config_.output_device.empty()) {
         audio_->SetDevices(config_.input_device, config_.output_device);
     }
+    if (config_.playback_rate > 0) {
+        audio_->SetPlaybackRate(config_.playback_rate);
+    }
     if (!audio_->Init(config_.sample_rate, config_.sample_rate * config_.frame_duration_ms / 1000)) {
         fprintf(stderr, "[app] audio init failed; running without audio\n");
         audio_.reset();
@@ -444,6 +447,15 @@ int App::Run() {
             std::string name = (slash != std::string::npos) ? url.substr(slash + 1) : url;
             return std::string(state) + " · " + name + " (" +
                    std::to_string(media_player_->Volume()) + "%)";
+        });
+        // Volume control: the web UI slider drives the software playback volume.
+        config_server_->SetVolumeGetter([this]() {
+            return audio_ ? audio_->Volume() : 100;
+        });
+        config_server_->SetVolumeSetter([this](int vol) {
+            if (audio_) {
+                audio_->SetVolume(vol);
+            }
         });
         if (http_server_->Start()) {
             fprintf(stderr, "[config] web UI: http://0.0.0.0:%d/\n", config_.http_port);

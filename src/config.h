@@ -14,6 +14,8 @@ struct Config {
     std::string wake_word;       // e.g. "你好小智"
     int protocol_version = 1;    // 1, 2, or 3
     int sample_rate = 16000;
+    int playback_rate = 0;       // playback sample rate; 0 = use sample_rate.
+                                 // R1 (AK7755) should use 48000.
     int frame_duration_ms = 60;
     bool use_aec = true;
     bool use_audio = true;     // set false for headless protocol testing

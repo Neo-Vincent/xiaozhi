@@ -42,6 +42,16 @@ public:
     // ALSA backend uses these directly (e.g. "plughw:1,0" / "plughw:2,0").
     virtual void SetDevices(const std::string& capture, const std::string& playback) = 0;
 
+    // Optionally force the playback hardware sample rate (e.g. the R1 AK7755
+    // distorts at 16 kHz; use 48000 and let the backend resample). 0 = app rate.
+    virtual void SetPlaybackRate(int rate) { (void)rate; }
+
+    // Software playback volume (0-100). Applied to the PCM before it reaches
+    // the device. Defaults to 100 (unchanged). Used by the web UI volume
+    // control on devices without a hardware volume control.
+    virtual void SetVolume(int percent) { (void)percent; }
+    virtual int Volume() const { return 100; }
+
     int sample_rate() const { return sample_rate_; }
     size_t frame_samples() const { return frame_samples_; }
 
