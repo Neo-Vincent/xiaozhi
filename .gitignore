@@ -1,6 +1,8 @@
 # Build artifacts
 build/
 build-*/
+android/out/
+android/build-cmake/
 *.o
 *.a
 *.so

@@ -1,0 +1,64 @@
+# CMake for building libxiaozhi.so (Android JNI) with the OpenSL ES audio
+# backend. This is invoked from scripts/build_apk.sh with the NDK toolchain.
+cmake_minimum_required(VERSION 3.16)
+project(xiaozhi_android_lib C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_C_STANDARD 11)
+
+find_library(OPENSL_LIB OpenSLES REQUIRED)
+find_library(LOG_LIB log REQUIRED)
+
+set(SOURCES
+    ${XZ_SRC_DIR}/main.cc
+    ${XZ_SRC_DIR}/app.cc
+    ${XZ_SRC_DIR}/config.cc
+    ${XZ_SRC_DIR}/config_server.cc
+    ${XZ_SRC_DIR}/http_server.cc
+    ${XZ_SRC_DIR}/websocket.cc
+    ${XZ_SRC_DIR}/protocol.cc
+    ${XZ_SRC_DIR}/opus_codec.cc
+    ${XZ_SRC_DIR}/aec.cc
+    ${XZ_SRC_DIR}/resampler.cc
+    ${XZ_SRC_DIR}/audio_io.cc
+    ${XZ_SRC_DIR}/audio_io_opensl.cc
+    ${XZ_SRC_DIR}/wake_word_sherpa.cc
+    ${XZ_SRC_DIR}/xz_jni.cc
+    ${XZ_SRC_DIR}/../third_party/cJSON/cJSON.c
+)
+
+add_library(xiaozhi SHARED ${SOURCES})
+
+target_include_directories(xiaozhi PRIVATE
+    ${XZ_SRC_DIR}
+    ${XZ_THIRD_PARTY_DIR}
+    ${XZ_THIRD_PARTY_DIR}/cJSON
+    ${XZ_OPUS_INCLUDE}
+    ${XZ_WEBRTC_APM_INCLUDE}
+    ${XZ_SHERPA_INCLUDE}
+)
+
+target_compile_definitions(xiaozhi PRIVATE XZ_USE_OPENSL_BACKEND)
+
+# OpenSSL 3.x (static, built by scripts/build_android.sh for ARMv7).
+target_include_directories(xiaozhi PRIVATE ${XZ_OPENSSL_INCLUDE})
+target_link_libraries(xiaozhi PRIVATE
+    ${XZ_OPENSSL_SSL_LIB}
+    ${XZ_OPENSSL_CRYPTO_LIB}
+)
+
+target_link_libraries(xiaozhi PRIVATE
+    ${OPENSL_LIB}
+    ${LOG_LIB}
+    ${XZ_OPUS_LIB}
+    ${XZ_WEBRTC_APM_LIB}
+    ${XZ_SHERPA_LIB}
+    dl
+    m
+    c++_shared
+)
+
+# webrtc-audio-processing needs abseil headers (installed into same prefix).
+if(XZ_WEBRTC_APM_ABSL_INCLUDE)
+    target_include_directories(xiaozhi PRIVATE ${XZ_WEBRTC_APM_ABSL_INCLUDE})
+endif()

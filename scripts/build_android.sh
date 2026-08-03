@@ -158,7 +158,9 @@ fi
 #    - C API from v1.12.21 (has SherpaOnnxCreateKeywordSpotter)
 # ---------------------------------------------------------------------------
 SHERPA_LIBDIR="$ROOT/third_party/sherpa-android/$ABI"
-if [ ! -f "$SHERPA_LIBDIR/libsherpa-onnx-c-api.so" ]; then
+SHERPA_LIBDIR_EXPECTED="10739204"   # v1.9.15 libonnxruntime.so size
+if [ ! -f "$SHERPA_LIBDIR/libsherpa-onnx-c-api.so" ] || \
+   [ "$(stat -c%s "$SHERPA_LIBDIR/libonnxruntime.so" 2>/dev/null)" != "$SHERPA_LIBDIR_EXPECTED" ]; then
     echo "[android] fetching sherpa-onnx libs (onnx v1.9.15 + c-api v1.12.21)..."
     mkdir -p "$SHERPA_LIBDIR"
     curl -L -o /tmp/sherpa-old.tar.bz2 \

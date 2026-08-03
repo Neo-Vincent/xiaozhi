@@ -38,6 +38,10 @@ public:
     // Runs the CLI loop (blocking). Returns 0 on clean exit.
     int Run();
 
+    // Stop the main loop (thread-safe); Run() will return shortly after.
+    void RequestStop() { running_ = false; }
+    bool running() const { return running_; }
+
     // Start/stop a listening session (thread-safe).
     void StartListening();
     void StopListening();

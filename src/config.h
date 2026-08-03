@@ -21,6 +21,7 @@ struct Config {
     int output_device = -1;
     int http_port = 0;         // 0 = HTTP config server disabled
     std::string config_path;   // JSON config file for HTTP server persistence
+    bool use_keyboard = true;  // false when embedded (Android app, no console)
 };
 
 // Loads config from a JSON config file into cfg. Returns true if a file was

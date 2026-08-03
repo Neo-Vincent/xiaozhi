@@ -146,7 +146,45 @@ R1 音频设备映射：
 > 说明：官方服务器 `wss://api.xiaozhi.me` 会对未激活设备返回 404，属正常；使用自己的
 > xiaozhi 服务器或完成设备激活后即可正常对话。
 
-## 与 xiaozhi-esp32 的对应关系
+## Android APK 应用
+
+把引擎封装成一个简单的 Android App，方便在 R1 上安装部署（无需 adb 命令行）。
+
+### 构建 APK
+
+需要：Android NDK、build-tools（aapt2/d8/apksigner）、API 22 的 `android.jar`、JDK。
+
+```sh
+./scripts/build_apk.sh -a <ndk> -b <build-tools> -j <android.jar>
+# 产物：android/out/xiaozhi.apk（已签名）
+```
+
+### App 功能
+
+- **启动/停止**按钮：通过 JNI 启停 native 引擎（OpenSL ES 音频后端）
+- **WebView 配置界面**：内嵌 HTTP 配置页（`http://127.0.0.1:8080/`），可配置服务器
+  URL、令牌、唤醒词等；配置持久化到 `/data/data/com.xiaozhi.cli/files/config.json`
+- 状态栏显示引擎运行状态
+
+### 安装到 R1
+
+R1 内存较小（512MB），`adb install` 可能因内存不足失败；建议先卸载预装应用释放内存，
+再用 root 安装：
+
+```sh
+# 释放内存（R1 上有小爱AI等预装应用占用大量内存）
+adb shell "su -c 'pm disable com.xiaomi.xiaoailite'"   # 卸载小爱AI
+
+# 推送并用 root 安装（普通 shell 的 pm install 会被设备的 create_subproc 拦截）
+adb push android/out/xiaozhi.apk /data/local/tmp/xz/
+adb shell "su -c 'pm install /data/local/tmp/xz/xiaozhi.apk'"
+adb shell "am start -n com.xiaozhi.cli/.MainActivity"
+```
+
+> 注意：`pm install` 必须用 `su -c` 以 root 执行 —— R1 固件对 shell 用户的 `pm install`
+> 做了拦截（`create_subproc not support`），会导致 adb 连接断开。
+
+### 与 xiaozhi-esp32 的对应关系
 
 | xiaozhi-esp32                 | xiaozhi-cli                       |
 |-------------------------------|-----------------------------------|

@@ -37,8 +37,9 @@ void App::InitAudio() {
     }
     audio_ = CreateAudioIO();
     if (!audio_->Init(config_.sample_rate, config_.sample_rate * config_.frame_duration_ms / 1000)) {
-        fprintf(stderr, "[app] audio init failed\n");
-        exit(1);
+        fprintf(stderr, "[app] audio init failed; running without audio\n");
+        audio_.reset();
+        return;
     }
     audio_->SetCaptureCallback([this](const int16_t* data, size_t samples) {
         AudioCaptureHandler(data, samples);
@@ -58,7 +59,7 @@ void App::InitAudio() {
     encoder_ = std::make_unique<OpusCodec>();
     if (!encoder_->InitEncoder(config_.sample_rate, config_.frame_duration_ms)) {
         fprintf(stderr, "[app] opus encoder init failed\n");
-        exit(1);
+        encoder_.reset();
     }
     decode_codec_ = std::make_unique<OpusCodec>();
 }
@@ -197,14 +198,16 @@ void App::RunEncoderLoop() {
         }
         frame.push_back(sample);
         if (frame.size() == frame_samples) {
-            std::vector<uint8_t> opus;
-            if (encoder_->Encode(frame.data(), frame.size(), opus) && !opus.empty()) {
-                auto packet = std::make_unique<AudioStreamPacket>();
-                packet->sample_rate = config_.sample_rate;
-                packet->frame_duration = config_.frame_duration_ms;
-                packet->timestamp = 0;
-                packet->payload = std::move(opus);
-                protocol_->SendAudio(std::move(packet));
+            if (encoder_) {
+                std::vector<uint8_t> opus;
+                if (encoder_->Encode(frame.data(), frame.size(), opus) && !opus.empty()) {
+                    auto packet = std::make_unique<AudioStreamPacket>();
+                    packet->sample_rate = config_.sample_rate;
+                    packet->frame_duration = config_.frame_duration_ms;
+                    packet->timestamp = 0;
+                    packet->payload = std::move(opus);
+                    protocol_->SendAudio(std::move(packet));
+                }
             }
             frame.clear();
         }
@@ -342,7 +345,9 @@ int App::Run() {
 
     poll_thread_ = std::thread(&App::ProtocolPollLoop, this);
     encoder_thread_ = std::thread(&App::RunEncoderLoop, this);
-    keyboard_thread_ = std::thread(&App::KeyboardLoop, this);
+    if (config_.use_keyboard) {
+        keyboard_thread_ = std::thread(&App::KeyboardLoop, this);
+    }
 
     fprintf(stderr, "\nReady. Press SPACE to talk, q to quit.\n");
     while (running_) {
