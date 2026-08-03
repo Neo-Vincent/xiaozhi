@@ -1,0 +1,68 @@
+package com.xiaozhi.cli;
+
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.os.Build;
+import android.os.IBinder;
+
+/**
+ * Foreground service that hosts the native xiaozhi engine. The engine starts
+ * in onCreate (auto-start: app launch or boot) and runs until the service is
+ * stopped. Keeping it a foreground service prevents the system from killing it
+ * in the background.
+ */
+public class XzService extends Service {
+
+    private static final int NOTIF_ID = 1;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        // Auto-start the engine — no manual "start" button needed.
+        XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
+        startForegroundCompat();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        // Ensure engine is running even if the service is restarted by the OS.
+        if (!XzNative.isRunning()) {
+            XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        XzNative.stop();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void startForegroundCompat() {
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+            builder = new Notification.Builder(this);
+        } else {
+            builder = new Notification.Builder(this);
+        }
+        builder.setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle("小智")
+                .setContentText("语音助手运行中");
+        // Tapping the notification opens the config page.
+        Intent activityIntent = new Intent(this, MainActivity.class);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, activityIntent, 0);
+        builder.setContentIntent(pi);
+
+        Notification notif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN
+                ? builder.build() : builder.getNotification();
+        startForeground(NOTIF_ID, notif);
+    }
+}

@@ -1,7 +1,7 @@
 package com.xiaozhi.cli;
 
-import android.Manifest;
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,9 +11,9 @@ import android.widget.Button;
 import android.widget.TextView;
 
 /**
- * Simple launcher: starts the native engine and shows the local HTTP config
- * page in a WebView. Android 5.1 (API 22) grants RECORD_AUDIO at install time,
- * so no runtime permission request is needed.
+ * Launcher: on open, starts the xiaozhi foreground service automatically (the
+ * engine boots with no manual button tap) and shows the local HTTP config /
+ * chat page in a WebView.
  */
 public class MainActivity extends Activity {
     private WebView webView;
@@ -29,10 +29,6 @@ public class MainActivity extends Activity {
         }
     };
 
-    private String configPath() {
-        return getFilesDir() + "/config.json";
-    }
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -45,33 +41,27 @@ public class MainActivity extends Activity {
 
         webView.getSettings().setJavaScriptEnabled(true);
         webView.setWebViewClient(new WebViewClient());
-        webView.loadUrl("http://127.0.0.1:" + XzNative.DEFAULT_HTTP_PORT + "/");
+
+        // Auto-start the engine service — no manual button needed.
+        startService(new Intent(this, XzService.class));
 
         btnStart.setOnClickListener(new android.view.View.OnClickListener() {
             @Override
-            public void onClick(android.view.View v) { startEngine(); }
+            public void onClick(android.view.View v) { startService(new Intent(MainActivity.this, XzService.class)); }
         });
         btnStop.setOnClickListener(new android.view.View.OnClickListener() {
             @Override
-            public void onClick(android.view.View v) { stopEngine(); }
+            public void onClick(android.view.View v) { XzNative.stop(); }
         });
-    }
 
-    private void startEngine() {
-        XzNative.start(configPath(), XzNative.DEFAULT_HTTP_PORT);
-        ui.removeCallbacks(statusRunnable);
-        ui.postDelayed(statusRunnable, 500);
-        // Reload the web UI after the server starts.
+        // Give the engine a moment to start its HTTP server before loading it.
         webView.postDelayed(new Runnable() {
             @Override
             public void run() {
                 webView.loadUrl("http://127.0.0.1:" + XzNative.DEFAULT_HTTP_PORT + "/");
             }
         }, 1500);
-    }
-
-    private void stopEngine() {
-        XzNative.stop();
+        ui.postDelayed(statusRunnable, 500);
     }
 
     private void updateStatus() {

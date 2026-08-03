@@ -136,8 +136,7 @@ mkdir -p "$OUT/classes/com"
 javac -source 7 -target 7 -bootclasspath "$ANDROID_JAR" \
     -d "$OUT/classes" \
     "$OUT/classes/com/xiaozhi/cli/R.java" \
-    "$APP/src/main/java/com/xiaozhi/cli/MainActivity.java" \
-    "$APP/src/main/java/com/xiaozhi/cli/XzNative.java"
+    $(find "$APP/src/main/java" -name "*.java")
 
 echo "[apk] dexing..."
 d8 --release --min-api 22 --lib "$ANDROID_JAR" \

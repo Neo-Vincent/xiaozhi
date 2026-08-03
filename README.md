@@ -207,7 +207,9 @@ src/mcp/
 
 ### App 功能
 
-- **启动/停止**按钮：通过 JNI 启停 native 引擎（OpenSL ES 音频后端）
+- **自动启动**：引擎由前台 `XzService` 承载，打开 App 即自动启动（无需点按钮）；
+  注册 `BOOT_COMPLETED` 广播，**开机后自动运行**（无需手动打开 App）
+- **启动/停止**按钮：手动启停引擎（备用）
 - **WebView 配置界面**：内嵌 HTTP 配置页（`http://127.0.0.1:8080/`），可配置服务器
   URL、令牌、唤醒词等；配置持久化到 `/data/data/com.xiaozhi.cli/files/config.json`
 - 状态栏显示引擎运行状态
