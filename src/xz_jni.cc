@@ -48,9 +48,9 @@ void EngineMain(std::string config_path, int http_port) {
     if (cfg.client_id.empty()) {
         cfg.client_id = "00000000-0000-0000-0000-000000000000";
     }
-    // The neural VAD model ships inside the app's data directory (not
-    // user-configurable). The config file is <files>/config.json, so the model
-    // lives next to it under models/.
+    // The neural VAD model and wake-word KWS model ship inside the app's data
+    // directory (not user-configurable). The config file is <files>/config.json,
+    // so they live next to it under models/.
     {
         std::string dir = config_path;
         size_t slash = dir.find_last_of('/');
@@ -58,6 +58,7 @@ void EngineMain(std::string config_path, int http_port) {
             dir = dir.substr(0, slash);
         }
         cfg.vad_model = dir + "/models/silero_vad.onnx";
+        cfg.wake_word_model = dir + "/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01";
     }
     {
         std::lock_guard<std::mutex> lock(g_mutex);

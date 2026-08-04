@@ -10,7 +10,8 @@ struct Config {
     std::string token;
     std::string device_id;       // MAC-style unique device id
     std::string client_id;       // persistent client UUID
-    std::string wake_word_model; // path to sherpa-onnx KWS model dir
+    std::string wake_word_model; // KWS model dir (CLI -m only; APK uses its
+                                 // packaged copy, not configurable)
     std::string wake_word;       // e.g. "你好小智"
     std::string vad_model;       // silero_vad.onnx (CLI --vad-model only;
                                  // APK uses its packaged path, not configurable)

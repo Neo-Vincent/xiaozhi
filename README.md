@@ -438,12 +438,14 @@ $ADB -s 192.168.9.237:5555 shell \
 ```
 
 `config.json` 关键项（与 CLI 同格式，见 `config.json.example`）：`server_url`（内部测试服务器
-`ws://192.168.9.100:8001/xiaozhi/v1/`）、`wake_word_model`、`wake_word`（如"你好小智"）、
-`playback_rate: 48000`、`input_device: "plughw:1,0"`、`output_device: "plughw:2,0"`。
+`ws://192.168.9.100:8001/xiaozhi/v1/`）、`wake_word`（如"你好小智"）、`playback_rate: 48000`、
+`input_device: "plughw:1,0"`、`output_device: "plughw:2,0"`。
 
-> **坑：`wake_word_model` 必须写绝对路径**，如
-> `/data/data/com.xiaozhi.cli/files/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01`。
-> App 进程 cwd 不可靠，之前用相对路径 `files/models/...` 会导致模型加载失败。
+> 模型路径不放在 config.json 里：APK 自动使用包内默认路径
+> （`<files>/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01` 与
+> `<files>/models/silero_vad.onnx`），web 配置页不显示也不允许修改；CLI 用 `-m`/`--vad-model`
+> 参数指定。模型必须放在 app 数据目录下（`<files>/models/`），之前相对路径
+> `files/models/...` 会因 App 进程 cwd 不可靠导致加载失败。
 
 启动后验证：`adb forward tcp:8080 tcp:8080` 后浏览器打开 `http://127.0.0.1:8080/`（WebView 里的
 配置页同地址），或 `curl http://127.0.0.1:8080/api/status` 看 `connection`/`wake_word`/

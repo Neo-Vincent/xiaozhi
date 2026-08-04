@@ -142,8 +142,6 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
     field("token", "访问令牌 (Token)", cfg_.token, "留空表示无令牌", true);
     field("device_id", "设备 ID", cfg_.device_id, "服务器用于标识设备（如 MAC）");
     field("client_id", "客户端 ID (UUID)", cfg_.client_id, "绑定激活用的客户端标识");
-    field("wake_word_model", "唤醒词模型目录", cfg_.wake_word_model,
-          "sherpa-onnx 模型目录路径");
     field("wake_word", "唤醒词", cfg_.wake_word, "如：你好小智");
 
     html << "<div class=\"row\">"
@@ -188,7 +186,6 @@ void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
     cJSON_AddStringToObject(root, "token", cfg_.token.c_str());
     cJSON_AddStringToObject(root, "device_id", cfg_.device_id.c_str());
     cJSON_AddStringToObject(root, "client_id", cfg_.client_id.c_str());
-    cJSON_AddStringToObject(root, "wake_word_model", cfg_.wake_word_model.c_str());
     cJSON_AddStringToObject(root, "wake_word", cfg_.wake_word.c_str());
     cJSON_AddNumberToObject(root, "protocol_version", cfg_.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg_.sample_rate);
@@ -228,8 +225,6 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
     if (!device_id.empty()) cfg_.device_id = device_id;
     std::string client_id = set_str("client_id");
     if (!client_id.empty()) cfg_.client_id = client_id;
-    std::string wwm = set_str("wake_word_model");
-    if (!wwm.empty()) cfg_.wake_word_model = wwm;
     std::string ww = set_str("wake_word");
     if (!ww.empty()) cfg_.wake_word = ww;
 

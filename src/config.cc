@@ -45,8 +45,6 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsString(v)) cfg.device_id = v->valuestring;
     v = cJSON_GetObjectItem(root, "client_id");
     if (cJSON_IsString(v)) cfg.client_id = v->valuestring;
-    v = cJSON_GetObjectItem(root, "wake_word_model");
-    if (cJSON_IsString(v)) cfg.wake_word_model = v->valuestring;
     v = cJSON_GetObjectItem(root, "wake_word");
     if (cJSON_IsString(v)) cfg.wake_word = v->valuestring;
     v = cJSON_GetObjectItem(root, "protocol_version");
@@ -75,7 +73,6 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddStringToObject(root, "token", cfg.token.c_str());
     cJSON_AddStringToObject(root, "device_id", cfg.device_id.c_str());
     cJSON_AddStringToObject(root, "client_id", cfg.client_id.c_str());
-    cJSON_AddStringToObject(root, "wake_word_model", cfg.wake_word_model.c_str());
     cJSON_AddStringToObject(root, "wake_word", cfg.wake_word.c_str());
     cJSON_AddNumberToObject(root, "protocol_version", cfg.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg.sample_rate);
