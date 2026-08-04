@@ -5,6 +5,7 @@
   "client_id": "00000000-0000-0000-0000-000000000000",
   "wake_word_model": "models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
   "wake_word": "你好小智",
+  "vad_model": "models/silero_vad.onnx",
   "protocol_version": 2,
   "sample_rate": 16000,
   "playback_rate": 48000,

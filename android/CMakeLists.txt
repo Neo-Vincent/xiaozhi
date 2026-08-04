@@ -44,7 +44,11 @@ target_include_directories(xiaozhi PRIVATE
     ${XZ_SHERPA_INCLUDE}
 )
 
-target_compile_definitions(xiaozhi PRIVATE XZ_USE_ALSA_BACKEND)
+# sherpa-onnx (KWS + neural VAD) is always compiled into the Android lib.
+target_compile_definitions(xiaozhi PRIVATE
+    XZ_USE_ALSA_BACKEND
+    XZ_BUILD_WAKE_WORD=1
+)
 
 # ALSA for direct /dev/snd access (the R1 exposes world-accessible ALSA devices;
 # OpenSL ES does not route reliably on this Rockchip ROM).

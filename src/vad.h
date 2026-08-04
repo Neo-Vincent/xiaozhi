@@ -4,20 +4,38 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
+
+#if defined(XZ_BUILD_WAKE_WORD) && XZ_BUILD_WAKE_WORD
+// Opaque sherpa-onnx voice activity detector (forward decl; see vad.cc). The
+// real type is a global C typedef, so this must stay outside any namespace.
+struct SherpaOnnxVoiceActivityDetector;
+#endif
 
 namespace xzcli {
 
-// Lightweight energy-based voice activity detector (local VAD).
+// Voice activity detector with an energy pre-gate in front of a neural VAD.
 //
-// Process() should be called once per capture frame with the raw mono int16
-// mic PCM. It computes the RMS level of the frame, maps it to a 0-100 input
-// level, and updates a smoothed "speaking" state using a hysteresis threshold
-// with a short hangover so short pauses don't flap the indicator. Results are
-// read thread-safely (atomics) so the web status page can poll them live.
+// The "speaking" decision comes from a sherpa-onnx Silero VAD (a neural VAD,
+// comparable to the ESP32's ESP-SR VADN model) so noise is not mistaken for
+// speech. To keep idle CPU low on the R1 we run a nearly-free RMS pre-gate
+// first: in true silence (RMS below the gate) the neural inference is skipped
+// entirely, and audio is only fed to the Silero VAD once there is energy. A
+// short hangover keeps "speaking" true across brief pauses. When no neural
+// model is configured the detector falls back to the legacy energy hysteresis.
 class VadDetector {
 public:
+    // Initialize the neural VAD from a Silero VAD model path (silero_vad.onnx).
+    // Returns false (and keeps energy-only fallback) if the model cannot load
+    // or sherpa-onnx support was not compiled in.
+    bool Init(const std::string& model_path, int sample_rate, int frame_duration_ms);
+
     // Feed one mono int16 frame. `samples` is the number of int16 samples.
     void Process(const int16_t* data, size_t samples);
+
+    // Reset the internal neural VAD state (e.g. when a listening session ends).
+    void Reset();
 
     // True if the mic input is currently detected as speech.
     bool speaking() const { return speaking_.load(); }
@@ -28,7 +46,17 @@ public:
 private:
     std::atomic<bool> speaking_{false};
     std::atomic<int> level_{0};
-    int silent_frames_ = 0;  // only touched from the capture thread
+
+    // Legacy energy hysteresis state (used when no neural model is loaded).
+    int silent_frames_ = 0;
+
+#if defined(XZ_BUILD_WAKE_WORD) && XZ_BUILD_WAKE_WORD
+    const SherpaOnnxVoiceActivityDetector* neural_vad_ = nullptr;
+    bool neural_ready_ = false;
+    int neural_silent_frames_ = 0;  // consecutive sub-gate frames
+    int neural_feed_frames_ = 0;    // consecutive fed frames w/o detected speech
+    std::vector<float> float_buf_;  // int16 -> float conversion scratch
+#endif
 };
 
 }  // namespace xzcli

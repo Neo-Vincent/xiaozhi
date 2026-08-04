@@ -12,6 +12,7 @@ struct Config {
     std::string client_id;       // persistent client UUID
     std::string wake_word_model; // path to sherpa-onnx KWS model dir
     std::string wake_word;       // e.g. "你好小智"
+    std::string vad_model;       // path to silero_vad.onnx (neural VAD)
     int protocol_version = 1;    // 1, 2, or 3
     int sample_rate = 16000;
     int playback_rate = 0;       // playback sample rate; 0 = use sample_rate.

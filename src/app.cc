@@ -381,6 +381,7 @@ void App::StopListening() {
     }
     protocol_->SendStopListening();
     SetState(DeviceState::kIdle);
+    vad_.Reset();
     std::lock_guard<std::mutex> lock(pcm_mutex_);
     pcm_queue_.clear();
 }
@@ -556,6 +557,11 @@ int App::Run() {
                     config_.wake_word.c_str());
             StartWakeWord();
         }
+    }
+    // Neural VAD (energy pre-gate + Silero). Falls back to energy-only if the
+    // model is missing or sherpa-onnx was not compiled in.
+    if (!config_.vad_model.empty()) {
+        vad_.Init(config_.vad_model, config_.sample_rate, config_.frame_duration_ms);
     }
 
     // Start the poll thread first; it performs the initial connect and all

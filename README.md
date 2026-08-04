@@ -16,8 +16,8 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
 - **AEC**: WebRTC AEC3 本地回声抑制（`webrtc-audio-processing` v1.3），配合 v2 协议时间戳可选
   服务端 AEC。
 - **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
-  模型拼音 token）或直接提供拼音格式。**空闲态由能量 VAD 门控**：静音时完全跳过神经推理，仅
-  有语音能量时才喂给 sherpa（详见「唤醒词 KWS CPU 优化」）。
+  模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
+  声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
 - **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。
 
 ## 目录结构
@@ -31,7 +31,7 @@ src/                 CLI 源码
   audio_io.*         音频后端抽象
   audio_io_alsa.*    ALSA 后端（Linux 和 R1 Android 都在用，R1 上 OpenSL 路由不可靠）
   audio_io_opensl.*  OpenSL ES 后端（仅 Android 可选）
-  vad.*              能量 VAD（电平表 + 唤醒词门控）
+  vad.*              VAD（能量预门控 + Silero 神经 VAD；电平表 + 唤醒词门控）
   wake_word.*        唤醒词接口
   wake_word_sherpa.* sherpa-onnx 唤醒词实现
   app.*              CLI 主循环与状态机
@@ -276,8 +276,9 @@ adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_mic_test rec /data/lo
 
 **优化内容**（`src/app.cc` 的 `AudioCaptureHandler`）：
 
-1. **VAD 门控**：空闲态仅在 `vad_.speaking()` 为真（帧 RMS ≥ -42 dBFS）时才喂 sherpa KWS；
-   静音帧直接跳过（不 `AcceptWaveform`、不 `DecodeKeywordStream`），省掉全部神经推理。
+1. **VAD 门控**：空闲态仅在 `vad_.speaking()` 为真（由能量预门控 + Silero 神经 VAD 联合判定，
+   见「VAD（对齐 ESP32）」）时才喂 sherpa KWS；静音帧直接跳过（不 `AcceptWaveform`、
+   不 `DecodeKeywordStream`），省掉全部神经推理。
 2. **静音重置**：连续静音超过 `kKwsResetAfterSilentFrames = 15` 帧（60ms/帧 ≈ 0.9s）调用
    `wake_word_->Reset()`（`SherpaOnnxResetKeywordStream`），清掉陈旧解码状态（防误触发），也
    防止跳过喂帧后特征积压、恢复说话时突发计算。
@@ -295,9 +296,41 @@ adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_mic_test rec /data/lo
 `http://<R1>:8080/api/status` 看 `vad_speaking`/`mic_level`/`cpu_percent`。
 
 **调参**：
-- `src/vad.cc:30` 的 `kSpeechDb = -42.0`：VAD 判语音的 dBFS 阈值。唤醒偏迟钝（VAD 门控会截掉
-  唤醒词最开头几个音节）时降低，如 -45；偏误触发时提高。
+- `src/vad.cc` 的 `kPreGateDb`（-50 dBFS）：能量预门控阈值。低于它视为纯静音，跳过神经推理。
+  提高则省更多 CPU（但可能漏掉很轻的说话声），降低则更灵敏。
+- `src/vad.cc` 的 `kNeuralHangoverFrames`（8，约 0.5s）：说话结束后 `speaking` 保持的帧数（迟滞）。
+- `src/vad.cc` 的 `kNeuralResetNoSpeechFrames`（50，约 3s）：有能量但 Silero 一直不判为语音时
+  重置神经 VAD 的帧数（防止连续噪声/音乐让内部缓冲无界增长）。
 - `src/app.cc:29` 的 `kKwsResetAfterSilentFrames = 15`：静音多久重置 KWS（60ms/帧）。
+
+## VAD（对齐 ESP32）
+
+**背景**：`xiaozhi-esp32` 的 VAD 不是能量检测，而是乐鑫 **ESP-SR AFE** 里的 **VADN 神经网络模型**
+（`afe_config->vad_init=1`、`VAD_MODE_0`、`vad_min_noise_ms=100`，每个 AFE 输出块返回
+`VAD_SPEECH`/`VAD_SILENCE`，见 `xiaozhi-esp32/main/audio/engines/afe_audio_engine.cc`）。
+VADN 打包在 esp-sr SDK 的私有格式里，难以原样移植到 Android/ARMv7。
+
+**R1 方案**：用 sherpa-onnx 的 **Silero VAD**（`silero_vad.onnx`，Whisper 等公认的神经 VAD，
+效果不输甚至优于 ESP-SR VADN），且 sherpa-onnx 本来就是 CLI 依赖（宿主 + armeabi-v7a 都已编译）。
+
+实现是「**能量预门控 + Silero 神经 VAD**」两级（`src/vad.cc`）：
+
+1. **能量预门控**：每帧算 RMS，低于 `kPreGateDb`（-50 dBFS）视为纯静音，直接跳过神经推理
+   （保空闲 CPU）；有能量才把音频喂给 Silero。
+2. **Silero VAD**：对能量之上的音频逐帧做神经推断，`SherpaOnnxVoiceActivityDetectorDetected()`
+   给出真实的「是否在说话」——能区分**人声 vs 噪声**（这在纯能量 VAD 下做不到，比如房间里的
+   持续背景噪声会被一直当成语音）。
+3. **迟滞与复位**：短停顿期间 `speaking` 保持（`kNeuralHangoverFrames`）；持续静音后关闭并
+   Reset 神经 VAD；持续有能量但 Silero 不判语音（连续噪声/音乐）时周期性 Reset，防止 sherpa
+   内部环形缓冲无限增长。
+
+**配置**：`config.json` 的 `vad_model`（或 CLI `--vad-model <file>`，如 `models/silero_vad.onnx`）。
+模型由 `scripts/fetch_models.sh` 下载（v4.0 版本，兼容 R1 的 onnxruntime 1.9.15）。留空则回退到
+纯能量 VAD（网页电平表照常工作）。启动日志出现 `[vad] neural VAD (Silero) ready` 即生效。
+
+**验证**：`http://<R1>:8080/api/status` 的 `vad_speaking`/`mic_level`：静音时
+`vad_speaking=false`；播放音乐/TV 噪声时（纯能量 VAD 会误判为语音）Silero 仍应为 `false`；
+人说话时快速变 `true`。
 
 ## MCP 模块（音乐播放等工具）
 

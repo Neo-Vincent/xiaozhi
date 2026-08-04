@@ -145,6 +145,8 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
     field("wake_word_model", "唤醒词模型目录", cfg_.wake_word_model,
           "sherpa-onnx 模型目录路径");
     field("wake_word", "唤醒词", cfg_.wake_word, "如：你好小智");
+    field("vad_model", "VAD 模型", cfg_.vad_model,
+          "silero_vad.onnx 神经 VAD 模型路径（留空则用能量检测）");
 
     html << "<div class=\"row\">"
          << "<div>";
@@ -190,6 +192,7 @@ void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
     cJSON_AddStringToObject(root, "client_id", cfg_.client_id.c_str());
     cJSON_AddStringToObject(root, "wake_word_model", cfg_.wake_word_model.c_str());
     cJSON_AddStringToObject(root, "wake_word", cfg_.wake_word.c_str());
+    cJSON_AddStringToObject(root, "vad_model", cfg_.vad_model.c_str());
     cJSON_AddNumberToObject(root, "protocol_version", cfg_.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg_.sample_rate);
     cJSON_AddNumberToObject(root, "frame_duration_ms", cfg_.frame_duration_ms);
@@ -232,6 +235,8 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
     if (!wwm.empty()) cfg_.wake_word_model = wwm;
     std::string ww = set_str("wake_word");
     if (!ww.empty()) cfg_.wake_word = ww;
+    std::string vm = set_str("vad_model");
+    if (!vm.empty()) cfg_.vad_model = vm;
 
     if (req.form.count("protocol_version")) {
         cfg_.protocol_version = std::atoi(set_str("protocol_version").c_str());

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Download the sherpa-onnx KWS wake-word model for xiaozhi-cli.
+# Download the models used by xiaozhi-cli:
+#   - sherpa-onnx KWS wake-word model (zipformer wenetspeech)
+#   - silero_vad.onnx neural VAD model
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -8,12 +10,23 @@ mkdir -p "$DEST"
 
 MODEL="sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
 if [ -f "$DEST/$MODEL/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx" ]; then
-    echo "Model already present: $DEST/$MODEL"
-    exit 0
+    echo "KWS model already present: $DEST/$MODEL"
+else
+    echo "Downloading $MODEL..."
+    curl -L -o /tmp/kws-model.tar.bz2 \
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$MODEL.tar.bz2"
+    tar xjf /tmp/kws-model.tar.bz2 -C "$DEST"
+    echo "KWS model ready: $DEST/$MODEL"
 fi
 
-echo "Downloading $MODEL..."
-curl -L -o /tmp/kws-model.tar.bz2 \
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$MODEL.tar.bz2"
-tar xjf /tmp/kws-model.tar.bz2 -C "$DEST"
-echo "Model ready: $DEST/$MODEL"
+if [ -f "$DEST/silero_vad.onnx" ]; then
+    echo "Silero VAD model already present: $DEST/silero_vad.onnx"
+else
+    echo "Downloading silero_vad.onnx..."
+    # v4.0 tag = the classic silero v4 model (input/sr/h/c) that runs on old
+    # onnxruntime (the R1 uses 1.9.15). Newer v5 exports need ORT >= 1.17.
+    curl -L -o "$DEST/silero_vad.onnx" \
+        "https://github.com/snakers4/silero-vad/raw/v4.0/files/silero_vad.onnx"
+    echo "Silero VAD model ready: $DEST/silero_vad.onnx"
+fi
+

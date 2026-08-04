@@ -49,6 +49,8 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsString(v)) cfg.wake_word_model = v->valuestring;
     v = cJSON_GetObjectItem(root, "wake_word");
     if (cJSON_IsString(v)) cfg.wake_word = v->valuestring;
+    v = cJSON_GetObjectItem(root, "vad_model");
+    if (cJSON_IsString(v)) cfg.vad_model = v->valuestring;
     v = cJSON_GetObjectItem(root, "protocol_version");
     if (cJSON_IsNumber(v)) cfg.protocol_version = v->valueint;
     v = cJSON_GetObjectItem(root, "sample_rate");
@@ -77,6 +79,7 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddStringToObject(root, "client_id", cfg.client_id.c_str());
     cJSON_AddStringToObject(root, "wake_word_model", cfg.wake_word_model.c_str());
     cJSON_AddStringToObject(root, "wake_word", cfg.wake_word.c_str());
+    cJSON_AddStringToObject(root, "vad_model", cfg.vad_model.c_str());
     cJSON_AddNumberToObject(root, "protocol_version", cfg.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg.sample_rate);
     cJSON_AddNumberToObject(root, "playback_rate", cfg.playback_rate);
@@ -111,6 +114,7 @@ void PrintUsage(const char* prog) {
             "  -i, --client-id <id>     client uuid\n"
             "  -m, --wake-model <dir>   sherpa-onnx KWS model directory\n"
             "  -w, --wake-word <word>   wake word text (default 你好小智)\n"
+            "      --vad-model <file>   silero_vad.onnx neural VAD model\n"
             "  -p, --protocol <1|2|3>   binary protocol version (default 1)\n"
             "  -r, --rate <hz>          sample rate (default 16000)\n"
             "  -P, --playback-rate <hz> playback sample rate (R1: use 48000; 0=rate)\n"
@@ -178,6 +182,8 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.wake_word_model = next(arg.c_str());
         } else if (arg == "-w" || arg == "--wake-word") {
             cfg.wake_word = next(arg.c_str());
+        } else if (arg == "--vad-model") {
+            cfg.vad_model = next(arg.c_str());
         } else if (arg == "-p" || arg == "--protocol") {
             cfg.protocol_version = std::atoi(next(arg.c_str()));
         } else if (arg == "-r" || arg == "--rate") {

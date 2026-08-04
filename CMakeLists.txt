@@ -133,6 +133,10 @@ endif()
 
 add_executable(xiaozhi_cli ${XZ_SOURCES})
 
+# Let src/vad.cc know whether sherpa-onnx (neural VAD) is compiled in.
+target_compile_definitions(xiaozhi_cli PRIVATE
+    XZ_BUILD_WAKE_WORD=$<BOOL:${XZ_BUILD_WAKE_WORD}>)
+
 target_include_directories(xiaozhi_cli PRIVATE
     src
     third_party
