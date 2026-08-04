@@ -171,6 +171,24 @@ if(XZ_USE_ALSA)
     add_executable(xz_audio_test tools/audio_test.cc src/resampler.cc)
     target_include_directories(xz_audio_test PRIVATE ${ALSA_INCLUDE_DIR} src)
     target_link_libraries(xz_audio_test PRIVATE ${ALSA_LIBRARY})
+
+    # Standalone microphone capture test tool (ALSA only). Records with a live
+    # per-channel level meter, a poll() timeout so a stalled device never hangs,
+    # and WAV output. Use it to verify the mic path in isolation.
+    add_executable(xz_mic_test tools/mic_test.cc)
+    target_include_directories(xz_mic_test PRIVATE ${ALSA_INCLUDE_DIR})
+    target_link_libraries(xz_mic_test PRIVATE ${ALSA_LIBRARY})
+
+    # Tiny i2c register dump tool for debugging the R1 codecs (ES7243 / AK7755)
+    # from user space. Needs root (/dev/i2c-N). No ALSA dependency.
+    add_executable(xz_i2creg tools/i2creg.c)
+
+    # Capture-path verification tool: drives the same AlsaAudioIO the CLI/APK
+    # uses and prints per-second peak/RMS of the delivered frames.
+    add_executable(xz_cap_test tools/test_capture.cc
+        src/audio_io.cc src/audio_io_alsa.cc src/resampler.cc)
+    target_include_directories(xz_cap_test PRIVATE ${ALSA_INCLUDE_DIR} src)
+    target_link_libraries(xz_cap_test PRIVATE ${ALSA_LIBRARY})
 endif()
 
 target_link_libraries(xiaozhi_cli PRIVATE

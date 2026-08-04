@@ -32,6 +32,9 @@ src/                 CLI 源码
   config.*           配置解析
 tools/
   audio_test.cc      独立音频链路测试工具（ALSA，见下）
+  mic_test.cc        麦克风采集测试工具（ALSA，实时电平/超时/WAV，见下）
+  test_capture.cc    直接驱动 AlsaAudioIO 采集路径的验证工具（打印每秒电平）
+  i2creg.c           i2c 寄存器读取小工具（调试 ES7243/AK7755 用，需 root）
 third_party/         依赖（见 fetch 脚本）
 cmake/               Android ARMv7 NDK 工具链
 scripts/             构建/下载脚本
@@ -177,6 +180,32 @@ adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_audio_test rec out.ra
 
 > 提示：AK7755 是**立体声**设备（`tinyplay` 提示 `device only supports >= 2 channels`），
 > 但 `plughw` 插件会自动做单/双声道转换，`tone -c 1` 也能正常写入。
+
+## 麦克风采集测试工具 `xz_mic_test`
+
+专门用于验证 R1 的 4 麦阵列（RK_MA4 / card 1，ES7243 ADC）能否真正录到声音，与协议 /
+唤醒词 / AEC 栈完全隔离。与 `xz_audio_test` 相比它聚焦采集侧，并用 `poll()` 超时保证
+死设备不会卡死：
+
+```sh
+# 推到 R1
+adb push build-android/xz_mic_test /data/local/tmp/xz/
+# 枚举声卡 / 查看采集能力（hw: 显示硬件真实范围，plughw: 显示插件通用范围）
+adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_mic_test list"
+adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_mic_test probe -i hw:1,0"
+# 录音 + 实时电平表（默认每 0.5s 打印 VU 条），输出 WAV
+adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_mic_test rec /data/local/tmp/xz/mic.wav -i hw:1,0 -r 48000 -c 2 -b 32 -s 10"
+```
+
+选项：`-i` 采集设备、`-r` 采样率、`-c` 声道、`-b 16|32` 位深（R1 麦阵原厂用 **32-bit**，
+见 `/system/usr/uni_4mic_config/pcm_hw_config.txt`）、`-s` 秒数、`-t` 轮询超时（默认 3s，
+超时 3 次判定设备 stall，退出码 2）、`-v` 逐块打印。
+
+> **R1 麦克风修复（2026-08-04）**：card 1（RK_MA4，ES7243 4 麦阵列）必须按 **S32_LE 立体声
+> 48 kHz** 原生读取——数据是左对齐的，顶部 16 位才是有效音频。之前用 plughw 的 S16/单声道转换
+> 会拿到静音（插件读取被填充的低位）。`AlsaAudioIO` 现在以 32-bit 立体声打开采集，在代码里
+> `>>16` 降混为单声道 16-bit 再重采样到 app 采样率，CLI 和 Android APK 都生效。注意该设备
+> 的 `poll()` 不通知数据（必须阻塞读），麦克风测试工具需用 `-B`。
 
 ## 真机验证结果（斐讯 R1 / Android 5.1.1 / rk322x）
 

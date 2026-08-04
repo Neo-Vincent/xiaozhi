@@ -49,8 +49,17 @@ private:
     std::atomic<bool> running_{false};
     std::mutex play_mutex_;
     std::vector<int16_t> play_buffer_;
-    std::vector<int16_t> capture_buf_;
+    // Raw capture buffer (byte size depends on negotiated format), plus the
+    // downmixed mono 16-bit output of the capture loop.
+    std::vector<uint8_t> capture_raw_;
+    std::vector<int16_t> capture_mono_;
     std::vector<int16_t> resample_buf_;
+
+    // Hardware capture format/channels (may differ from the 16-bit mono the
+    // app consumes). The R1 ES7243 4-mic array is S32_LE stereo @ 48 kHz; the
+    // data is left-justified so the top 16 bits carry the audio.
+    snd_pcm_format_t capture_format_ = SND_PCM_FORMAT_S16_LE;
+    int capture_channels_ = 1;
 
     // Hardware capture/playback rate (may differ from app sample_rate_).
     int capture_hw_rate_ = 0;

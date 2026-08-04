@@ -12,9 +12,11 @@ namespace {
 // Opens a PCM device. If the preferred rate isn't supported, tries common
 // fallback rates and returns the one that worked via actual_rate. The playback
 // device may be opened with `pref_channels` (the R1 AK7755 needs stereo); the
-// negotiated channel count is returned via actual_channels.
+// negotiated channel count is returned via actual_channels. `format` is the
+// requested sample format (S16_LE for playback, S32_LE for the R1 mic capture).
 snd_pcm_t* OpenPcm(const char* name, snd_pcm_stream_t stream, int preferred_rate,
-                   int pref_channels, int& actual_rate, int& actual_channels) {
+                   int pref_channels, snd_pcm_format_t format,
+                   int& actual_rate, int& actual_channels) {
     snd_pcm_t* pcm = nullptr;
     int rc = snd_pcm_open(&pcm, name, stream, 0);
     if (rc < 0) {
@@ -36,7 +38,7 @@ snd_pcm_t* OpenPcm(const char* name, snd_pcm_stream_t stream, int preferred_rate
         if (snd_pcm_hw_params_set_access(pcm, params, SND_PCM_ACCESS_RW_INTERLEAVED) < 0) {
             continue;
         }
-        if (snd_pcm_hw_params_set_format(pcm, params, SND_PCM_FORMAT_S16_LE) < 0) {
+        if (snd_pcm_hw_params_set_format(pcm, params, format) < 0) {
             continue;
         }
         if (snd_pcm_hw_params_set_channels(pcm, params, static_cast<unsigned>(chosen_ch)) < 0) {
@@ -169,6 +171,44 @@ void ConfigureR1Codec(int card) {
     fprintf(stderr, "[alsa] R1 codec config on %s: %d/%d applied%s%s\n", ctl_name,
             applied, kTotal, missing.empty() ? "" : " missing:", missing.c_str());
 }
+
+// Convert `frames` of interleaved raw capture samples to mono 16-bit.
+// S32_LE data (the R1 ES7243 4-mic array) is left-justified 24-bit: the top 16
+// bits carry the audio, the low bits are padding, so take bits [31:16]. S16_LE
+// stereo is simply downmixed.
+void ConvertToMono16(const uint8_t* data, size_t frames, int channels,
+                     snd_pcm_format_t fmt, std::vector<int16_t>& out) {
+    out.resize(frames);
+    if (channels < 1) {
+        std::memset(out.data(), 0, frames * sizeof(int16_t));
+        return;
+    }
+    if (fmt == SND_PCM_FORMAT_S32_LE) {
+        const int32_t* p = reinterpret_cast<const int32_t*>(data);
+        if (channels >= 2) {
+            for (size_t i = 0; i < frames; i++) {
+                int64_t sum = static_cast<int64_t>(p[i * 2]) + p[i * 2 + 1];
+                out[i] = static_cast<int16_t>((sum / 2) >> 16);
+            }
+        } else {
+            for (size_t i = 0; i < frames; i++) {
+                out[i] = static_cast<int16_t>(p[i] >> 16);
+            }
+        }
+    } else {  // S16_LE
+        const int16_t* p = reinterpret_cast<const int16_t*>(data);
+        if (channels >= 2) {
+            for (size_t i = 0; i < frames; i++) {
+                out[i] = static_cast<int16_t>(
+                    (static_cast<int32_t>(p[i * 2]) + p[i * 2 + 1]) / 2);
+            }
+        } else {
+            for (size_t i = 0; i < frames; i++) {
+                out[i] = p[i];
+            }
+        }
+    }
+}
 }  // namespace
 
 AlsaAudioIO::AlsaAudioIO() = default;
@@ -192,18 +232,39 @@ bool AlsaAudioIO::Init(int sample_rate, size_t frame_samples) {
     const char* cap_rate = getenv("XIAOZHI_ALSA_CAPTURE_RATE");
     const char* play_rate = getenv("XIAOZHI_ALSA_PLAYBACK_RATE");
 
-    int cap_pref = cap_rate ? std::atoi(cap_rate) : sample_rate_;
+    int cap_pref = cap_rate ? std::atoi(cap_rate) : 48000;
     int play_pref = play_rate ? std::atoi(play_rate)
                               : (playback_pref_rate_ > 0 ? playback_pref_rate_ : sample_rate_);
 
-    int cap_ch = 1;
+    // Capture on the R1 is the ES7243 4-mic array (card 1). It outputs S32_LE
+    // STEREO at 48 kHz and the data is left-justified, so it MUST be read raw
+    // as 32-bit: asking the ALSA plug to convert 32->16 (e.g. S16 mono) yields
+    // silence because the plug reads the padded low bits. We read S32_LE and
+    // downmix/convert to mono 16-bit in ConvertToMono16(). Fall back to S16_LE
+    // on devices/cards without 32-bit capture.
+    int cap_ch = 2;
+    int cap_actual_ch = 1;
+    snd_pcm_format_t cap_fmt = SND_PCM_FORMAT_S32_LE;
     capture_ = OpenPcm(capture_name ? capture_name : "default", SND_PCM_STREAM_CAPTURE,
-                       cap_pref, 1, capture_hw_rate_, cap_ch);
+                       cap_pref, cap_ch, cap_fmt, capture_hw_rate_, cap_actual_ch);
+    if (capture_ == nullptr) {
+        cap_fmt = SND_PCM_FORMAT_S16_LE;
+        capture_ = OpenPcm(capture_name ? capture_name : "default", SND_PCM_STREAM_CAPTURE,
+                           cap_pref, cap_ch, cap_fmt, capture_hw_rate_, cap_actual_ch);
+    }
+    if (capture_ == nullptr && cap_ch > 1) {
+        // Last resort: 16-bit mono capture.
+        capture_ = OpenPcm(capture_name ? capture_name : "default", SND_PCM_STREAM_CAPTURE,
+                           cap_pref, 1, cap_fmt, capture_hw_rate_, cap_actual_ch);
+    }
+    capture_format_ = cap_fmt;
+    capture_channels_ = cap_actual_ch;
     // Playback is opened stereo: the R1 AK7755 speaker path (DAC MUX=SDIN1)
     // only reproduces audio when fed 2 channels; mono yields a transient pop.
     int play_ch = 2;
     playback_ = OpenPcm(playback_name ? playback_name : "default", SND_PCM_STREAM_PLAYBACK,
-                        play_pref, play_ch, playback_hw_rate_, playback_channels_);
+                        play_pref, play_ch, SND_PCM_FORMAT_S16_LE,
+                        playback_hw_rate_, playback_channels_);
     if (capture_ == nullptr || playback_ == nullptr) {
         return false;
     }
@@ -226,8 +287,11 @@ bool AlsaAudioIO::Init(int sample_rate, size_t frame_samples) {
     // If hardware rate differs from app rate, configure resamplers.
     capture_resampler_.Configure(capture_hw_rate_, sample_rate_);
     playback_resampler_.Configure(sample_rate_, playback_hw_rate_);
-    fprintf(stderr, "[alsa] capture hw=%dHz app=%dHz, playback hw=%dHz app=%dHz\n",
-            capture_hw_rate_, sample_rate_, playback_hw_rate_, sample_rate_);
+    fprintf(stderr,
+            "[alsa] capture hw=%dHz %dch %s app=%dHz, playback hw=%dHz app=%dHz\n",
+            capture_hw_rate_, capture_channels_,
+            capture_format_ == SND_PCM_FORMAT_S32_LE ? "s32le" : "s16le",
+            sample_rate_, playback_hw_rate_, sample_rate_);
     return true;
 }
 
@@ -245,16 +309,21 @@ bool AlsaAudioIO::Start() {
 }
 
 void AlsaAudioIO::CaptureLoop() {
-    // Read in hardware-rate frames. Compute how many hw samples correspond to
+    // Read in hardware-rate frames. Compute how many hw frames correspond to
     // the app's frame_samples at the app rate.
     const size_t hw_frame =
         static_cast<size_t>(capture_hw_rate_) * frame_samples_ / sample_rate_;
-    capture_buf_.resize(hw_frame ? hw_frame : frame_samples_);
+    const size_t bytes_per_sample =
+        static_cast<size_t>(snd_pcm_format_physical_width(capture_format_)) / 8;
+    capture_raw_.resize((hw_frame ? hw_frame : frame_samples_) *
+                        static_cast<size_t>(capture_channels_) * bytes_per_sample);
+    capture_mono_.resize(hw_frame ? hw_frame : frame_samples_);
     resample_buf_.clear();
     snd_pcm_prepare(capture_);
     while (running_) {
-        snd_pcm_sframes_t n =
-            snd_pcm_readi(capture_, capture_buf_.data(), static_cast<snd_pcm_uframes_t>(capture_buf_.size()));
+        snd_pcm_sframes_t n = snd_pcm_readi(
+            capture_, capture_raw_.data(),
+            static_cast<snd_pcm_uframes_t>(hw_frame ? hw_frame : frame_samples_));
         if (n < 0) {
             if (n == -EPIPE) {
                 snd_pcm_prepare(capture_);
@@ -263,9 +332,13 @@ void AlsaAudioIO::CaptureLoop() {
             fprintf(stderr, "[alsa] capture error: %s\n", snd_strerror(static_cast<int>(n)));
             continue;
         }
-        // Resample to app rate.
+        // Convert the raw (S32_LE stereo / whatever was negotiated) capture to
+        // mono 16-bit, then resample to the app rate.
+        ConvertToMono16(capture_raw_.data(), static_cast<size_t>(n),
+                        capture_channels_, capture_format_, capture_mono_);
         resample_buf_.clear();
-        capture_resampler_.Process(capture_buf_.data(), static_cast<size_t>(n), resample_buf_);
+        capture_resampler_.Process(capture_mono_.data(), static_cast<size_t>(n),
+                                   resample_buf_);
         size_t off = 0;
         while (off + frame_samples_ <= resample_buf_.size()) {
             if (capture_cb_) {
