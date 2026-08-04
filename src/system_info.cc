@@ -90,16 +90,13 @@ SystemInfo SystemMonitor::Sample() {
         double free_mb = static_cast<double>(avail ? avail : free) / 1024.0;
         info.mem_total_mb = total_mb;
         info.mem_used_mb = total_mb - free_mb;
-        if (total_mb > 0) {
-            info.mem_percent = info.mem_used_mb / total_mb * 100.0;
-        }
     }
 
     f = fopen("/proc/uptime", "r");
     if (f != nullptr) {
         double up = 0;
         if (fscanf(f, "%lf", &up) == 1) {
-            info.uptime_hours = up / 3600.0;
+            info.uptime_seconds = up;
         }
         fclose(f);
     }

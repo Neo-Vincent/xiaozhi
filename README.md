@@ -92,7 +92,7 @@ cmake --build build -j$(nproc)
 - `POST /config`     保存表单（校验 URL 必须以 `ws://`/`wss://` 开头，自动写入配置文件）
 - `GET  /status`     设备状态页（静态 HTML 骨架，JS 每 1 秒轮询 `/api/status` 动态刷新：
                       服务器连接、会话 ID、**VAD 检测（有人/无人说话）**、**Mic 电平**、音乐、音量、CPU、内存、运行时间）
-- `GET  /api/status` 设备状态 JSON（`connection`/`session_id`/`vad_speaking`/`mic_level`/`cpu_percent`/`mem_percent` 等，供程序调用）
+- `GET  /api/status` 设备状态 JSON（`connection`/`session_id`/`vad_speaking`/`mic_level`/`cpu_percent`/`mem_used_mb`/`mem_total_mb`/`uptime_seconds` 等原始值，供程序调用；百分比、时长等由前端自行计算）
 - `GET  /chat`       对话框聊天页（气泡 UI + 输入框，每 2 秒轮询）
 - `POST /api/chat`   发送文本到服务器（`{"type":"listen","state":"detect","text":"..."}` 格式）
 - `GET  /api/chat`   对话历史 JSON（user/assistant 消息）

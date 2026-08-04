@@ -88,8 +88,7 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddNumberToObject(root, "cpu_percent", sys.cpu_percent);
         cJSON_AddNumberToObject(root, "mem_used_mb", sys.mem_used_mb);
         cJSON_AddNumberToObject(root, "mem_total_mb", sys.mem_total_mb);
-        cJSON_AddNumberToObject(root, "mem_percent", sys.mem_percent);
-        cJSON_AddNumberToObject(root, "uptime_hours", sys.uptime_hours);
+        cJSON_AddNumberToObject(root, "uptime_seconds", sys.uptime_seconds);
         cJSON_AddNumberToObject(root, "volume", CurrentVolume());
         cJSON_AddStringToObject(root, "model", sys.model.c_str());
         char* str = cJSON_Print(root);
@@ -347,9 +346,12 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "document.getElementById('micbar').style.width=l+'%';"
             "if(document.activeElement!==v){const vol=j.volume||0;"
             "v.value=vol;vv.textContent=vol+'%';}"
-            "setText('model',j.model);setText('cpu',j.cpu_percent+' %');"
-            "setText('mem',j.mem_used_mb+' / '+j.mem_total_mb+' MB ('+j.mem_percent+' %)');"
-            "setText('uptime',j.uptime_hours+' 小时');"
+            "setText('model',j.model);"
+            "const cpu=(j.cpu_percent||0);setText('cpu',cpu.toFixed(2)+' %');"
+            "const used=(j.mem_used_mb||0),total=(j.mem_total_mb||0);"
+            "const memPct=total>0?((used/total)*100):0;"
+            "setText('mem',used.toFixed(2)+' / '+total.toFixed(2)+' MB ('+memPct.toFixed(2)+' %)');"
+            "const upH=(j.uptime_seconds||0)/3600;setText('uptime',upH.toFixed(2)+' 小时');"
             "setText('detail',j.detail||'');"
             "}catch(e){}}setInterval(refresh,1000);refresh();"
          << "</script>"

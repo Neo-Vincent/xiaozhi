@@ -10,8 +10,7 @@ struct SystemInfo {
     double cpu_percent = 0.0;   // overall CPU usage since last query
     double mem_used_mb = 0.0;
     double mem_total_mb = 0.0;
-    double mem_percent = 0.0;
-    double uptime_hours = 0.0;
+    double uptime_seconds = 0.0;  // raw uptime in seconds
     std::string model;          // e.g. "rk322x-box"
 };
 
