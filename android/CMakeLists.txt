@@ -23,7 +23,7 @@ set(SOURCES
     ${XZ_SRC_DIR}/resampler.cc
     ${XZ_SRC_DIR}/vad.cc
     ${XZ_SRC_DIR}/audio_io.cc
-    ${XZ_SRC_DIR}/audio_io_alsa.cc
+    ${XZ_SRC_DIR}/audio_io_opensl.cc
     ${XZ_SRC_DIR}/mcp/mcp_server.cc
     ${XZ_SRC_DIR}/mcp/http_stream.cc
     ${XZ_SRC_DIR}/mcp/media_player_impl.cc
@@ -44,16 +44,15 @@ target_include_directories(xiaozhi PRIVATE
     ${XZ_SHERPA_INCLUDE}
 )
 
-# sherpa-onnx (KWS + neural VAD) is always compiled into the Android lib.
+# OpenSL ES audio backend: the normal Android audio path (HAL routes to the
+# mic/speaker), so the app needs no root / /dev/snd access. sherpa-onnx (KWS +
+# neural VAD) is always compiled into the Android lib.
 target_compile_definitions(xiaozhi PRIVATE
-    XZ_USE_ALSA_BACKEND
+    XZ_USE_OPENSL_BACKEND
     XZ_BUILD_WAKE_WORD=1
 )
 
-# ALSA for direct /dev/snd access (the R1 exposes world-accessible ALSA devices;
-# OpenSL ES does not route reliably on this Rockchip ROM).
-target_include_directories(xiaozhi PRIVATE ${XZ_ALSA_INCLUDE})
-target_link_libraries(xiaozhi PRIVATE ${XZ_ALSA_LIB})
+target_link_libraries(xiaozhi PRIVATE ${OPENSL_LIB})
 
 # OpenSSL 3.x (static, built by scripts/build_android.sh for ARMv7).
 target_include_directories(xiaozhi PRIVATE ${XZ_OPENSSL_INCLUDE})

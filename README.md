@@ -11,8 +11,9 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
 
 - **协议**: 与 xiaozhi 服务器完成 `hello` 握手，二进制音频帧支持 v1/v2/v3，JSON 消息
   (`tts`/`stt`/`llm`/`mcp`/`system`/`alert`) 完整处理。
-- **音频**: 16 kHz 单声道 16-bit PCM 采集/播放。Linux 和 R1 Android 均使用 ALSA 后端（R1 上
-  OpenSL ES 路由不可靠，已实测改用 ALSA 直连 `/dev/snd`）。
+- **音频**: 16 kHz 单声道 16-bit PCM 采集/播放。Linux 开发机用 ALSA 后端；**R1 Android APK 用
+  OpenSL ES 后端**（正常 App 音频通路，走系统 HAL，无需 root/`/dev/snd` 权限）。CLI 调试二进制
+  仍可用 ALSA 直连（需 root 环境）。
 - **AEC**: WebRTC AEC3 本地回声抑制（`webrtc-audio-processing` v1.3），配合 v2 协议时间戳可选
   服务端 AEC。
 - **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
@@ -29,8 +30,8 @@ src/                 CLI 源码
   opus_codec.*       Opus 编解码封装
   aec.*              WebRTC AEC3 封装
   audio_io.*         音频后端抽象
-  audio_io_alsa.*    ALSA 后端（Linux 和 R1 Android 都在用，R1 上 OpenSL 路由不可靠）
-  audio_io_opensl.*  OpenSL ES 后端（仅 Android 可选）
+  audio_io_alsa.*    ALSA 后端（Linux 开发机 / CLI 调试二进制）
+  audio_io_opensl.*  OpenSL ES 后端（Android APK 使用，正常 App 音频通路）
   vad.*              VAD（能量预门控 + Silero 神经 VAD；电平表 + 唤醒词门控）
   wake_word.*        唤醒词接口
   wake_word_sherpa.* sherpa-onnx 唤醒词实现
@@ -412,11 +413,9 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"
 > 且 R1 内存小（512MB），覆盖安装 `adb install -r` 常卡死在 "waiting for device"，
 > 正确的做法是先 `su -c 'pm uninstall'` 卸掉旧包再推包安装。
 
-> **SELinux 必须设为 permissive**：R1 默认 Enforcing，会拒绝 APK（`untrusted_app`）
-> 访问 `/dev/snd`（内核日志 `avc: denied { search } ... name="snd" tclass=dir`），
-> 导致应用即使配置正确也完全无声音。APK 启动时会尝试 `su -c setenforce 0`；
-> CLI 方式请先执行 `scripts/r1-selinux-permissive.sh`（或 `adb shell su -c setenforce 0`）。
-> 若重启后恢复 Enforcing，可把该脚本放到 Magisk `service.d/` 开机执行。
+> **无需修改 SELinux / root 权限**：APK 用 OpenSL ES（正常 App 音频通路，走系统 HAL），
+> 在默认 Enforcing 下即可访问扬声器和麦克风。CLI 调试二进制走 ALSA 直连 `/dev/snd` 才需要
+> permissive（`scripts/r1-selinux-permissive.sh`）。
 
 ### APK 部署经验（2026-08-04 实测）
 
@@ -484,7 +483,8 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
 - 唤醒词模型当前固定使用 `sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01` 的文件名布局；
   其它 zipformer KWS 模型结构相同也可用。
 - 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
-- Android 端 OpenSL ES 后端需要真机验证（无硬件无法在本仓库自动测试）。
+- Android APK 用 OpenSL ES 后端（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常）。
+  CLI 调试二进制用 ALSA 直连 `/dev/snd`，需 root/permissive 环境。
 - **AK7755 扬声器播放已解决**（见「R1 音频设备映射」）：直连 SDIN1 + CLKO=256fs + 立体声
   48 kHz。排查过程详见 `tools/audio_test.cc` 注释；曾误以为需要 DSP 固件，实际直连路径即可。
 - 16 kHz 播放采样率在 AK7755 上失真/断续，必须用 48 kHz（`--playback-rate 48000`）。

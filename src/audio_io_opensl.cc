@@ -6,14 +6,15 @@
 namespace xzcli {
 
 namespace {
-SLDataFormat_PCM CreatePcmFormat(int sample_rate) {
+SLDataFormat_PCM CreatePcmFormat(int sample_rate, int channels) {
     SLDataFormat_PCM format = {};
     format.formatType = SL_DATAFORMAT_PCM;
-    format.numChannels = 1;
+    format.numChannels = static_cast<SLuint32>(channels);
     format.samplesPerSec = static_cast<SLuint32>(sample_rate * 1000);
     format.bitsPerSample = SL_PCMSAMPLEFORMAT_FIXED_16;
     format.containerSize = SL_PCMSAMPLEFORMAT_FIXED_16;
-    format.channelMask = SL_SPEAKER_FRONT_CENTER;
+    format.channelMask = channels >= 2 ? (SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT)
+                                       : SL_SPEAKER_FRONT_CENTER;
     format.endianness = SL_BYTEORDER_LITTLEENDIAN;
     return format;
 }
@@ -28,7 +29,28 @@ OpenSlAudioIO::~OpenSlAudioIO() {
 bool OpenSlAudioIO::Init(int sample_rate, size_t frame_samples) {
     sample_rate_ = sample_rate;
     frame_samples_ = frame_samples;
+    play_rate_ = playback_rate_ > 0 ? playback_rate_ : sample_rate_;
+    play_channels_ = 2;  // R1 AK7755 speaker needs stereo
 
+    // App-rate mono PCM is resampled to the player rate and widened to stereo.
+    play_resampler_.Configure(sample_rate_, play_rate_);
+
+    // Recorder buffers hold one app frame (frame_samples_ samples @ app rate).
+    rec_bufs_[0].resize(frame_samples_);
+    rec_bufs_[1].resize(frame_samples_);
+    // Player buffers hold one frame at the device rate, stereo.
+    const size_t play_frame = frame_samples_ * play_rate_ / sample_rate_;
+    for (int i = 0; i < kNumPlayBufs; i++) {
+        play_bufs_[i].resize(play_frame * play_channels_);
+    }
+
+    if (!InitEngine() || !InitRecorder() || !InitPlayer()) {
+        return false;
+    }
+    return true;
+}
+
+bool OpenSlAudioIO::InitEngine() {
     SLresult res = slCreateEngine(&engine_obj_, 0, nullptr, 0, nullptr, nullptr);
     if (res != SL_RESULT_SUCCESS) {
         fprintf(stderr, "[opensl] slCreateEngine failed: %u\n", res);
@@ -44,18 +66,6 @@ bool OpenSlAudioIO::Init(int sample_rate, size_t frame_samples) {
         fprintf(stderr, "[opensl] GetInterface engine failed\n");
         return false;
     }
-
-    rec_bufs_[0].resize(frame_samples_ * 2);
-    rec_bufs_[1].resize(frame_samples_ * 2);
-    for (int i = 0; i < kNumPlayBufs; i++) {
-        play_bufs_[i].resize(frame_samples_);
-    }
-    if (!InitRecorder()) {
-        return false;
-    }
-    if (!InitPlayer()) {
-        return false;
-    }
     return true;
 }
 
@@ -64,8 +74,12 @@ bool OpenSlAudioIO::InitRecorder() {
                                       SL_DEFAULTDEVICEID_AUDIOINPUT, nullptr};
     SLDataSource source = {&locator, nullptr};
 
-    SLDataFormat_PCM format = CreatePcmFormat(sample_rate_);
-    SLDataSink sink = {nullptr, &format};
+    // The recorder sink must be an AndroidSimpleBufferQueue (this is what the
+    // buffer-queue callback reads from); a null locator is rejected.
+    SLDataLocator_AndroidSimpleBufferQueue sink_loc =
+        {SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2};
+    SLDataFormat_PCM format = CreatePcmFormat(sample_rate_, 1);
+    SLDataSink sink = {&sink_loc, &format};
 
     const SLInterfaceID ids[] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE};
     const SLboolean req[] = {SL_BOOLEAN_TRUE};
@@ -96,12 +110,14 @@ bool OpenSlAudioIO::InitRecorder() {
         fprintf(stderr, "[opensl] RegisterCallback recorder failed\n");
         return false;
     }
+    fprintf(stderr, "[opensl] recorder ready: %d Hz mono\n", sample_rate_);
     return true;
 }
 
 bool OpenSlAudioIO::InitPlayer() {
-    SLDataFormat_PCM format = CreatePcmFormat(sample_rate_);
-    SLDataLocator_AndroidSimpleBufferQueue locator = {SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2};
+    SLDataFormat_PCM format = CreatePcmFormat(play_rate_, play_channels_);
+    SLDataLocator_AndroidSimpleBufferQueue locator = {SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE,
+                                                      kNumPlayBufs};
     SLDataSource source = {&locator, &format};
 
     SLDataLocator_OutputMix output_mix_loc = {SL_DATALOCATOR_OUTPUTMIX, nullptr};
@@ -146,6 +162,7 @@ bool OpenSlAudioIO::InitPlayer() {
         fprintf(stderr, "[opensl] RegisterCallback player failed\n");
         return false;
     }
+    fprintf(stderr, "[opensl] player ready: %d Hz, %d ch\n", play_rate_, play_channels_);
     return true;
 }
 
@@ -179,7 +196,9 @@ void OpenSlAudioIO::PlayerCallback(SLAndroidSimpleBufferQueueItf queue, void* ct
     self->PumpPlayback();
 }
 
-// Fill the device queue from play_pending_ as long as free buffers exist.
+// Fill the device queue from play_pending_ as long as free buffers exist. The
+// app-rate mono PCM is resampled to the player rate, widened to stereo and
+// volume-scaled before it is handed to the device.
 void OpenSlAudioIO::PumpPlayback() {
     std::lock_guard<std::mutex> lock(play_mutex_);
     if (!running_ || player_queue_ == nullptr) {
@@ -199,14 +218,32 @@ void OpenSlAudioIO::PumpPlayback() {
         if (free_idx < 0) {
             return;
         }
-        std::vector<int16_t>& buf = play_bufs_[free_idx];
-        buf.clear();
+        // Take one app frame worth of mono samples from the pending queue.
         size_t take = std::min(frame_samples_, play_pending_.size());
-        buf.insert(buf.end(), play_pending_.begin(), play_pending_.begin() + take);
+        play_chunk_.assign(play_pending_.begin(), play_pending_.begin() + take);
         play_pending_.erase(play_pending_.begin(), play_pending_.begin() + take);
+
+        // Resample app-rate mono -> player rate.
+        play_resampled_.clear();
+        play_resampler_.Process(play_chunk_.data(), take, play_resampled_);
+
+        // Widen mono -> stereo and apply the software volume.
+        std::vector<int16_t>& buf = play_bufs_[free_idx];
+        buf.resize(play_resampled_.size() * play_channels_);
+        const int32_t vol = volume_percent_;
+        for (size_t i = 0; i < play_resampled_.size(); i++) {
+            int32_t v = (static_cast<int32_t>(play_resampled_[i]) * vol) / 100;
+            if (v > 32767) v = 32767;
+            if (v < -32768) v = -32768;
+            for (int c = 0; c < play_channels_; c++) {
+                buf[i * play_channels_ + c] = static_cast<int16_t>(v);
+            }
+        }
+
         play_buf_in_use_[free_idx] = true;
         SLresult res = (*player_queue_)->Enqueue(
-            player_queue_, buf.data(), static_cast<SLuint32>(take * sizeof(int16_t)));
+            player_queue_, buf.data(),
+            static_cast<SLuint32>(buf.size() * sizeof(int16_t)));
         if (res != SL_RESULT_SUCCESS) {
             play_buf_in_use_[free_idx] = false;
             return;
@@ -219,14 +256,17 @@ bool OpenSlAudioIO::Start() {
     if (capture_cb_ == nullptr || recorder_queue_ == nullptr || player_queue_ == nullptr) {
         return false;
     }
-    SLresult res = (*recorder_queue_)->Enqueue(recorder_queue_, rec_bufs_[0].data(),
-                                               static_cast<SLuint32>(frame_samples_ * sizeof(int16_t)));
+    running_ = true;
+    SLresult res = (*recorder_queue_)->Enqueue(
+        recorder_queue_, rec_bufs_[0].data(),
+        static_cast<SLuint32>(frame_samples_ * sizeof(int16_t)));
     if (res != SL_RESULT_SUCCESS) {
         fprintf(stderr, "[opensl] initial record enqueue failed\n");
         return false;
     }
-    res = (*recorder_queue_)->Enqueue(recorder_queue_, rec_bufs_[1].data(),
-                                      static_cast<SLuint32>(frame_samples_ * sizeof(int16_t)));
+    res = (*recorder_queue_)->Enqueue(
+        recorder_queue_, rec_bufs_[1].data(),
+        static_cast<SLuint32>(frame_samples_ * sizeof(int16_t)));
     if (res != SL_RESULT_SUCCESS) {
         fprintf(stderr, "[opensl] initial record enqueue (2) failed\n");
         return false;
@@ -241,7 +281,6 @@ bool OpenSlAudioIO::Start() {
         fprintf(stderr, "[opensl] SetPlayState failed\n");
         return false;
     }
-    running_ = true;
     return true;
 }
 
