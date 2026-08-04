@@ -11,11 +11,13 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
 
 - **协议**: 与 xiaozhi 服务器完成 `hello` 握手，二进制音频帧支持 v1/v2/v3，JSON 消息
   (`tts`/`stt`/`llm`/`mcp`/`system`/`alert`) 完整处理。
-- **音频**: 16 kHz 单声道 16-bit PCM 采集/播放。Linux 后端使用 ALSA，Android 后端使用 OpenSL ES。
+- **音频**: 16 kHz 单声道 16-bit PCM 采集/播放。Linux 和 R1 Android 均使用 ALSA 后端（R1 上
+  OpenSL ES 路由不可靠，已实测改用 ALSA 直连 `/dev/snd`）。
 - **AEC**: WebRTC AEC3 本地回声抑制（`webrtc-audio-processing` v1.3），配合 v2 协议时间戳可选
   服务端 AEC。
 - **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
-  模型拼音 token）或直接提供拼音格式。
+  模型拼音 token）或直接提供拼音格式。**空闲态由能量 VAD 门控**：静音时完全跳过神经推理，仅
+  有语音能量时才喂给 sherpa（详见「唤醒词 KWS CPU 优化」）。
 - **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。
 
 ## 目录结构
@@ -27,8 +29,9 @@ src/                 CLI 源码
   opus_codec.*       Opus 编解码封装
   aec.*              WebRTC AEC3 封装
   audio_io.*         音频后端抽象
-  audio_io_alsa.*    Linux ALSA 后端
-  audio_io_opensl.*  Android OpenSL ES 后端
+  audio_io_alsa.*    ALSA 后端（Linux 和 R1 Android 都在用，R1 上 OpenSL 路由不可靠）
+  audio_io_opensl.*  OpenSL ES 后端（仅 Android 可选）
+  vad.*              能量 VAD（电平表 + 唤醒词门控）
   wake_word.*        唤醒词接口
   wake_word_sherpa.* sherpa-onnx 唤醒词实现
   app.*              CLI 主循环与状态机
@@ -131,6 +134,39 @@ cmake -B build-tests -S tests && cmake --build build-tests && ctest --test-dir b
 2. `adb connect 192.168.9.237:5555` 连接 R1。
 3. 运行 `./scripts/build_android.sh -a <ndk路径>`。
 
+### 本机开发工具位置（2026-08-04 实测记录）
+
+`adb` 不在系统 PATH 中，脚本默认使用裸命令 `adb`，部署时需用 `ADB=` 显式指定；其余工具通过
+环境变量传给脚本：
+
+| 工具 | 路径 |
+|------|------|
+| adb（platform-tools 37.0.1） | `/tmp/opencode/platform-tools/adb` |
+| Android NDK r27c | `/home/neo/android-ndk-r27c` |
+| build-tools（aapt2/d8/apksigner/zipalign） | `/home/neo/android-14` |
+| android.jar（API 22） | `/home/neo/android-5.1.1/android.jar` |
+| JDK（OpenJDK 11，coursier 安装） | `/home/neo/.cache/coursier/arc/.../jdk-11.0.25+9` |
+
+完整构建 + 部署命令：
+
+```sh
+# 构建 CLI 的 ARMv7 二进制
+ANDROID_NDK=/home/neo/android-ndk-r27c \
+  ./scripts/build_android.sh -a /home/neo/android-ndk-r27c
+
+# 部署到 R1（R1 地址默认 192.168.9.237:5555，可用 R1_IP 覆盖）
+ADB=/tmp/opencode/platform-tools/adb \
+ANDROID_NDK=/home/neo/android-ndk-r27c \
+  ./scripts/deploy_r1.sh run
+
+# 构建 APK
+ANDROID_NDK=/home/neo/android-ndk-r27c \
+ANDROID_BUILD_TOOLS=/home/neo/android-14 \
+ANDROID_PLATFORM_JAR=/home/neo/android-5.1.1/android.jar \
+  ./scripts/build_apk.sh -a /home/neo/android-ndk-r27c \
+    -b /home/neo/android-14 -j /home/neo/android-5.1.1/android.jar
+```
+
 该脚本会自动：
 - 用 NDK 交叉编译 libopus、OpenSSL 3.x（静态）和 webrtc-audio-processing v1.3（AEC3）；
 - 拉取 R1 的 `/system/lib/libasound.so` 用于 ALSA 后端；
@@ -232,6 +268,37 @@ adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_mic_test rec /data/lo
 > 说明：官方服务器 `wss://api.xiaozhi.me` 会对未激活设备返回 404，属正常；使用自己的
 > xiaozhi 服务器或完成设备激活后即可正常对话。
 
+## 唤醒词 KWS CPU 优化（VAD 门控）
+
+**背景**：sherpa-onnx 的 zipformer KWS 是神经模型，原实现空闲态 100% 时间对全部音频做推理
+（`AudioCaptureHandler` 每帧无条件 `wake_word_->Feed`），R1（rk322x，A7）空闲 CPU 高达
+**58-60%**。原先的 `VadDetector` 只是给网页电平表用，完全不参与音频门控。
+
+**优化内容**（`src/app.cc` 的 `AudioCaptureHandler`）：
+
+1. **VAD 门控**：空闲态仅在 `vad_.speaking()` 为真（帧 RMS ≥ -42 dBFS）时才喂 sherpa KWS；
+   静音帧直接跳过（不 `AcceptWaveform`、不 `DecodeKeywordStream`），省掉全部神经推理。
+2. **静音重置**：连续静音超过 `kKwsResetAfterSilentFrames = 15` 帧（60ms/帧 ≈ 0.9s）调用
+   `wake_word_->Reset()`（`SherpaOnnxResetKeywordStream`），清掉陈旧解码状态（防误触发），也
+   防止跳过喂帧后特征积压、恢复说话时突发计算。
+3. **聆听态不跑 KWS**：已唤醒进入对话后不再喂 KWS（删除原 listening+AEC 分支里
+   `wake_word_->Feed(AEC输出)` 的调用，那是多余的重复检测）。
+
+**真机效果**（同一安静房间，`mic_level=0`，`vad_speaking=false`）：
+
+| 版本 | 空闲 CPU |
+|------|---------|
+| 旧行为（无条件喂 KWS） | 58-60% |
+| VAD 门控 + 聆听态停 KWS | 8-10% |
+
+省约 **85%**。验证方法：`adb shell top -n 1` 看 `xiaozhi_cli` / `com.xiaozhi.cli` 进程，或访问
+`http://<R1>:8080/api/status` 看 `vad_speaking`/`mic_level`/`cpu_percent`。
+
+**调参**：
+- `src/vad.cc:30` 的 `kSpeechDb = -42.0`：VAD 判语音的 dBFS 阈值。唤醒偏迟钝（VAD 门控会截掉
+  唤醒词最开头几个音节）时降低，如 -45；偏误触发时提高。
+- `src/app.cc:29` 的 `kKwsResetAfterSilentFrames = 15`：静音多久重置 KWS（60ms/帧）。
+
 ## MCP 模块（音乐播放等工具）
 
 MCP 框架独立成模块，与 xiaozhi 核心解耦（依赖注入）：
@@ -316,6 +383,38 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"
 > 导致应用即使配置正确也完全无声音。APK 启动时会尝试 `su -c setenforce 0`；
 > CLI 方式请先执行 `scripts/r1-selinux-permissive.sh`（或 `adb shell su -c setenforce 0`）。
 > 若重启后恢复 Enforcing，可把该脚本放到 Magisk `service.d/` 开机执行。
+
+### APK 部署经验（2026-08-04 实测）
+
+除上述安装步骤外，引擎还需要**模型**和**配置**，二者都要放在应用自己的数据目录里：
+
+```sh
+ADB=/tmp/opencode/platform-tools/adb
+# 1. 模型拷进应用数据目录（先用 su -c 建目录，避免 Enforcing 下 untrusted_app 读不了
+#    /data/local/tmp 的模型）
+$ADB -s 192.168.9.237:5555 shell \
+  "su -c 'mkdir -p /data/data/com.xiaozhi.cli/files/models && \
+   cp -r /data/local/tmp/xz/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 \
+     /data/data/com.xiaozhi.cli/files/models/'"
+
+# 2. 写 config.json（XzNative.start 用 getFilesDir()/config.json 加载）
+$ADB -s 192.168.9.237:5555 shell \
+  "su -c 'cp /data/local/tmp/xz/config.json /data/data/com.xiaozhi.cli/files/config.json && \
+   chown -R system:system /data/data/com.xiaozhi.cli/files'"
+```
+
+`config.json` 关键项（与 CLI 同格式，见 `config.json.example`）：`server_url`（内部测试服务器
+`ws://192.168.9.100:8001/xiaozhi/v1/`）、`wake_word_model`、`wake_word`（如"你好小智"）、
+`playback_rate: 48000`、`input_device: "plughw:1,0"`、`output_device: "plughw:2,0"`。
+
+> **坑：`wake_word_model` 必须写绝对路径**，如
+> `/data/data/com.xiaozhi.cli/files/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01`。
+> App 进程 cwd 不可靠，之前用相对路径 `files/models/...` 会导致模型加载失败。
+
+启动后验证：`adb forward tcp:8080 tcp:8080` 后浏览器打开 `http://127.0.0.1:8080/`（WebView 里的
+配置页同地址），或 `curl http://127.0.0.1:8080/api/status` 看 `connection`/`wake_word`/
+`vad_speaking`/`mic_level`/`cpu_percent`。注意 `cpu_percent` 是系统级数值，进程自身 CPU 用
+`adb shell top -n 1` 看。
 
 ### 与 xiaozhi-esp32 的对应关系
 

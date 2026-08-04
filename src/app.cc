@@ -22,6 +22,12 @@
 namespace xzcli {
 
 namespace {
+// After this many consecutive silent frames in the idle state (60 ms each)
+// we reset the wake-word detector. While the neural KWS is gated by the VAD we
+// don't feed silence to it, so resetting here both clears stale decoder state
+// (avoiding false triggers) and prevents any feature backlog from building up.
+constexpr int kKwsResetAfterSilentFrames = 15;  // ~0.9 s
+
 // Fallback emotion label -> emoji mapping (used when the "llm" message carries
 // an emotion label but no emoji text).
 std::string EmotionToEmoji(const std::string& emotion) {
@@ -292,18 +298,23 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
              off += aec_->frame_samples()) {
             aec_->ProcessCapture(buf.data() + off, aec_->frame_samples());
         }
-        // Feed AEC output to wake word too.
-        if (wake_word_enabled_) {
-            wake_word_->Feed(buf.data(), buf.size());
-        }
         std::lock_guard<std::mutex> lock(pcm_mutex_);
         pcm_queue_.insert(pcm_queue_.end(), buf.begin(), buf.end());
         return;
     }
 
-    // Idle: feed to wake word only (raw mic, no AEC needed yet).
+    // Idle: wake-word only, gated by the (nearly free) energy VAD. The neural
+    // KWS is only fed while speech is present, which is where almost all of its
+    // CPU cost goes; during silence we skip it entirely. After a sustained
+    // silence we also reset the detector so stale decoder state can't cause a
+    // false trigger or a decode backlog when speech resumes.
     if (wake_word_enabled_ && state_ == DeviceState::kIdle) {
-        wake_word_->Feed(data, samples);
+        if (vad_.speaking()) {
+            wake_word_->Feed(data, samples);
+            idle_silent_frames_ = 0;
+        } else if (++idle_silent_frames_ > kKwsResetAfterSilentFrames) {
+            wake_word_->Reset();
+        }
     }
 
     if (state_ == DeviceState::kListening && aec_ == nullptr) {

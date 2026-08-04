@@ -84,6 +84,11 @@ private:
     std::atomic<bool> running_{true};
     std::atomic<bool> wake_word_enabled_{false};
 
+    // Audio-thread-only: consecutive silent idle frames since the last speech
+    // burst; used to decide when to reset the wake-word detector (see
+    // AudioCaptureHandler).
+    int idle_silent_frames_ = 0;
+
     // Audio thread -> encoder queue.
     std::mutex pcm_mutex_;
     std::vector<int16_t> pcm_queue_;
