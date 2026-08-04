@@ -48,6 +48,17 @@ void EngineMain(std::string config_path, int http_port) {
     if (cfg.client_id.empty()) {
         cfg.client_id = "00000000-0000-0000-0000-000000000000";
     }
+    // The neural VAD model ships inside the app's data directory (not
+    // user-configurable). The config file is <files>/config.json, so the model
+    // lives next to it under models/.
+    {
+        std::string dir = config_path;
+        size_t slash = dir.find_last_of('/');
+        if (slash != std::string::npos) {
+            dir = dir.substr(0, slash);
+        }
+        cfg.vad_model = dir + "/models/silero_vad.onnx";
+    }
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_app = new xzcli::App(cfg);

@@ -324,8 +324,9 @@ VADN 打包在 esp-sr SDK 的私有格式里，难以原样移植到 Android/ARM
    Reset 神经 VAD；持续有能量但 Silero 不判语音（连续噪声/音乐）时周期性 Reset，防止 sherpa
    内部环形缓冲无限增长。
 
-**配置**：`config.json` 的 `vad_model`（或 CLI `--vad-model <file>`，如 `models/silero_vad.onnx`）。
-模型由 `scripts/fetch_models.sh` 下载（v4.0 版本，兼容 R1 的 onnxruntime 1.9.15）。留空则回退到
+**配置**：CLI 用参数 `--vad-model <file>` 指定模型（如 `models/silero_vad.onnx`）；Android APK 固定使用
+包内路径（`<files>/models/silero_vad.onnx`），不开放给 web 界面修改（用户无需关心模型路径）。
+模型由 `scripts/fetch_models.sh` 下载（v4.0 版本，兼容 R1 的 onnxruntime 1.9.15）。未指定模型时回退到
 纯能量 VAD（网页电平表照常工作）。启动日志出现 `[vad] neural VAD (Silero) ready` 即生效。
 
 **验证**：`http://<R1>:8080/api/status` 的 `vad_speaking`/`mic_level`：静音时
