@@ -288,38 +288,38 @@ void App::StopWakeWord() {
 }
 
 void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
-    // Local VAD + mic level meter, driven from raw mic PCM every frame.
-    vad_.Process(data, samples);
-
-    // Apply AEC if enabled.
-    if (aec_ && (state_ == DeviceState::kListening)) {
-        std::vector<int16_t> buf(data, data + samples);
+    // Run AEC first so the VAD and the wake-word KWS see echo-cancelled audio
+    // (same order as the ESP32 AFE: AEC -> VAD). Without this the device's own
+    // TTS/music echo would be picked up by the mic and counted as speech.
+    std::vector<int16_t> buf(data, data + samples);
+    if (aec_) {
         for (size_t off = 0; off + aec_->frame_samples() <= buf.size();
              off += aec_->frame_samples()) {
             aec_->ProcessCapture(buf.data() + off, aec_->frame_samples());
         }
+    }
+
+    // Local VAD + mic level meter, driven from the (echo-cancelled) PCM.
+    vad_.Process(buf.data(), buf.size());
+
+    if (state_ == DeviceState::kListening) {
         std::lock_guard<std::mutex> lock(pcm_mutex_);
         pcm_queue_.insert(pcm_queue_.end(), buf.begin(), buf.end());
         return;
     }
 
-    // Idle: wake-word only, gated by the (nearly free) energy VAD. The neural
-    // KWS is only fed while speech is present, which is where almost all of its
-    // CPU cost goes; during silence we skip it entirely. After a sustained
-    // silence we also reset the detector so stale decoder state can't cause a
-    // false trigger or a decode backlog when speech resumes.
+    // Idle: wake-word only, gated by the VAD. The neural KWS is only fed while
+    // speech is present, which is where almost all of its CPU cost goes; during
+    // silence we skip it entirely. After a sustained silence we also reset the
+    // detector so stale decoder state can't cause a false trigger or a decode
+    // backlog when speech resumes.
     if (wake_word_enabled_ && state_ == DeviceState::kIdle) {
         if (vad_.speaking()) {
-            wake_word_->Feed(data, samples);
+            wake_word_->Feed(buf.data(), buf.size());
             idle_silent_frames_ = 0;
         } else if (++idle_silent_frames_ > kKwsResetAfterSilentFrames) {
             wake_word_->Reset();
         }
-    }
-
-    if (state_ == DeviceState::kListening && aec_ == nullptr) {
-        std::lock_guard<std::mutex> lock(pcm_mutex_);
-        pcm_queue_.insert(pcm_queue_.end(), data, data + samples);
     }
 }
 
@@ -520,7 +520,10 @@ int App::Run() {
                    std::to_string(media_player_->Volume()) + "%)";
         });
         config_server_->SetInputStatusProvider([this](bool& vad, int& level) {
-            vad = vad_.speaking();
+            // While the device itself is playing TTS, don't report "someone is
+            // speaking": the mic hears our own output. The VAD still runs (post
+            // AEC) for the wake-word gate in idle.
+            vad = state_.load() == DeviceState::kSpeaking ? false : vad_.speaking();
             level = vad_.level();
         });
         // Volume control: the web UI slider drives the software playback volume.

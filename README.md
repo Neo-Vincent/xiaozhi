@@ -432,9 +432,12 @@ $ADB -s 192.168.9.237:5555 shell \
      /data/data/com.xiaozhi.cli/files/models/'"
 
 # 2. 写 config.json（XzNative.start 用 getFilesDir()/config.json 加载）
+#    注意：必须 chown 给 App 自己的 uid（重装后 uid 会变，用 dumpsys 查），否则
+#    config.json 归 system 所有、App 只能读不能写，web 页保存配置会失败。
 $ADB -s 192.168.9.237:5555 shell \
   "su -c 'cp /data/local/tmp/xz/config.json /data/data/com.xiaozhi.cli/files/config.json && \
-   chown -R system:system /data/data/com.xiaozhi.cli/files'"
+   APPUID=\$(su -c \"dumpsys package com.xiaozhi.cli\" | grep -oE \"userId=[0-9]+\" | grep -oE \"[0-9]+\") && \
+   chown -R \$APPUID:\$APPUID /data/data/com.xiaozhi.cli/files'"
 ```
 
 `config.json` 关键项（与 CLI 同格式，见 `config.json.example`）：`server_url`（内部测试服务器
@@ -467,10 +470,15 @@ $ADB -s 192.168.9.237:5555 shell \
 
 R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播放的声音。本实现：
 
-1. **本地 AEC**: 播放 PCM 喂给 AEC3 的 render 通道（远场参考），麦克风信号经
-   `ProcessCapture` 去除回声后再编码上传（`use_aec`）。
-2. **服务端 AEC**: `protocol_version=2` 时每个上行音频帧携带毫秒级时间戳，xiaozhi 服务器可据此做
+1. **本地 AEC**: 播放 PCM 喂给 AEC3 的 render 通道（远场参考），麦克风信号先经
+   `ProcessCapture` 去回声，**再喂给 VAD / 唤醒词 KWS**（与 ESP32 AFE 的 AEC→VAD 顺序一致），
+   最后在聆听态编码上传（`use_aec`）。因此 TTS 播放时 VAD/电平反映的是消回声后的输入。
+2. **自播抑制**: 设备自己播放 TTS（`kSpeaking`）时，状态页不上报 `vad_speaking`（设备知道自己
+   在说话，麦克风听到的是自己）；麦克风电平表仍显示真实输入。
+3. **服务端 AEC**: `protocol_version=2` 时每个上行音频帧携带毫秒级时间戳，xiaozhi 服务器可据此做
    二次 AEC。hello 消息中声明 `"features": {"aec": true}`。
+
+> 空闲 CPU 影响：AEC 现在每个采集帧都运行，空闲 CPU 由 ~8-10% 升到 ~12%（A7 上可接受）。
 
 ## 已知限制
 
