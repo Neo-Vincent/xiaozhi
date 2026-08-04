@@ -18,6 +18,7 @@ set(SOURCES
     ${XZ_SRC_DIR}/system_info.cc
     ${XZ_SRC_DIR}/websocket.cc
     ${XZ_SRC_DIR}/protocol.cc
+    ${XZ_SRC_DIR}/log.cc
     ${XZ_SRC_DIR}/opus_codec.cc
     ${XZ_SRC_DIR}/aec.cc
     ${XZ_SRC_DIR}/resampler.cc

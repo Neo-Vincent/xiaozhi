@@ -6,12 +6,7 @@
 #include <chrono>
 #include <cstdio>
 
-#ifdef __ANDROID__
-#include <android/log.h>
-#define XZLOG(...) __android_log_print(ANDROID_LOG_INFO, "xzcli", __VA_ARGS__)
-#else
-#define XZLOG(...) fprintf(stderr, __VA_ARGS__)
-#endif
+#include "log.h"
 
 namespace xzcli {
 
@@ -188,7 +183,7 @@ bool Protocol::SendAudio(std::unique_ptr<AudioStreamPacket> packet) {
 }
 
 void Protocol::HandleBinaryMessage(const uint8_t* data, size_t len) {
-    XZLOG("recv binary frame: len=%zu version=%d", len, version_);
+    XZ_LOGD("recv binary frame: len=%zu version=%d", len, version_);
     if (version_ == 2) {
         if (len < sizeof(BinaryProtocol2)) {
             return;

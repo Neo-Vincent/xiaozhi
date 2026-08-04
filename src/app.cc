@@ -9,15 +9,9 @@
 #include <thread>
 
 #include "cJSON.h"
+#include "log.h"
 #include "mcp/media_player_impl.h"
 #include "mcp/tools/music_tool.h"
-
-#ifdef __ANDROID__
-#include <android/log.h>
-#define XZLOG(...) __android_log_print(ANDROID_LOG_INFO, "xzcli", __VA_ARGS__)
-#else
-#define XZLOG(...) fprintf(stderr, __VA_ARGS__)
-#endif
 
 namespace xzcli {
 
@@ -113,7 +107,7 @@ void App::InitAudio() {
     // Initialize the decode codec; the server may negotiate a different
     // downlink sample rate, so (re)initialize on server hello if needed.
     if (!decode_codec_->InitDecoder(config_.sample_rate)) {
-        XZLOG("[app] opus decoder init failed (%d Hz)", config_.sample_rate);
+        XZ_LOGE("[app] opus decoder init failed (%d Hz)", config_.sample_rate);
     }
 }
 
@@ -121,8 +115,8 @@ void App::InitProtocol() {
     protocol_ = std::make_unique<Protocol>();
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
         if (!audio_) {
-            XZLOG("[app] incoming audio but audio_=null, dropping (len=%zu)",
-                  packet->payload.size());
+            XZ_LOGW("[app] incoming audio but audio_=null, dropping (len=%zu)",
+                    packet->payload.size());
             return;  // headless mode: drop audio
         }
         std::lock_guard<std::mutex> lock(decoder_mutex_);
@@ -130,18 +124,18 @@ void App::InitProtocol() {
         if (packet->sample_rate > 0 &&
             packet->sample_rate != decode_codec_->decoder_sample_rate()) {
             if (!decode_codec_->InitDecoder(packet->sample_rate)) {
-                XZLOG("[app] re-init decoder failed @ %d Hz", packet->sample_rate);
+                XZ_LOGE("[app] re-init decoder failed @ %d Hz", packet->sample_rate);
                 return;
             }
         }
         if (!decode_codec_->Decode(packet->payload.data(), packet->payload.size(), decode_pcm_)) {
-            XZLOG("[app] opus decode failed (len=%zu)", packet->payload.size());
+            XZ_LOGE("[app] opus decode failed (len=%zu)", packet->payload.size());
             return;
         }
         if (decode_pcm_.empty()) {
             return;
         }
-        XZLOG("[app] decoded %zu samples -> audio_->Play", decode_pcm_.size());
+        XZ_LOGD("[app] decoded %zu samples -> audio_->Play", decode_pcm_.size());
         audio_->Play(decode_pcm_.data(), decode_pcm_.size());
         // Feed far-end signal to AEC so it can cancel the echo.
         if (aec_) {
@@ -463,6 +457,17 @@ void App::KeyboardLoop() {
 }
 
 int App::Run() {
+    // Apply the configured verbosity before any engine log lines. Clamp so a
+    // bad config value can't index out of range in the logger.
+    int level = config_.log_level;
+    if (level < static_cast<int>(LogLevel::kError)) {
+        level = static_cast<int>(LogLevel::kError);
+    }
+    if (level > static_cast<int>(LogLevel::kDebug)) {
+        level = static_cast<int>(LogLevel::kDebug);
+    }
+    SetLogLevel(static_cast<LogLevel>(level));
+
     fprintf(stderr, "xiaozhi-cli: server=%s\n", config_.server_url.c_str());
 
     // Start the HTTP config server first so the device can be configured even

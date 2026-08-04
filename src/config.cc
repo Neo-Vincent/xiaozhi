@@ -63,6 +63,8 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsString(v)) cfg.input_device = v->valuestring;
     v = cJSON_GetObjectItem(root, "output_device");
     if (cJSON_IsString(v)) cfg.output_device = v->valuestring;
+    v = cJSON_GetObjectItem(root, "log_level");
+    if (cJSON_IsNumber(v)) cfg.log_level = v->valueint;
     cJSON_Delete(root);
     return true;
 }
@@ -82,6 +84,7 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddBoolToObject(root, "use_audio", cfg.use_audio);
     cJSON_AddStringToObject(root, "input_device", cfg.input_device.c_str());
     cJSON_AddStringToObject(root, "output_device", cfg.output_device.c_str());
+    cJSON_AddNumberToObject(root, "log_level", cfg.log_level);
     char* str = cJSON_Print(root);
     bool ok = false;
     if (str != nullptr) {
@@ -117,6 +120,8 @@ void PrintUsage(const char* prog) {
             "      --no-audio           run without audio devices (protocol test)\n"
             "      --http-port <port>   start HTTP config server on port (0=off)\n"
             "      --config-file <path> JSON config file for HTTP persistence\n"
+            "      --log-level <0-3>    logging verbosity: 0=error 1=warn 2=info\n"
+            "                           3=debug (default 2; debug logs every frame)\n"
             "  -h, --help               show this help\n"
             "\n"
             "Keys (during a session):\n"
@@ -194,6 +199,8 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.http_port = std::atoi(next(arg.c_str()));
         } else if (arg == "--config-file") {
             cfg.config_path = next(arg.c_str());
+        } else if (arg == "--log-level") {
+            cfg.log_level = std::atoi(next(arg.c_str()));
         } else {
             fprintf(stderr, "unknown option: %s\n", arg.c_str());
             PrintUsage(argv[0]);

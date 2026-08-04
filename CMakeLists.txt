@@ -108,6 +108,7 @@ set(XZ_SOURCES
     src/system_info.cc
     src/websocket.cc
     src/protocol.cc
+    src/log.cc
     src/opus_codec.cc
     src/aec.cc
     src/resampler.cc
