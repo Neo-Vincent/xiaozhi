@@ -111,6 +111,7 @@ set(XZ_SOURCES
     src/opus_codec.cc
     src/aec.cc
     src/resampler.cc
+    src/vad.cc
     src/audio_io.cc
     src/mcp/mcp_server.cc
     src/mcp/http_stream.cc

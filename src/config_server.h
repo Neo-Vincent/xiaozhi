@@ -1,6 +1,7 @@
 #ifndef XIAOZHI_CLI_CONFIG_SERVER_H
 #define XIAOZHI_CLI_CONFIG_SERVER_H
 
+#include <array>
 #include <functional>
 #include <string>
 
@@ -40,12 +41,16 @@ public:
     // Send a text message to the server (returns false if not connected).
     void SetChatSender(std::function<bool(const std::string&)> cb);
 
-    // Fetch chat history. Each entry is {role, text}.
+    // Fetch chat history. Each entry is {role, text, emotion}.
     void SetChatHistoryProvider(
-        std::function<std::vector<std::pair<std::string, std::string>>()> cb);
+        std::function<std::vector<std::array<std::string, 3>>()> cb);
 
     // Fetch music playback state as a short string (e.g. "playing - song.mp3 (70%)").
     void SetMusicStatusProvider(std::function<std::string()> cb);
+
+    // Provides local VAD + mic level for /status: vad_speaking (true when the
+    // mic input is detected as speech) and mic_level (0-100 input volume).
+    void SetInputStatusProvider(std::function<void(bool& vad_speaking, int& mic_level)> cb);
 
     // Get/set the playback volume (0-100). The application wires these to its
     // audio backend so the web UI slider actually changes the output level.
@@ -70,8 +75,9 @@ private:
     std::function<void(const Config&)> on_config_saved_;
     std::function<void(std::string&, std::string&, std::string&)> status_provider_;
     std::function<bool(const std::string&)> chat_sender_;
-    std::function<std::vector<std::pair<std::string, std::string>>()> chat_history_provider_;
+    std::function<std::vector<std::array<std::string, 3>>()> chat_history_provider_;
     std::function<std::string()> music_status_provider_;
+    std::function<void(bool&, int&)> input_status_provider_;
     std::function<int()> volume_getter_;
     std::function<void(int)> volume_setter_;
 };

@@ -1,5 +1,5 @@
 {
-  "server_url": "wss://api.xiaozhi.me/",
+  "server_url": "ws://192.168.9.100:8001/xiaozhi/v1",
   "token": "",
   "device_id": "00:11:22:33:44:55",
   "client_id": "00000000-0000-0000-0000-000000000000",

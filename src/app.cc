@@ -21,6 +21,33 @@
 
 namespace xzcli {
 
+namespace {
+// Fallback emotion label -> emoji mapping (used when the "llm" message carries
+// an emotion label but no emoji text).
+std::string EmotionToEmoji(const std::string& emotion) {
+    static const struct {
+        const char* name;
+        const char* emoji;
+    } kMap[] = {
+        {"happy", "\xF0\x9F\x99\x82"},    // 🙂
+        {"satisfied", "\xF0\x9F\x98\x8A"}, // 😊
+        {"pleased", "\xF0\x9F\x98\x84"},  // 😄
+        {"neutral", "\xF0\x9F\x98\x90"},  // 😐
+        {"calm", "\xF0\x9F\x98\x8C"},     // 😌
+        {"sad", "\xF0\x9F\x98\xA2"},      // 😢
+        {"angry", "\xF0\x9F\x98\xA0"},    // 😠
+        {"surprised", "\xF0\x9F\x98\xB2"},// 😲
+        {"fear", "\xF0\x9F\x98\xA8"},     // 😨
+    };
+    for (const auto& e : kMap) {
+        if (emotion == e.name) {
+            return e.emoji;
+        }
+    }
+    return std::string();
+}
+}  // namespace
+
 App::App(const Config& config) : config_(config) {}
 
 App::~App() {
@@ -177,6 +204,17 @@ void App::HandleServerJson(const cJSON* root) {
                 if (media_player_ && media_player_->Active()) {
                     media_player_->Resume();
                 }
+            } else if (std::strcmp(st->valuestring, "sentence_start") == 0) {
+                // The assistant's reply text arrives in TTS sentence_start
+                // messages. (The "llm" message only carries the emotion; its
+                // "text" field is the emotion emoji, not the reply.)
+                const cJSON* text = cJSON_GetObjectItem(root, "text");
+                if (cJSON_IsString(text)) {
+                    fprintf(stderr, "\n[llm] %s\n", text->valuestring);
+                    std::lock_guard<std::mutex> lock(chat_mutex_);
+                    chat_history_.push_back({"assistant", text->valuestring});
+                    chat_done_ = chat_history_.size();
+                }
             }
         }
     } else if (t == "stt") {
@@ -185,12 +223,30 @@ void App::HandleServerJson(const cJSON* root) {
             fprintf(stderr, "\n[asr] %s\n", text->valuestring);
         }
     } else if (t == "llm") {
+        // The "llm" message carries the emotion for display, e.g.
+        // {"type":"llm","text":"🙂","emotion":"happy"}. Attach the emotion
+        // emoji to the most recent user message so the chat page can show it
+        // next to the "我" bubble.
+        std::string emoji;
         const cJSON* text = cJSON_GetObjectItem(root, "text");
         if (cJSON_IsString(text)) {
-            fprintf(stderr, "\n[llm] %s\n", text->valuestring);
+            emoji = text->valuestring;
+        }
+        const cJSON* emotion = cJSON_GetObjectItem(root, "emotion");
+        if (cJSON_IsString(emotion)) {
+            fprintf(stderr, "\n[emotion] %s\n", emotion->valuestring);
+            if (emoji.empty()) {
+                emoji = EmotionToEmoji(emotion->valuestring);
+            }
+        }
+        if (!emoji.empty()) {
             std::lock_guard<std::mutex> lock(chat_mutex_);
-            chat_history_.push_back({"assistant", text->valuestring});
-            chat_done_ = chat_history_.size();
+            for (auto it = chat_history_.rbegin(); it != chat_history_.rend(); ++it) {
+                if (it->role == "user") {
+                    it->emotion = emoji;
+                    break;
+                }
+            }
         }
     } else if (t == "system") {
         const cJSON* cmd = cJSON_GetObjectItem(root, "command");
@@ -226,6 +282,9 @@ void App::StopWakeWord() {
 }
 
 void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
+    // Local VAD + mic level meter, driven from raw mic PCM every frame.
+    vad_.Process(data, samples);
+
     // Apply AEC if enabled.
     if (aec_ && (state_ == DeviceState::kListening)) {
         std::vector<int16_t> buf(data, data + samples);
@@ -427,10 +486,10 @@ int App::Run() {
             return SendChatText(text);
         });
         config_server_->SetChatHistoryProvider([this]() {
-            std::vector<std::pair<std::string, std::string>> out;
+            std::vector<std::array<std::string, 3>> out;
             std::lock_guard<std::mutex> lock(chat_mutex_);
             for (const auto& e : chat_history_) {
-                out.emplace_back(e.role, e.text);
+                out.push_back({e.role, e.text, e.emotion});
             }
             return out;
         });
@@ -448,9 +507,13 @@ int App::Run() {
             return std::string(state) + " · " + name + " (" +
                    std::to_string(media_player_->Volume()) + "%)";
         });
+        config_server_->SetInputStatusProvider([this](bool& vad, int& level) {
+            vad = vad_.speaking();
+            level = vad_.level();
+        });
         // Volume control: the web UI slider drives the software playback volume.
         config_server_->SetVolumeGetter([this]() {
-            return audio_ ? audio_->Volume() : 100;
+            return audio_ ? audio_->Volume() : 20;
         });
         config_server_->SetVolumeSetter([this](int vol) {
             if (audio_) {

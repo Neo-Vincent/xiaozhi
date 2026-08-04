@@ -21,6 +21,7 @@ set(SOURCES
     ${XZ_SRC_DIR}/opus_codec.cc
     ${XZ_SRC_DIR}/aec.cc
     ${XZ_SRC_DIR}/resampler.cc
+    ${XZ_SRC_DIR}/vad.cc
     ${XZ_SRC_DIR}/audio_io.cc
     ${XZ_SRC_DIR}/audio_io_alsa.cc
     ${XZ_SRC_DIR}/mcp/mcp_server.cc

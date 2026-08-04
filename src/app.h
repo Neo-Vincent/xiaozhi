@@ -1,6 +1,7 @@
 #ifndef XIAOZHI_CLI_APP_H
 #define XIAOZHI_CLI_APP_H
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -10,6 +11,7 @@
 #include "audio_io.h"
 #include "aec.h"
 #include "config.h"
+#include "vad.h"
 #include "config_server.h"
 #include "http_server.h"
 #include "opus_codec.h"
@@ -68,6 +70,7 @@ private:
     Config config_;
     std::unique_ptr<AudioIO> audio_;
     std::unique_ptr<Aec> aec_;
+    VadDetector vad_;  // local VAD + mic level for the web status page
     std::unique_ptr<OpusCodec> encoder_;
     std::unique_ptr<OpusCodec> decoder_;
     std::unique_ptr<Protocol> protocol_;
@@ -98,6 +101,7 @@ private:
     struct ChatEntry {
         std::string role;
         std::string text;
+        std::string emotion;  // emotion emoji attached to a user message
     };
     std::mutex chat_mutex_;
     std::vector<ChatEntry> chat_history_;

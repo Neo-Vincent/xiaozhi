@@ -23,12 +23,16 @@ void ConfigServer::SetChatSender(std::function<bool(const std::string&)> cb) {
 }
 
 void ConfigServer::SetChatHistoryProvider(
-    std::function<std::vector<std::pair<std::string, std::string>>()> cb) {
+    std::function<std::vector<std::array<std::string, 3>>()> cb) {
     chat_history_provider_ = std::move(cb);
 }
 
 void ConfigServer::SetMusicStatusProvider(std::function<std::string()> cb) {
     music_status_provider_ = std::move(cb);
+}
+
+void ConfigServer::SetInputStatusProvider(std::function<void(bool&, int&)> cb) {
+    input_status_provider_ = std::move(cb);
 }
 
 void ConfigServer::Attach(HttpServer& server) {
@@ -59,13 +63,28 @@ void ConfigServer::Attach(HttpServer& server) {
         if (status_provider_) {
             status_provider_(conn_state, session_id, detail);
         }
+        bool vad_speaking = false;
+        int mic_level = 0;
+        if (input_status_provider_) {
+            input_status_provider_(vad_speaking, mic_level);
+        }
         SystemInfo sys = system_monitor_.Sample();
+        std::string music_status;
+        if (music_status_provider_) {
+            music_status = music_status_provider_();
+        }
         cJSON* root = cJSON_CreateObject();
         cJSON_AddStringToObject(root, "server_url", cfg_.server_url.c_str());
         cJSON_AddStringToObject(root, "connection", conn_state.c_str());
         cJSON_AddStringToObject(root, "session_id", session_id.c_str());
         cJSON_AddStringToObject(root, "device_id", cfg_.device_id.c_str());
+        cJSON_AddStringToObject(root, "client_id", cfg_.client_id.c_str());
+        cJSON_AddStringToObject(root, "wake_word", cfg_.wake_word.c_str());
+        cJSON_AddNumberToObject(root, "protocol_version", cfg_.protocol_version);
+        cJSON_AddStringToObject(root, "music", music_status.c_str());
         cJSON_AddStringToObject(root, "detail", detail.c_str());
+        cJSON_AddBoolToObject(root, "vad_speaking", vad_speaking);
+        cJSON_AddNumberToObject(root, "mic_level", mic_level);
         cJSON_AddNumberToObject(root, "cpu_percent", sys.cpu_percent);
         cJSON_AddNumberToObject(root, "mem_used_mb", sys.mem_used_mb);
         cJSON_AddNumberToObject(root, "mem_total_mb", sys.mem_total_mb);
@@ -279,20 +298,8 @@ void ConfigServer::HandlePostVolume(const HttpRequest& req, HttpResponse& res) {
 
 void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
     (void)req;
-    std::string conn_state = "未连接";
-    std::string session_id;
-    std::string detail;
-    if (status_provider_) {
-        status_provider_(conn_state, session_id, detail);
-    }
-
-    std::string music_status;
-    if (music_status_provider_) {
-        music_status = music_status_provider_();
-    }
-
-    SystemInfo sys = system_monitor_.Sample();
-
+    // Static page: all live values are fetched by JS from /api/status every
+    // second, so the server never re-renders the whole HTML per refresh.
     std::ostringstream html;
     html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
          << "<title>xiaozhi-cli 状态</title>"
@@ -301,41 +308,55 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "text-align:left}th{width:160px;background:#f5f5f5}"
             ".ok{color:#0a0;font-weight:bold}.bad{color:#c00;font-weight:bold}"
             ".meter{background:#eee;border-radius:4px;height:14px;overflow:hidden;width:100%}"
-            ".meter>span{display:block;height:100%}</style></head><body>"
+            ".meter>span{display:block;height:100%;width:0%}"
+            "input[type=range]{width:60%}</style></head><body>"
          << "<h2>设备状态</h2><table>"
-
-         // Connection status
-         << "<tr><th>服务器连接</th><td>"
-         << (conn_state == "已连接" ? "<span class=\"ok\">已连接</span>"
-                                     : "<span class=\"bad\">" + HtmlEscape(conn_state) + "</span>")
-         << "</td></tr>"
-         << "<tr><th>服务器</th><td>" << HtmlEscape(cfg_.server_url) << "</td></tr>"
-         << "<tr><th>会话 ID</th><td>" << HtmlEscape(session_id) << "</td></tr>"
-         << "<tr><th>设备 ID</th><td>" << HtmlEscape(cfg_.device_id) << "</td></tr>"
-         << "<tr><th>客户端 ID</th><td>" << HtmlEscape(cfg_.client_id) << "</td></tr>"
-         << "<tr><th>唤醒词</th><td>" << HtmlEscape(cfg_.wake_word) << "</td></tr>"
-         << "<tr><th>协议版本</th><td>v" << cfg_.protocol_version << "</td></tr>"
-         << "<tr><th>音乐</th><td>" << HtmlEscape(music_status.empty() ? "未播放" : music_status)
-         << "</td></tr>"
+         << "<tr><th>服务器连接</th><td id=\"conn\">-</td></tr>"
+         << "<tr><th>服务器</th><td id=\"server\">-</td></tr>"
+         << "<tr><th>会话 ID</th><td id=\"session\">-</td></tr>"
+         << "<tr><th>设备 ID</th><td id=\"device\">-</td></tr>"
+         << "<tr><th>客户端 ID</th><td id=\"client\">-</td></tr>"
+         << "<tr><th>唤醒词</th><td id=\"wake\">-</td></tr>"
+         << "<tr><th>协议版本</th><td id=\"proto\">-</td></tr>"
+         << "<tr><th>音乐</th><td id=\"music\">-</td></tr>"
+         << "<tr><th>VAD 检测</th><td id=\"vad\">-</td></tr>"
+         << "<tr><th>Mic 电平</th><td><div class=\"meter\"><span id=\"micbar\" "
+            "style=\"background:#1E88E5\"></span></div><span id=\"micv\">0%</span></td></tr>"
          << "<tr><th>音量</th><td><input type=\"range\" id=\"vol\" min=\"0\" max=\"100\" "
-            "value=\"" << CurrentVolume() << "\" style=\"width:60%\">"
-            "<span id=\"volv\">" << CurrentVolume() << "%</span></td></tr>"
-
-         // System info
-         << "<tr><th>机型</th><td>" << HtmlEscape(sys.model) << "</td></tr>"
-         << "<tr><th>CPU 使用率</th><td>" << sys.cpu_percent << " %</td></tr>"
-         << "<tr><th>内存</th><td>" << sys.mem_used_mb << " / " << sys.mem_total_mb
-         << " MB (" << sys.mem_percent << " %)</td></tr>"
-         << "<tr><th>运行时间</th><td>" << sys.uptime_hours << " 小时</td></tr>"
-         << "</table>";
-
-    if (!detail.empty()) {
-        html << "<p style=\"color:#888\">" << HtmlEscape(detail) << "</p>";
-    }
-    html << "<script>"
+            "value=\"20\"><span id=\"volv\">20%</span></td></tr>"
+         << "<tr><th>机型</th><td id=\"model\">-</td></tr>"
+         << "<tr><th>CPU 使用率</th><td id=\"cpu\">-</td></tr>"
+         << "<tr><th>内存</th><td id=\"mem\">-</td></tr>"
+         << "<tr><th>运行时间</th><td id=\"uptime\">-</td></tr>"
+         << "</table>"
+         << "<p id=\"detail\" style=\"color:#888\"></p>"
+         << "<script>"
+            "function esc(s){return (s==null?'':String(s)).replace(/&/g,'&amp;')"
+            ".replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}"
+            "function setHtml(id,v){const e=document.getElementById(id);if(e)e.innerHTML=v;}"
+            "function setText(id,v){const e=document.getElementById(id);if(e)e.textContent=v;}"
             "const v=document.getElementById('vol'),vv=document.getElementById('volv');"
             "v.oninput=()=>{vv.textContent=v.value+'%';"
             "fetch('/api/volume',{method:'POST',body:new URLSearchParams({volume:v.value})});};"
+            "async function refresh(){try{"
+            "const j=await (await fetch('/api/status')).json();"
+            "setHtml('conn',j.connection==='已连接'?'<span class=\"ok\">已连接</span>':"
+            "'<span class=\"bad\">'+esc(j.connection)+'</span>');"
+            "setText('server',j.server_url);setText('session',j.session_id);"
+            "setText('device',j.device_id);setText('client',j.client_id);"
+            "setText('wake',j.wake_word);setText('proto','v'+j.protocol_version);"
+            "setText('music',j.music||'未播放');"
+            "setHtml('vad',j.vad_speaking?'<span class=\"ok\">有人说话</span>':"
+            "'<span class=\"bad\">无人说话</span>');"
+            "const l=j.mic_level||0;setText('micv',l+'%');"
+            "document.getElementById('micbar').style.width=l+'%';"
+            "if(document.activeElement!==v){const vol=j.volume||0;"
+            "v.value=vol;vv.textContent=vol+'%';}"
+            "setText('model',j.model);setText('cpu',j.cpu_percent+' %');"
+            "setText('mem',j.mem_used_mb+' / '+j.mem_total_mb+' MB ('+j.mem_percent+' %)');"
+            "setText('uptime',j.uptime_hours+' 小时');"
+            "setText('detail',j.detail||'');"
+            "}catch(e){}}setInterval(refresh,1000);refresh();"
          << "</script>"
          << "<p><a href=\"/\">返回配置</a> | <a href=\"/chat\">对话</a> | <a href=\"/status\">刷新</a></p></body></html>";
     res.content_type = "text/html; charset=utf-8";
@@ -356,6 +377,7 @@ void ConfigServer::HandleChat(const HttpRequest& req, HttpResponse& res) {
             ".user{align-self:flex-end;background:#1E88E5;color:#fff;margin-left:auto}"
             ".assistant{align-self:flex-start;background:#eee;color:#222}"
             ".role{font-size:11px;color:#888;margin-bottom:2px}"
+            ".emotion{font-size:20px}"
             "form{display:flex;gap:8px;padding:10px 0}"
             "input{flex:1;padding:10px;border:1px solid #ccc;border-radius:8px;font-size:16px}"
             "button{padding:10px 18px;border:none;border-radius:8px;background:#1E88E5;color:#fff;"
@@ -367,13 +389,14 @@ void ConfigServer::HandleChat(const HttpRequest& req, HttpResponse& res) {
          << "<script>"
             "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;')"
             ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}"
-            "function add(role,text){const log=document.getElementById('log');"
+            "function add(role,text,emoji){const log=document.getElementById('log');"
             "const d=document.createElement('div');d.className='msg '+role;"
-            "d.innerHTML='<div class=\"role\">'+(role==='user'?'我':'小智')+'</div>'+esc(text);"
+            "d.innerHTML='<div class=\"role\">'+(role==='user'?'我':'小智')+'</div>'+esc(text)"
+            "+(role==='user'&&emoji?'&nbsp;<span class=\"emotion\">'+esc(emoji)+'</span>':'');"
             "log.appendChild(d);log.scrollTop=log.scrollHeight;}"
             "async function load(){const r=await fetch('/api/chat');const j=await r.json();"
             "const log=document.getElementById('log');log.innerHTML='';"
-            "for(const m of j.messages){add(m.role,m.text);}}"
+            "for(const m of j.messages){add(m.role,m.text,m.emotion);}}"
             "async function send(e){e.preventDefault();const inp=document.getElementById('input');"
             "const t=inp.value.trim();if(!t)return;inp.value='';"
             "const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
@@ -407,8 +430,11 @@ void ConfigServer::HandleGetChatHistory(const HttpRequest& req, HttpResponse& re
         auto history = chat_history_provider_();
         for (const auto& m : history) {
             cJSON* item = cJSON_CreateObject();
-            cJSON_AddStringToObject(item, "role", m.first.c_str());
-            cJSON_AddStringToObject(item, "text", m.second.c_str());
+            cJSON_AddStringToObject(item, "role", m[0].c_str());
+            cJSON_AddStringToObject(item, "text", m[1].c_str());
+            if (!m[2].empty()) {
+                cJSON_AddStringToObject(item, "emotion", m[2].c_str());
+            }
             cJSON_AddItemToArray(arr, item);
         }
     }

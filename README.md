@@ -4,6 +4,9 @@
 C++ 命令行客户端。使用自研的最小 RFC6455 WebSocket 客户端、Opus 编解码、WebRTC AEC3 回声抑制和
 sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译为 ARMv7 Android 二进制。
 
+> **测试服务器约定**：后续测试（CLI、R1、Web UI）默认使用内部小智服务器
+> `ws://192.168.9.100:8001/xiaozhi/v1`，除非另有说明。
+
 ## 功能
 
 - **协议**: 与 xiaozhi 服务器完成 `hello` 握手，二进制音频帧支持 v1/v2/v3，JSON 消息
@@ -83,8 +86,9 @@ cmake --build build -j$(nproc)
 - `GET  /`           配置页面（HTML 表单：服务器 URL、令牌、设备 ID、唤醒词、协议版本…）
 - `GET  /config`     当前配置（JSON）
 - `POST /config`     保存表单（校验 URL 必须以 `ws://`/`wss://` 开头，自动写入配置文件）
-- `GET  /status`     设备状态页（服务器连接状态、会话 ID、**音乐播放状态**、CPU 使用率、内存、运行时间）
-- `GET  /api/status` 设备状态 JSON（`connection`/`session_id`/`cpu_percent`/`mem_percent` 等，供程序调用）
+- `GET  /status`     设备状态页（静态 HTML 骨架，JS 每 1 秒轮询 `/api/status` 动态刷新：
+                      服务器连接、会话 ID、**VAD 检测（有人/无人说话）**、**Mic 电平**、音乐、音量、CPU、内存、运行时间）
+- `GET  /api/status` 设备状态 JSON（`connection`/`session_id`/`vad_speaking`/`mic_level`/`cpu_percent`/`mem_percent` 等，供程序调用）
 - `GET  /chat`       对话框聊天页（气泡 UI + 输入框，每 2 秒轮询）
 - `POST /api/chat`   发送文本到服务器（`{"type":"listen","state":"detect","text":"..."}` 格式）
 - `GET  /api/chat`   对话历史 JSON（user/assistant 消息）
@@ -104,7 +108,11 @@ adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. \
 
 `/chat` 页提供一个文字聊天界面：输入文字 → R1 以
 `{"type":"listen","state":"detect","text":"..."}` 发给服务器 → 服务器走意图分析 + LLM 流程，
-回复 TTS 语音（R1 播放），同时 `llm` 文本消息回填到对话历史显示。
+回复 TTS 语音（R1 播放），同时对话历史回填到页面显示。
+
+> 协议细节：**助手回复文本来自 `tts` 消息的 `state="sentence_start"` 的 `text` 字段**，
+> 每句一条。`llm` 消息只携带情绪（`emotion:"happy"`，其 `text` 字段是情绪 emoji，如 `🙂`），
+> **不要**把它当回复文本入库——否则聊天页会一直显示表情包。
 
 > 需要服务器支持该文本入口（把 `state=detect` 的 `text` 当用户语音处理）。若命中服务器
 > `wakeup_words` 且 `enable_greeting:true`，则服务器只回问候语。
@@ -139,7 +147,7 @@ ANDROID_NDK=/path/to/ndk ./scripts/deploy_r1.sh run
 ```sh
 adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. sh r1-setup-audio.sh; \
   XIAOZHI_ALSA_CAPTURE=plughw:1,0 XIAOZHI_ALSA_PLAYBACK=plughw:2,0 LD_LIBRARY_PATH=. \
-  ./xiaozhi_cli -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 -u wss://... -d <MAC> -i <uuid> --playback-rate 48000"
+  ./xiaozhi_cli -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 -u ws://192.168.9.100:8001/xiaozhi/v1 -d <MAC> -i <uuid> --playback-rate 48000"
 ```
 
 R1 音频设备映射：
@@ -288,14 +296,20 @@ R1 内存较小（512MB），`adb install` 可能因内存不足失败；建议�
 # 释放内存（R1 上有小爱AI等预装应用占用大量内存）
 adb shell "su -c 'pm disable com.xiaomi.xiaoailite'"   # 卸载小爱AI
 
+# 升级安装前，先用 root 卸载旧包 —— 直接 `adb install -r` 会一直卡在
+# "waiting for device"（R1 内存小 + shell 用户的 pm 被拦截）
+adb shell "su -c 'pm uninstall com.xiaozhi.cli'"
+
 # 推送并用 root 安装（普通 shell 的 pm install 会被设备的 create_subproc 拦截）
 adb push android/out/xiaozhi.apk /data/local/tmp/xz/
 adb shell "su -c 'pm install /data/local/tmp/xz/xiaozhi.apk'"
 adb shell "am start -n com.xiaozhi.cli/.MainActivity"
 ```
 
-> 注意：`pm install` 必须用 `su -c` 以 root 执行 —— R1 固件对 shell 用户的 `pm install`
-> 做了拦截（`create_subproc not support`），会导致 adb 连接断开。
+> 注意：`pm install`/`pm uninstall` 都必须用 `su -c` 以 root 执行 —— R1 固件对
+> shell 用户的 `pm` 做了拦截（`create_subproc not support`），会导致 adb 连接断开；
+> 且 R1 内存小（512MB），覆盖安装 `adb install -r` 常卡死在 "waiting for device"，
+> 正确的做法是先 `su -c 'pm uninstall'` 卸掉旧包再推包安装。
 
 > **SELinux 必须设为 permissive**：R1 默认 Enforcing，会拒绝 APK（`untrusted_app`）
 > 访问 `/dev/snd`（内核日志 `avc: denied { search } ... name="snd" tclass=dir`），

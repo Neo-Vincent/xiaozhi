@@ -67,7 +67,7 @@ private:
     int playback_pref_rate_ = 0;  // forced playback rate (0 = app rate)
     int playback_channels_ = 1;   // negotiated playback channels (R1: 2)
     int codec_card_ = -1;         // R1 AK7755 mixer card, or -1 if not R1
-    int volume_percent_ = 100;    // software playback volume
+    int volume_percent_ = 20;    // software playback volume (default 20%)
     std::string capture_device_;
     std::string playback_device_;
     std::vector<int16_t> playback_volume_buf_;
