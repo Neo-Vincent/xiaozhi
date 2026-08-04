@@ -379,6 +379,56 @@ src/mcp/
 TTS/音乐/所有播放通路；`--no-audio` 无音频设备时返回当前设定值不落盘）。依赖注入与
 `IMediaPlayer` 一致，MCP 模块不触碰核心实现。
 
+### 蓝牙工具（bt.*）
+
+让 AI 助手通过 MCP 控制 R1 的蓝牙：配对、扫描、可发现模式。典型场景是**手机连接 R1 播放
+音乐**（R1 作为蓝牙音箱，A2DP sink 接收手机音频），也支持 R1 主动与外部蓝牙设备配对
+（A2DP source）。
+
+架构（沿用依赖注入，与 `IMediaPlayer`/`AudioIO` 一致）：
+
+```
+src/mcp/
+  bluetooth.{h,cc}         IBluetooth 接口 + 工厂（Android → JNI，CLI → stub）
+  bluetooth_stub.cc        CLI/Linux stub：无蓝牙环境返回"无蓝牙"
+  bluetooth_jni.cc         Android APK：JNI 桥接，调用 Java BluetoothBridge
+  tools/bluetooth_tool.*   注册 bt.* 工具
+android/app/src/main/java/com/xiaozhi/cli/BluetoothBridge.java
+                           封装 BluetoothAdapter/BluetoothDevice（@hide 方法用反射）
+```
+
+| 工具 | 说明 |
+|------|------|
+| `bt.status` | 蓝牙适配器状态、已配对/已连接设备（JSON） |
+| `bt.enable` / `bt.disable` | 开启 / 关闭蓝牙 |
+| `bt.discoverable(seconds)` | 进入可发现状态（供手机配对；0=不限时） |
+| `bt.scan(timeout_ms)` | 扫描附近蓝牙设备 |
+| `bt.pair(mac)` | 与指定 MAC 配对 |
+| `bt.unpair(mac)` | 解除配对 |
+| `bt.disconnect(mac)` | 断开连接 |
+
+要点：
+
+- **必须由 App 调用 `BluetoothAdapter.enable()` 才能开蓝牙**。R1 的 shell（`settings put
+  global bluetooth_on`、`am start` 蓝牙 intent）都无法启用，因为蓝牙进程需要 App 通过
+  `BLUETOOTH_ADMIN` 权限触发。`BluetoothBridge` 在 `XzService.onCreate` 中 `init()`（注册
+  配对自动确认 receiver + 解析 JNI 桥）。
+- **Manifest** 增加 `BLUETOOTH`、`BLUETOOTH_ADMIN`、`MODIFY_AUDIO_SETTINGS`（Android 5.1
+  普通权限，安装即授予）。
+- **配对自动确认**：收到 `ACTION_PAIRING_REQUEST`（PASSKEY_CONFIRMATION/Numeric Comparison）
+  时自动 `setPairingConfirmation(true)`，R1 无屏幕也能完成配对。
+- **扫描干扰可发现**：`startDiscovery()` 期间设备不可被发现（AOSP 行为）。需要配对时应先
+  `bt.discoverable` 停止扫描，不要同时 `bt.scan`。
+
+真机验证（斐讯 R1，Realtek RTL8723BS，`bluetooth_rtk.default.so`）：
+
+1. R1 的 shell 无法启用蓝牙，但 App 调用 `enable()` 后 bluedroid 正常启动（`TURNING_ON`→`ON`）。
+2. 发现/扫描正常（能扫到附近的 midea 等设备）。
+3. **手机成功配对 R1** 并通过 A2DP sink 播放音乐，R1 扬声器出声；重启后配对记录保留、手机
+   自动重连（`A2dpSinkStateMachine: Connected` + `AudioTrack` 44100Hz 播放）。
+4. JNI 桥端到端可用：引擎启动日志打印
+   `[bt] controller ready: {"available":true,"enabled":true,"name":"小智R1",...}`。
+
 ## Android APK 应用
 
 把引擎封装成一个简单的 Android App，方便在 R1 上安装部署（无需 adb 命令行）。

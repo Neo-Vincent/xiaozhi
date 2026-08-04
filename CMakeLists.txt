@@ -117,6 +117,9 @@ set(XZ_SOURCES
     src/mcp/mcp_server.cc
     src/mcp/http_stream.cc
     src/mcp/media_player_impl.cc
+    src/mcp/bluetooth.cc
+    src/mcp/bluetooth_stub.cc
+    src/mcp/tools/bluetooth_tool.cc
     src/mcp/tools/music_tool.cc
     src/mcp/tools/volume_tool.cc
     third_party/cJSON/cJSON.c

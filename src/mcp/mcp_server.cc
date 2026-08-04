@@ -2,6 +2,8 @@
 
 #include <sstream>
 
+#include "log.h"
+
 namespace xzcli {
 
 // ---------------------------------------------------------------------------
@@ -203,6 +205,8 @@ void McpServer::HandleToolsCall(const cJSON* payload) {
     }
 
     McpResult result = tool->Call(args);
+    XZ_LOGI("[mcp] tools/call %s -> %s", name->valuestring,
+            result.is_error ? result.text.c_str() : "ok");
     SendResult(id->valueint, result);
 }
 

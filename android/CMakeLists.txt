@@ -28,6 +28,10 @@ set(SOURCES
     ${XZ_SRC_DIR}/mcp/mcp_server.cc
     ${XZ_SRC_DIR}/mcp/http_stream.cc
     ${XZ_SRC_DIR}/mcp/media_player_impl.cc
+    ${XZ_SRC_DIR}/mcp/bluetooth.cc
+    ${XZ_SRC_DIR}/mcp/bluetooth_stub.cc
+    ${XZ_SRC_DIR}/mcp/bluetooth_jni.cc
+    ${XZ_SRC_DIR}/mcp/tools/bluetooth_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/music_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/volume_tool.cc
     ${XZ_SRC_DIR}/wake_word_sherpa.cc

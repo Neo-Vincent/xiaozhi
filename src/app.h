@@ -19,6 +19,7 @@
 #include "wake_word.h"
 #include "mcp/mcp_server.h"
 #include "mcp/media_player.h"
+#include "mcp/bluetooth.h"
 
 namespace xzcli {
 
@@ -79,6 +80,7 @@ private:
     std::unique_ptr<ConfigServer> config_server_;
     std::unique_ptr<McpServer> mcp_server_;
     std::unique_ptr<IMediaPlayer> media_player_;
+    std::unique_ptr<IBluetooth> bluetooth_;
 
     std::atomic<DeviceState> state_{DeviceState::kIdle};
     std::atomic<bool> running_{true};

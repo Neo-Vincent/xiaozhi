@@ -24,6 +24,10 @@ public class XzService extends Service {
         // Extract bundled models + default config on first run (owned by the
         // app, so the web page can save config later).
         AssetExtractor.extract(this);
+        // Initialise the Bluetooth bridge (registers the pairing auto-confirm
+        // receiver + resolves the JNI bridge) before the engine starts, so the
+        // native bt.* MCP tools can reach BluetoothAdapter.
+        BluetoothBridge.init(this);
         // Auto-start the engine — no manual "start" button needed.
         XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
         startForegroundCompat();
@@ -34,6 +38,7 @@ public class XzService extends Service {
         // Ensure engine is running even if the service is restarted by the OS.
         if (!XzNative.isRunning()) {
             AssetExtractor.extract(this);
+            BluetoothBridge.init(this);
             XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
         }
         return START_STICKY;

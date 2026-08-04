@@ -11,6 +11,8 @@
 #include "cJSON.h"
 #include "log.h"
 #include "mcp/media_player_impl.h"
+#include "mcp/bluetooth.h"
+#include "mcp/tools/bluetooth_tool.h"
 #include "mcp/tools/music_tool.h"
 #include "mcp/tools/volume_tool.h"
 
@@ -169,6 +171,17 @@ void App::InitMcp() {
     // Register volume tools (speaker playback volume).
     VolumeTools volume_tools(audio_.get());
     volume_tools.Register(*mcp_server_);
+
+    // Register Bluetooth tools (adapter/pairing/scan). On the APK this drives
+    // the real BluetoothAdapter via JNI; on the CLI it reports "not available".
+    bluetooth_ = CreateBluetoothController();
+    BluetoothTools bluetooth_tools(bluetooth_.get());
+    bluetooth_tools.Register(*mcp_server_);
+    if (bluetooth_ && bluetooth_->Available()) {
+        XZ_LOGI("[bt] controller ready: %s", bluetooth_->StatusJson().c_str());
+    } else {
+        XZ_LOGI("[bt] controller not available (stub)");
+    }
 
     // Send MCP replies back over the WebSocket transport.
     mcp_server_->OnReply([this](const std::string& reply) {

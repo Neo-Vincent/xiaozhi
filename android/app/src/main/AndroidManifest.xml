@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Microphone for capture -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Bluetooth control (bt.* MCP tools: pairing / scan / discoverable) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Keep the engine running while the app is in the background -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Auto-start the assistant after device boot -->

@@ -194,7 +194,10 @@ cp "$OUT/dex/classes.dex" "$OUT/classes.dex"
 zipalign -f 4 "$OUT/base.apk" "$OUT/aligned.apk"
 
 echo "[apk] signing..."
-KS="$OUT/debug.keystore"
+# Keep the keystore outside $OUT (which is rm -rf'd each build) so the signing
+# key is stable across builds and `pm install -r` (upgrade) keeps working
+# without an uninstall/reinstall cycle.
+KS="$ROOT/android/debug.keystore"
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android \
     -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
     -validity 10000 -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null
