@@ -33,6 +33,7 @@ target_include_directories(resampler_test PRIVATE
 add_executable(mcp_test mcp_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/mcp_server.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/tools/music_tool.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON/cJSON.c)
 target_include_directories(mcp_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
@@ -40,20 +41,19 @@ target_include_directories(mcp_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON)
 add_test(NAME mcp_test COMMAND mcp_test)
 
-# Music player test (needs libmad).
-find_path(MAD_TEST_INCLUDE_DIR mad.h
-    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mad-prefix/include)
-find_library(MAD_TEST_LIBRARY mad
-    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mad-prefix/lib)
-if(MAD_TEST_INCLUDE_DIR AND MAD_TEST_LIBRARY)
+# Music player test (needs minimp3).
+find_path(MINIMP3_TEST_INCLUDE_DIR minimp3.h
+    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/minimp3)
+if(MINIMP3_TEST_INCLUDE_DIR)
     add_executable(music_player_test music_player_test.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/media_player_impl.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/http_stream.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/resampler.cc)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/resampler.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.cc)
     target_include_directories(music_player_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../src
-        ${MAD_TEST_INCLUDE_DIR})
-    target_link_libraries(music_player_test PRIVATE ${MAD_TEST_LIBRARY} pthread)
+        ${MINIMP3_TEST_INCLUDE_DIR})
+    target_link_libraries(music_player_test PRIVATE pthread)
     add_test(NAME music_player_test COMMAND music_player_test
         ${CMAKE_CURRENT_SOURCE_DIR}/../test_data/tone.mp3)
 endif()

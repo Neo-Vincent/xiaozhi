@@ -6,10 +6,8 @@
   "wake_word": "你好小智",
   "protocol_version": 2,
   "sample_rate": 16000,
-  "playback_rate": 48000,
+  "playback_rate": 44100,
   "frame_duration_ms": 60,
   "use_aec": true,
-  "use_audio": true,
-  "input_device": "plughw:1,0",
-  "output_device": "plughw:2,0"
+  "use_audio": true
 }

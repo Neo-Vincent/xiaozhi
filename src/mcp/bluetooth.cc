@@ -7,10 +7,11 @@ namespace xzcli {
 std::unique_ptr<IBluetooth> CreateStubBluetoothController();
 std::unique_ptr<IBluetooth> CreateJniBluetoothController();
 
-// Factory: the Android APK build links the JNI bridge (real Bluetooth via
-// BluetoothAdapter); host/CLI builds get a stub that reports "not available".
+// Factory: the Android APK build (XZ_USE_JNI_BLUETOOTH) links the JNI bridge
+// (real Bluetooth via BluetoothAdapter); host/CLI builds get a stub that
+// reports "not available".
 std::unique_ptr<IBluetooth> CreateBluetoothController() {
-#ifdef __ANDROID__
+#ifdef XZ_USE_JNI_BLUETOOTH
     return CreateJniBluetoothController();
 #else
     return CreateStubBluetoothController();

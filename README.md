@@ -11,9 +11,9 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
 
 - **协议**: 与 xiaozhi 服务器完成 `hello` 握手，二进制音频帧支持 v1/v2/v3，JSON 消息
   (`tts`/`stt`/`llm`/`mcp`/`system`/`alert`) 完整处理。
-- **音频**: 16 kHz 单声道 16-bit PCM 采集/播放。Linux 开发机用 ALSA 后端；**R1 Android APK 用
-  OpenSL ES 后端**（正常 App 音频通路，走系统 HAL，无需 root/`/dev/snd` 权限）。CLI 调试二进制
-  仍可用 ALSA 直连（需 root 环境）。
+- **音频**: 16 kHz 单声道 16-bit PCM 采集/播放，**统一走 OpenSL ES 后端**（正常 App 音频通路，
+  走系统 HAL，无需 root/`/dev/snd` 权限、无需 SELinux permissive）。Linux 开发机构建为**空音频
+  后端**（headless，仅协议/MCP 调试）。
 - **AEC**: WebRTC AEC3 本地回声抑制（`webrtc-audio-processing` v1.3），配合 v2 协议时间戳可选
   服务端 AEC。
 - **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
@@ -29,18 +29,14 @@ src/                 CLI 源码
   protocol.*         xiaozhi 协议（hello / 音频帧 / JSON）
   opus_codec.*       Opus 编解码封装
   aec.*              WebRTC AEC3 封装
-  audio_io.*         音频后端抽象
-  audio_io_alsa.*    ALSA 后端（Linux 开发机 / CLI 调试二进制）
-  audio_io_opensl.*  OpenSL ES 后端（Android APK 使用，正常 App 音频通路）
+  audio_io.*         音频后端抽象 + 工厂（Android→OpenSL ES，host→空后端）
+  audio_io_opensl.*  OpenSL ES 后端（正常 App 音频通路，走系统 HAL，无 root）
   vad.*              VAD（能量预门控 + Silero 神经 VAD；电平表 + 唤醒词门控）
   wake_word.*        唤醒词接口
   wake_word_sherpa.* sherpa-onnx 唤醒词实现
   app.*              CLI 主循环与状态机
   config.*           配置解析
 tools/
-  audio_test.cc      独立音频链路测试工具（ALSA，见下）
-  mic_test.cc        麦克风采集测试工具（ALSA，实时电平/超时/WAV，见下）
-  test_capture.cc    直接驱动 AlsaAudioIO 采集路径的验证工具（打印每秒电平）
   i2creg.c           i2c 寄存器读取小工具（调试 ES7243/AK7755 用，需 root）
 third_party/         依赖（见 fetch 脚本）
 cmake/               Android ARMv7 NDK 工具链
@@ -53,7 +49,7 @@ tests/               单元测试
 
 ```sh
 # 1. 安装系统依赖
-sudo apt install build-essential cmake meson ninja-build libssl-dev libasound2-dev
+sudo apt install build-essential cmake meson ninja-build libssl-dev
 
 # 2. 拉取依赖（libopus 静态库 + sherpa-onnx x86_64 库）
 ./scripts/fetch_linux_deps.sh
@@ -170,7 +166,6 @@ ANDROID_PLATFORM_JAR=/home/neo/android-5.1.1/android.jar \
 
 该脚本会自动：
 - 用 NDK 交叉编译 libopus、OpenSSL 3.x（静态）和 webrtc-audio-processing v1.3（AEC3）；
-- 拉取 R1 的 `/system/lib/libasound.so` 用于 ALSA 后端；
 - 下载 sherpa-onnx 预编译库（onnxruntime 用 v1.9.15 —— 该版本带旧式 DT_HASH，能在 Android 5.1 老 linker 上加载；C API 用 v1.12.21）。
 
 部署到 R1：
@@ -182,75 +177,18 @@ ANDROID_NDK=/path/to/ndk ./scripts/deploy_r1.sh run
 产物 `build-android/xiaozhi_cli` 为 `armeabi-v7a` ELF。运行：
 
 ```sh
-adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. sh r1-setup-audio.sh; \
-  XIAOZHI_ALSA_CAPTURE=plughw:1,0 XIAOZHI_ALSA_PLAYBACK=plughw:2,0 LD_LIBRARY_PATH=. \
-  ./xiaozhi_cli -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 -u ws://192.168.9.100:8001/xiaozhi/v1 -d <MAC> -i <uuid> --playback-rate 48000"
+adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. \
+  ./xiaozhi_cli -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 -u ws://192.168.9.100:8001/xiaozhi/v1 -d <MAC> -i <uuid> --playback-rate 44100"
 ```
 
-R1 音频设备映射：
-- 麦克风阵列：`plughw:1,0`（RK_MA4，4 麦，48 kHz，CLI 自动重采样到 16 kHz）
-- 扬声器：`plughw:2,0`（AK7755 → TPA3118D2 功放）
+**音频全部走 OpenSL ES（正常 App 音频通路，系统 HAL），不依赖 ALSA、不需要 root、不需要
+SELinux permissive、也不需要手动配置 codec**：OpenSL ES 打开 44.1 kHz 立体声流，由
+AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦克风同样由 HAL 处理
+（4 麦阵列 → 16k 单声道）。R1 的 AudioFlinger 硬件输出固定为 48 kHz，任意 OpenSL 采样率
+都由 HAL 重采样。
 
-**AK7755 扬声器播放的正确配置（真机验证）**：DAC 必须**直连 SDIN1**（`DAC MUX=SDIN1`，
-不走内部 DSP），并**开启 CLKO 主时钟**（`CLKO pin=CLKO Out Enable`、`CLKO Output Clock=256fs`
-自动跟随采样率），`LineOut Amp1/2=On`。三个坑：
-1. 默认 `CLKO pin=CLKO=L` → codec 无主时钟 → 播放完全静音。
-2. `DAC MUX=DSP` 是原厂小爱用的路径，需要 DSP 固件，容易静音；直连 SDIN1 更稳。
-3. **必须立体声（2 声道）播放**，单声道只出「嘟」一声瞬态。
-4. 播放结束后驱动会重置混音器，应用需在每次会话开始重新配置（`AlsaAudioIO` 已自动处理）。
-
-`scripts/r1-setup-audio.sh` 已包含上述配置。`xiaozhi_cli` 的 ALSA 后端会在初始化时自动
-应用该配置，并把播放采样率固定为 48 kHz（`Config.playback_rate=48000`，AK7755 在 16 kHz
-下失真），由软件重采样器把 16 kHz TTS/音乐转成 48 kHz 立体声输出。
-
-## 独立音频链路测试工具 `xz_audio_test`
-
-用于把 R1 扬声器链路（混音器→DAC→功放→喇叭）从 xiaozhi 协议/TTS/音乐栈中隔离出来，
-只依赖 ALSA。与 `xiaozhi_cli` 一同交叉编译：
-
-```sh
-# 推到 R1
-adb push build-android/xz_audio_test /data/local/tmp/xz/
-adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_audio_test list"   # 枚举声卡
-adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_audio_test tone -d plughw:2,0 -r 48000 -f 440 -s 5"
-adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_audio_test rec out.raw -i plughw:1,0 -r 48000 -s 5"
-```
-
-常用模式：
-- `list` / `probe`：枚举声卡、打印设备支持的采样率/声道
-- `tone`：正弦波（`-f` 频率、`-s` 秒、`-v` 音量、`--sweep` 扫频、`-c 2` 立体声）
-- `wav <file>`：播放 WAV（PCM 16-bit）
-- `raw <file> -r <hz>`：播放裸 PCM
-- `rec <out.raw> -i <capture-dev>`：录音，用于配合播放做“回声路径”验证
-
-> 提示：AK7755 是**立体声**设备（`tinyplay` 提示 `device only supports >= 2 channels`），
-> 但 `plughw` 插件会自动做单/双声道转换，`tone -c 1` 也能正常写入。
-
-## 麦克风采集测试工具 `xz_mic_test`
-
-专门用于验证 R1 的 4 麦阵列（RK_MA4 / card 1，ES7243 ADC）能否真正录到声音，与协议 /
-唤醒词 / AEC 栈完全隔离。与 `xz_audio_test` 相比它聚焦采集侧，并用 `poll()` 超时保证
-死设备不会卡死：
-
-```sh
-# 推到 R1
-adb push build-android/xz_mic_test /data/local/tmp/xz/
-# 枚举声卡 / 查看采集能力（hw: 显示硬件真实范围，plughw: 显示插件通用范围）
-adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_mic_test list"
-adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_mic_test probe -i hw:1,0"
-# 录音 + 实时电平表（默认每 0.5s 打印 VU 条），输出 WAV
-adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. ./xz_mic_test rec /data/local/tmp/xz/mic.wav -i hw:1,0 -r 48000 -c 2 -b 32 -s 10"
-```
-
-选项：`-i` 采集设备、`-r` 采样率、`-c` 声道、`-b 16|32` 位深（R1 麦阵原厂用 **32-bit**，
-见 `/system/usr/uni_4mic_config/pcm_hw_config.txt`）、`-s` 秒数、`-t` 轮询超时（默认 3s，
-超时 3 次判定设备 stall，退出码 2）、`-v` 逐块打印。
-
-> **R1 麦克风修复（2026-08-04）**：card 1（RK_MA4，ES7243 4 麦阵列）必须按 **S32_LE 立体声
-> 48 kHz** 原生读取——数据是左对齐的，顶部 16 位才是有效音频。之前用 plughw 的 S16/单声道转换
-> 会拿到静音（插件读取被填充的低位）。`AlsaAudioIO` 现在以 32-bit 立体声打开采集，在代码里
-> `>>16` 降混为单声道 16-bit 再重采样到 app 采样率，CLI 和 Android APK 都生效。注意该设备
-> 的 `poll()` 不通知数据（必须阻塞读），麦克风测试工具需用 `-B`。
+> 历史：早期方案用 ALSA 直连 `/dev/snd` 需要 root/permissive 并手动配置 AK7755
+> （`DAC MUX=SDIN1` + `CLKO=256fs` 等），已废弃删除，全部改用 OpenSL ES。
 
 ## 真机验证结果（斐讯 R1 / Android 5.1.1 / rk322x）
 
@@ -342,7 +280,7 @@ MCP 框架独立成模块，与 xiaozhi 核心解耦（依赖注入）：
 src/mcp/
   mcp_server.{h,cc}       JSON-RPC 2.0 框架（tools/list、tools/call、结果/错误）
   media_player.{h,cc}     IMediaPlayer 接口（注入给 MCP 工具）
-  media_player_impl.{h,cc} libmad MP3 流式解码 + 软件音量 + 环形缓冲
+  media_player_impl.{h,cc} minimp3 MP3 流式解码 + 环形缓冲
   http_stream.{h,cc}      HTTP GET 流（支持 302 重定向、分段读取）
   tools/
     music_tool.{h,cc}     music.* 工具集
@@ -353,7 +291,7 @@ src/mcp/
 
 | 工具 | 说明 |
 |------|------|
-| `music.play(url)` | 播放 mp3 URL（HTTP 拉流，libmad 解码） |
+| `music.play(url)` | 播放 mp3 URL（HTTP 拉流，minimp3 解码） |
 | `music.pause` / `music.resume` | 暂停 / 继续 |
 | `music.stop` | 停止并清空缓冲 |
 | `music.get_status` | 返回 state/url |
@@ -364,9 +302,25 @@ src/mcp/
   作用于 TTS/音乐等所有播放通路
 - **依赖注入**：MCP 工具通过 `IMediaPlayer` 接口访问播放器，MCP 模块不触碰核心实现
 
-依赖：libmad（`scripts/build_libmad.sh host|android`）。
+依赖：minimp3（单头文件 `third_party/minimp3/minimp3.h`，无编译依赖）。
 
-已在 R1 真机验证：MCP tools/list + music.play 回复正常，R1 成功从局域网服务器拉流下载 mp3。
+### 音乐播放音质（R1 真机解决过程，2026-08-04）
+
+R1 音乐播放最初音质差（杂音/吱吱声/快进）。逐层排查后最终方案：
+
+1. **解码器换 minimp3**：libmad 解码会在 16-22 kHz 产生约 50 dB 的伪噪声（ffmpeg 参考无此
+   噪声），在 R1 全频功放上可闻。minimp3 解码与 ffmpeg 逐位一致（样本级误差 -82 dB），干净。
+2. **音乐 44.1 kHz 原生（零重采样）**：R1 的 AudioFlinger/HAL 固定 48 kHz 硬件时钟，OpenSL ES
+   打开 44.1 kHz 流时由 HAL 自动重采样，音高/速度正确（实测 1 kHz 正弦播后仍 1 kHz）。所以
+   `playback_rate=44100`，MP3 解码后直接以原生 44.1k 送入设备，**不经过软件重采样**。
+3. **TTS 16 kHz → 44.1 kHz 软件重采样**：曾尝试 TTS 也用 16 kHz 原生（双 OpenSL 播放器），
+   但 R1 同时跑两个不同采样率的 OpenSL 播放器会导致其中一个变速/变调（实测确认），故回退为
+   单播放器 @44.1 kHz：音乐走 `PlayDeviceRate()` 原生直通，TTS 走 `Play()` 软件重采样到 44.1k。
+4. **设备节奏驱动（修快进）**：播放器不再用 `sleep` 软件定时（双时钟漂移会让缓冲队列过满、
+   丢弃音频 = 快进），改为 `PlayDeviceRate()`/`Play()` 在队列满时**阻塞**等待设备消费，由设备
+   时钟驱动节奏。实测 25 秒播放写入 25.15 秒音频（ratio 1.006）。
+
+音乐通路：mp3 URL → HTTP 拉流 → minimp3 解码 → 44.1k 原生 → OpenSL 44.1k → HAL → AK7755。
 
 ### 音量工具
 
@@ -475,9 +429,8 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"
 > 且 R1 内存小（512MB），覆盖安装 `adb install -r` 常卡死在 "waiting for device"，
 > 正确的做法是先 `su -c 'pm uninstall'` 卸掉旧包再推包安装。
 
-> **无需修改 SELinux / root 权限**：APK 用 OpenSL ES（正常 App 音频通路，走系统 HAL），
-> 在默认 Enforcing 下即可访问扬声器和麦克风。CLI 调试二进制走 ALSA 直连 `/dev/snd` 才需要
-> permissive（`scripts/r1-selinux-permissive.sh`）。
+> **无需修改 SELinux / root 权限**：APK 和 CLI 都用 OpenSL ES（正常 App 音频通路，走系统
+> HAL），在默认 Enforcing 下即可访问扬声器和麦克风。
 
 ### APK 部署经验（2026-08-04 实测）
 
@@ -501,8 +454,9 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"   # 首次启动（清除 
 > App 自动从 MAC 读取（`/sys/class/net/{wlan0,eth0}/address`）。web 页保存后会覆盖默认配置。
 
 `config.json` 关键项（与 CLI 同格式，见 `config.json.example`）：`server_url`（内部测试服务器
-`ws://192.168.9.100:8001/xiaozhi/v1/`）、`wake_word`（如"你好小智"）、`playback_rate: 48000`、
-`input_device: "plughw:1,0"`、`output_device: "plughw:2,0"`。
+`ws://192.168.9.100:8001/xiaozhi/v1/`）、`wake_word`（如"你好小智"）、`playback_rate: 44100`
+（音乐 44.1 kHz 原生）。`input_device`/`output_device` 已被 OpenSL ES 忽略（走系统 HAL），
+配置里可不填。
 
 > 模型路径不放在 config.json 里：APK 自动使用包内默认路径
 > （`<files>/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01` 与
@@ -524,7 +478,7 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"   # 首次启动（清除 
 | `audio/codecs` (Opus)         | `src/opus_codec.*`                 |
 | `audio/engines/*` (AFE/AEC)   | `src/aec.*`（WebRTC AEC3）         |
 | `audio/wake_words/custom_wake_word.*` | `src/wake_word_sherpa.*`   |
-| `boards/common` I2S 驱动       | `src/audio_io_alsa.*` / `src/audio_io_opensl.*` |
+| `boards/common` I2S 驱动       | `src/audio_io_opensl.*`（OpenSL ES，走系统 HAL） |
 
 ## 回声抑制说明
 
@@ -545,8 +499,6 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
 - 唤醒词模型当前固定使用 `sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01` 的文件名布局；
   其它 zipformer KWS 模型结构相同也可用。
 - 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
-- Android APK 用 OpenSL ES 后端（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常）。
-  CLI 调试二进制用 ALSA 直连 `/dev/snd`，需 root/permissive 环境。
-- **AK7755 扬声器播放已解决**（见「R1 音频设备映射」）：直连 SDIN1 + CLKO=256fs + 立体声
-  48 kHz。排查过程详见 `tools/audio_test.cc` 注释；曾误以为需要 DSP 固件，实际直连路径即可。
-- 16 kHz 播放采样率在 AK7755 上失真/断续，必须用 48 kHz（`--playback-rate 48000`）。
+- 音频统一走 OpenSL ES（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常），无 ALSA 通路。
+- 音乐播放采样率固定 44.1 kHz（`playback_rate=44100`），MP3 44.1k 原生播放；R1 不支持同时跑
+  两个不同采样率的 OpenSL 播放器，故 TTS 16k 需软件重采样到 44.1k。

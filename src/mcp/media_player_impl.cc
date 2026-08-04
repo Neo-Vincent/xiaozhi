@@ -1,6 +1,7 @@
 #include "media_player_impl.h"
 
-#include <mad.h>
+#define MINIMP3_IMPLEMENTATION
+#include "minimp3.h"
 
 #include <condition_variable>
 #include <cstring>
@@ -11,7 +12,7 @@
 namespace xzcli {
 
 namespace {
-constexpr size_t kRingCapacity = 48000 * 4;  // ~4 seconds of 48 kHz mono PCM
+constexpr size_t kRingCapacity = 48000 * 4;  // ~4 seconds of 44.1/48 kHz mono PCM
 }  // namespace
 
 MediaPlayer::MediaPlayer(AudioIO* audio) : audio_(audio) {
@@ -22,6 +23,24 @@ MediaPlayer::MediaPlayer(AudioIO* audio) : audio_(audio) {
 
 MediaPlayer::~MediaPlayer() {
     Stop();
+}
+
+int MediaPlayer::OutputRate() const {
+    if (audio_ != nullptr && audio_->supports_device_rate() && audio_->device_rate() > 0) {
+        return audio_->device_rate();
+    }
+    if (audio_ != nullptr && audio_->sample_rate() > 0) {
+        return audio_->sample_rate();
+    }
+    return 16000;
+}
+
+void MediaPlayer::PlayToDevice(const int16_t* data, size_t samples) {
+    if (audio_->supports_device_rate()) {
+        audio_->PlayDeviceRate(data, samples);
+    } else {
+        audio_->Play(data, samples);
+    }
 }
 
 void MediaPlayer::RingPush(const int16_t* data, size_t samples) {
@@ -96,19 +115,17 @@ void MediaPlayer::Stop() {
 }
 
 void MediaPlayer::OutputLoop() {
-    // Playback pace runs at the app's audio sample rate (16 kHz typically).
-    // The decode loop resamples MP3-native PCM to this rate before pushing to
-    // the ring buffer, so the frame size here is 10 ms @ app rate.
-    const int app_rate = (audio_ != nullptr && audio_->sample_rate() > 0)
-                             ? audio_->sample_rate()
-                             : 16000;
-    const size_t frame = static_cast<size_t>(app_rate) / 100;  // 10 ms
+    // Playback pace is driven by the audio device: PlayDeviceRate()/Play()
+    // block when the device's queue is full, so this loop simply drains the
+    // ring at whatever rate the device consumes. Only when there is no audio
+    // device (headless) do we pace with a sleep to keep decode in sync. The
+    // ring buffer absorbs decode jitter so the device never starves.
+    const int out_rate = OutputRate();
+    const size_t frame = static_cast<size_t>(out_rate) / 100;  // 10 ms
     std::vector<int16_t> pcm(frame);
-    auto frame_start = std::chrono::steady_clock::now();
     while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
         if (state_ == IMediaPlayer::PlayerState::kPaused) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            frame_start = std::chrono::steady_clock::now();
             continue;
         }
         if (!RingPop(pcm.data(), frame)) {
@@ -121,21 +138,16 @@ void MediaPlayer::OutputLoop() {
             continue;
         }
         if (audio_ != nullptr) {
-            audio_->Play(pcm.data(), frame);
+            PlayToDevice(pcm.data(), frame);
+        } else {
+            // Headless: pace to real time so decode stays in sync.
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        // Pace output to real time (10 ms per frame) so decode stays in sync
-        // even when the audio device is null/headless.
-        auto now = std::chrono::steady_clock::now();
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - frame_start);
-        if (elapsed < std::chrono::milliseconds(10)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10) - elapsed);
-        }
-        frame_start = std::chrono::steady_clock::now();
     }
     // Drain any remaining buffered audio after decode finishes.
     while (!abort_ && RingPop(pcm.data(), frame)) {
         if (audio_ != nullptr) {
-            audio_->Play(pcm.data(), frame);
+            PlayToDevice(pcm.data(), frame);
         }
     }
 }
@@ -147,81 +159,97 @@ void MediaPlayer::DecodeLoop() {
         return;
     }
 
-    // Standard libmad synchronous decoding.
-    mad_stream stream_state;
-    mad_frame frame;
-    mad_synth synth;
-    mad_stream_init(&stream_state);
-    mad_frame_init(&frame);
-    mad_synth_init(&synth);
+    // minimp3 streaming decode. Its output is a clean, ffmpeg-quality MP3
+    // decode (no high-frequency noise like libmad's), so no post-filtering is
+    // needed; when the MP3 rate matches the output rate we pass PCM straight
+    // through with no resampling (44.1 kHz -> the R1's 44.1 kHz OpenSL device).
+    mp3dec_t mp3d;
+    mp3dec_init(&mp3d);
+    mp3dec_frame_info_t info;
 
-    constexpr size_t kInputSize = 8192;
-    std::vector<uint8_t> inbuf(kInputSize + MAD_BUFFER_GUARD);
+    std::vector<uint8_t> inbuf;
+    inbuf.reserve(65536);
+    uint8_t tmp[8192];
+    // minimp3 writes up to MINIMP3_MAX_SAMPLES_PER_FRAME samples per channel.
+    std::vector<int16_t> pcm(static_cast<size_t>(MINIMP3_MAX_SAMPLES_PER_FRAME) * 2);
     bool eof = false;
 
     while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
-        if (stream_state.buffer == nullptr || stream_state.error == MAD_ERROR_BUFLEN) {
-            // Need more input.
-            if (eof) {
-                break;
-            }
-            int n = stream.Read(inbuf.data(), kInputSize);
-            if (n <= 0) {
+        if (!eof && inbuf.size() < 8192) {
+            int r = stream.Read(tmp, sizeof(tmp));
+            if (r <= 0) {
                 eof = true;
-                mad_stream_buffer(&stream_state, inbuf.data(), 0);
-                continue;
+            } else {
+                inbuf.insert(inbuf.end(), tmp, tmp + r);
             }
-            mad_stream_buffer(&stream_state, inbuf.data(), static_cast<unsigned long>(n));
         }
-
-        if (mad_frame_decode(&frame, &stream_state) == -1) {
-            if (MAD_RECOVERABLE(stream_state.error)) {
-                continue;
-            }
-            if (stream_state.error == MAD_ERROR_BUFLEN) {
-                continue;
-            }
-            // Fatal decode error.
+        if (inbuf.empty() && eof) {
             break;
         }
 
-        mad_synth_frame(&synth, &frame);
-        // Decode native-rate mono PCM, then resample to the app output rate so
-        // the ring buffer + AudioIO::Play() see samples at the rate they expect.
-        std::vector<int16_t> mono_native;
-        mono_native.reserve(synth.pcm.length);
-        for (unsigned i = 0; i < synth.pcm.length; i++) {
-            int32_t acc = 0;
-            for (unsigned c = 0; c < synth.pcm.channels; c++) {
-                acc += synth.pcm.samples[c][i];
+        int n = mp3dec_decode_frame(&mp3d, inbuf.data(), inbuf.size(), pcm.data(), &info);
+        if (n <= 0) {
+            // No frame decoded yet. Consume any bytes minimp3 skipped while
+            // searching for a sync, then either fetch more input or finish.
+            size_t consumed = static_cast<size_t>(info.frame_bytes);
+            if (consumed > 0 && consumed <= inbuf.size()) {
+                inbuf.erase(inbuf.begin(), inbuf.begin() + consumed);
             }
-            acc /= static_cast<int32_t>(synth.pcm.channels);
-            // MAD_F_ONE is 28-bit fixed point -> int16.
-            int32_t sample = acc / (MAD_F_ONE / 32768);
-            if (sample > 32767) sample = 32767;
-            if (sample < -32768) sample = -32768;
-            mono_native.push_back(static_cast<int16_t>(sample));
+            if (eof) {
+                break;
+            }
+            if (inbuf.size() > 256 * 1024) {
+                inbuf.erase(inbuf.begin(), inbuf.begin() + 16384);
+            }
+            continue;
         }
-        const int app_rate = (audio_ != nullptr && audio_->sample_rate() > 0)
-                                 ? audio_->sample_rate()
-                                 : 16000;
-        // Windowed-sinc resample from the MP3 native rate to the app rate so
-        // music stays clean (linear interpolation aliases badly).
-        if (!player_resampler_.configured() ||
-            resample_from_rate_ != synth.pcm.samplerate) {
-            player_resampler_.Configure(synth.pcm.samplerate, app_rate);
-            resample_from_rate_ = synth.pcm.samplerate;
+
+        size_t consumed = static_cast<size_t>(info.frame_bytes);
+        if (consumed > inbuf.size()) consumed = inbuf.size();
+        inbuf.erase(inbuf.begin(), inbuf.begin() + consumed);
+
+        if (info.channels < 1 || n < 1) {
+            continue;
         }
+        // minimp3 returns `n` = samples PER CHANNEL; the pcm buffer is
+        // interleaved (n * channels samples). Downmix to mono 16-bit. (Each
+        // decoded frame must yield n mono samples, otherwise playback runs
+        // too fast - this was the cause of fast-forwarded music.)
         std::vector<int16_t> mono;
-        player_resampler_.Process(mono_native.data(), mono_native.size(), mono);
-        for (size_t i = 0; i < mono.size(); i++) {
-            RingPush(&mono[i], 1);
+        mono.reserve(static_cast<size_t>(n));
+        for (int i = 0; i < n; i++) {
+            int32_t acc = 0;
+            for (int c = 0; c < info.channels; c++) {
+                acc += pcm[i * info.channels + c];
+            }
+            acc /= info.channels;
+            if (acc > 32767) acc = 32767;
+            if (acc < -32768) acc = -32768;
+            mono.push_back(static_cast<int16_t>(acc));
+        }
+        if (mono.empty()) {
+            continue;
+        }
+
+        const int out_rate = OutputRate();
+        if (info.hz == out_rate) {
+            // Native rate: zero resampling, push straight to the ring buffer.
+            for (size_t i = 0; i < mono.size(); i++) {
+                RingPush(&mono[i], 1);
+            }
+        } else {
+            if (!player_resampler_.configured() || resample_from_rate_ != info.hz) {
+                player_resampler_.Configure(info.hz, out_rate);
+                resample_from_rate_ = info.hz;
+            }
+            std::vector<int16_t> r;
+            player_resampler_.Process(mono.data(), mono.size(), r);
+            for (size_t i = 0; i < r.size(); i++) {
+                RingPush(&r[i], 1);
+            }
         }
     }
 
-    mad_synth_finish(&synth);
-    mad_frame_finish(&frame);
-    mad_stream_finish(&stream_state);
     stream.Close();
 
     if (state_ != IMediaPlayer::PlayerState::kIdle) {

@@ -10,15 +10,10 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(XZ_BUILD_WAKE_WORD "Build with sherpa-onnx wake word support" ON)
-# Audio backend: prefer ALSA (works on Linux and on Android devices with
-# world-accessible /dev/snd). Set XZ_USE_OPENSL=ON to use OpenSL ES instead
-# (only valid on Android).
-option(XZ_USE_ALSA "Use ALSA audio backend" ON)
-option(XZ_USE_OPENSL "Use OpenSL ES audio backend (Android only)" OFF)
+# Audio backend: OpenSL ES on Android (the normal app audio path via the system
+# HAL, no root). Host/Linux builds get a null backend (headless protocol/MCP
+# debugging) because OpenSL ES is Android-only.
 
-if(XZ_USE_ALSA AND XZ_USE_OPENSL)
-    message(FATAL_ERROR "Choose only one audio backend")
-endif()
 
 # ---------------------------------------------------------------------------
 # Dependencies
@@ -37,13 +32,11 @@ if(NOT OPUS_INCLUDE_DIR OR NOT OPUS_LIBRARY)
     message(FATAL_ERROR "libopus not found; run scripts/fetch_linux_deps.sh")
 endif()
 
-# libmad (MP3 decode)
-find_path(MAD_INCLUDE_DIR mad.h
-    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mad-prefix/include)
-find_library(MAD_LIBRARY mad
-    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mad-prefix/lib)
-if(NOT MAD_INCLUDE_DIR OR NOT MAD_LIBRARY)
-    message(FATAL_ERROR "libmad not found; run scripts/build_libmad.sh host")
+# minimp3 (MP3 decode) - single-header, no build dependency.
+find_path(MINIMP3_INCLUDE_DIR minimp3.h
+    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/minimp3)
+if(NOT MINIMP3_INCLUDE_DIR)
+    message(FATAL_ERROR "minimp3.h not found; copy third_party/minimp3/minimp3.h")
 endif()
 
 # webrtc-audio-processing (AEC3)
@@ -78,24 +71,6 @@ if(XZ_BUILD_WAKE_WORD)
     endif()
 endif()
 
-if(XZ_USE_ALSA)
-    find_path(ALSA_INCLUDE_DIR alsa/asoundlib.h)
-    if(CMAKE_CROSSCOMPILING)
-        # On Android, link against the device's /system/lib/libasound.so
-        # (no libasound-dev needed at build time).
-        find_library(ALSA_LIBRARY asound
-            PATHS /system/lib ${CMAKE_CURRENT_SOURCE_DIR}/third_party/alsa-prefix/lib)
-        if(NOT ALSA_INCLUDE_DIR OR NOT ALSA_LIBRARY)
-            message(FATAL_ERROR "ALSA headers/lib not found for cross build")
-        endif()
-    else()
-        find_library(ALSA_LIBRARY asound)
-        if(NOT ALSA_INCLUDE_DIR OR NOT ALSA_LIBRARY)
-            message(FATAL_ERROR "ALSA not found; install libasound2-dev")
-        endif()
-    endif()
-endif()
-
 # ---------------------------------------------------------------------------
 # Sources
 # ---------------------------------------------------------------------------
@@ -125,11 +100,8 @@ set(XZ_SOURCES
     third_party/cJSON/cJSON.c
 )
 
-if(XZ_USE_OPENSL)
+if(ANDROID)
     list(APPEND XZ_SOURCES src/audio_io_opensl.cc)
-    target_compile_definitions(xiaozhi_cli PRIVATE XZ_USE_OPENSL_BACKEND)
-else()
-    list(APPEND XZ_SOURCES src/audio_io_alsa.cc)
 endif()
 
 if(XZ_BUILD_WAKE_WORD)
@@ -137,6 +109,11 @@ if(XZ_BUILD_WAKE_WORD)
 endif()
 
 add_executable(xiaozhi_cli ${XZ_SOURCES})
+
+# Android: OpenSL ES audio backend.
+if(ANDROID)
+    target_compile_definitions(xiaozhi_cli PRIVATE XZ_USE_OPENSL_BACKEND)
+endif()
 
 # Let src/vad.cc know whether sherpa-onnx (neural VAD) is compiled in.
 target_compile_definitions(xiaozhi_cli PRIVATE
@@ -147,7 +124,7 @@ target_include_directories(xiaozhi_cli PRIVATE
     third_party
     third_party/cJSON
     ${OPUS_INCLUDE_DIR}
-    ${MAD_INCLUDE_DIR}
+    ${MINIMP3_INCLUDE_DIR}
 )
 
 if(WEBRTC_APM_USE_PKGCONFIG)
@@ -170,40 +147,12 @@ if(XZ_BUILD_WAKE_WORD)
     target_link_libraries(xiaozhi_cli PRIVATE ${SHERPA_LIBRARY})
 endif()
 
-if(XZ_USE_ALSA)
-    target_include_directories(xiaozhi_cli PRIVATE ${ALSA_INCLUDE_DIR})
-    target_link_libraries(xiaozhi_cli PRIVATE ${ALSA_LIBRARY})
-endif()
-
-# Standalone audio-path test tool (ALSA only). Used to isolate the R1 speaker
-# chain from the xiaozhi protocol / TTS / music stack.
-if(XZ_USE_ALSA)
-    add_executable(xz_audio_test tools/audio_test.cc src/resampler.cc)
-    target_include_directories(xz_audio_test PRIVATE ${ALSA_INCLUDE_DIR} src)
-    target_link_libraries(xz_audio_test PRIVATE ${ALSA_LIBRARY})
-
-    # Standalone microphone capture test tool (ALSA only). Records with a live
-    # per-channel level meter, a poll() timeout so a stalled device never hangs,
-    # and WAV output. Use it to verify the mic path in isolation.
-    add_executable(xz_mic_test tools/mic_test.cc)
-    target_include_directories(xz_mic_test PRIVATE ${ALSA_INCLUDE_DIR})
-    target_link_libraries(xz_mic_test PRIVATE ${ALSA_LIBRARY})
-
-    # Tiny i2c register dump tool for debugging the R1 codecs (ES7243 / AK7755)
-    # from user space. Needs root (/dev/i2c-N). No ALSA dependency.
-    add_executable(xz_i2creg tools/i2creg.c)
-
-    # Capture-path verification tool: drives the same AlsaAudioIO the CLI/APK
-    # uses and prints per-second peak/RMS of the delivered frames.
-    add_executable(xz_cap_test tools/test_capture.cc
-        src/audio_io.cc src/audio_io_alsa.cc src/resampler.cc)
-    target_include_directories(xz_cap_test PRIVATE ${ALSA_INCLUDE_DIR} src)
-    target_link_libraries(xz_cap_test PRIVATE ${ALSA_LIBRARY})
-endif()
+# Standalone i2c register dump tool for debugging the R1 codecs (ES7243 / AK7755)
+# from user space. Needs root (/dev/i2c-N). No audio backend dependency.
+add_executable(xz_i2creg tools/i2creg.c)
 
 target_link_libraries(xiaozhi_cli PRIVATE
     ${OPUS_LIBRARY}
-    ${MAD_LIBRARY}
 )
 
 # OpenSSL: prefer explicitly-provided (Android cross) over find_package.
@@ -219,10 +168,7 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(xiaozhi_cli PRIVATE Threads::Threads)
 
-# Android: link OpenSL ES if requested.
-if(ANDROID AND XZ_USE_OPENSL)
-    target_link_libraries(xiaozhi_cli PRIVATE OpenSLES)
-endif()
+# Android: link OpenSL ES.
 if(ANDROID)
-    target_link_libraries(xiaozhi_cli PRIVATE log)
+    target_link_libraries(xiaozhi_cli PRIVATE OpenSLES log)
 endif()

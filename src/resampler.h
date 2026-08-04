@@ -8,8 +8,9 @@ namespace xzcli {
 
 // Streaming windowed-sinc (band-limited) resampler for int16 mono audio.
 // Handles arbitrary from_rate -> to_rate including streaming across Process()
-// calls via a small input history buffer. Used for 16k TTS -> 48k playback
-// (R1 AK7755 runs at 48 kHz) and for MP3 (44.1/48k) -> app rate.
+// calls via a small input history buffer. Used for 16k TTS -> device rate
+// (when the device can't play 16k natively) and for MP3 files whose native
+// rate differs from the output device rate.
 class Resampler {
 public:
     Resampler() = default;
@@ -33,6 +34,10 @@ private:
     // music intelligible; larger costs more CPU on the ARMv7 R1.
     static const int kTaps = 48;
     static const int kHalf = kTaps / 2;
+    // History kept across Process() calls: two half-widths so outputs deferred
+    // to the next chunk can reach back into the previous chunk without
+    // clamping (see Process()).
+    static const int kHistory = kTaps;
 
     bool configured_ = false;
     int from_rate_ = 0;

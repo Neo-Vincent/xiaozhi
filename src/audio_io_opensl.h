@@ -2,9 +2,11 @@
 #define XIAOZHI_CLI_AUDIO_IO_OPENSL_H
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <SLES/OpenSLES.h>
@@ -19,10 +21,15 @@ namespace xzcli {
 // audio HAL routes to the mic/speaker), so it needs no root / /dev/snd access
 // and works for any standard Android app.
 //
-// The R1's AK7755 speaker runs at 48 kHz stereo (SetPlaybackRate(48000)), so
-// the player is opened at that rate and the 16 kHz app PCM is resampled and
-// widened to stereo. Capture is opened at the app rate (16 kHz mono) and the
-// HAL does any native-rate conversion.
+// A SINGLE OpenSL ES player runs at the device rate (44.1 kHz on the R1):
+//   - Play()            TTS/opus at the app rate (16k) -> resampled to 44.1k
+//   - PlayDeviceRate()  music already at 44.1k          -> passed through
+// Music keeps full bandwidth with zero resample; only the 16k TTS is resampled
+// (the R1 cannot run two OpenSL players at different rates at once - the
+// second player distorts the first, so we cannot play 16k TTS natively).
+//
+// Both paths block (play_cv_) when the device queue is full so the device
+// clock paces the producers and nothing is dropped or skipped.
 class OpenSlAudioIO : public AudioIO {
 public:
     OpenSlAudioIO();
@@ -33,6 +40,9 @@ public:
     bool Start() override;
     void Stop() override;
     bool Play(const int16_t* data, size_t samples) override;
+    bool PlayDeviceRate(const int16_t* data, size_t samples) override;
+    bool supports_device_rate() const override { return true; }
+    int device_rate() const override { return play_rate_ > 0 ? play_rate_ : sample_rate_; }
     void FlushPlayback() override;
     void SetDevices(const std::string&, const std::string&) override {}
 
@@ -45,41 +55,48 @@ private:
     bool InitRecorder();
     bool InitPlayer();
     void PumpPlayback();
+    void PushPcm(std::deque<int16_t>& pending, size_t max_pending,
+                 const int16_t* data, size_t samples);
+
+    static void RecorderCallback(SLAndroidSimpleBufferQueueItf queue, void* ctx);
+    static void PlayerCallback(SLAndroidSimpleBufferQueueItf queue, void* ctx);
+
+    static const int kNumPlayBufs = 4;
 
     SLObjectItf engine_obj_ = nullptr;
     SLEngineItf engine_ = nullptr;
-    SLObjectItf recorder_obj_ = nullptr;
-    SLRecordItf recorder_ = nullptr;
-    SLAndroidSimpleBufferQueueItf recorder_queue_ = nullptr;
+    SLObjectItf output_mix_obj_ = nullptr;
     SLObjectItf player_obj_ = nullptr;
     SLPlayItf player_ = nullptr;
     SLAndroidSimpleBufferQueueItf player_queue_ = nullptr;
+    SLObjectItf recorder_obj_ = nullptr;
+    SLRecordItf recorder_ = nullptr;
+    SLAndroidSimpleBufferQueueItf recorder_queue_ = nullptr;
 
     CaptureCallback capture_cb_;
     std::vector<int16_t> rec_bufs_[2];
     int rec_idx_ = 0;
     std::atomic<bool> running_{false};
 
-    // Playback: pending app-rate (16k mono) PCM + buffers handed to OpenSL.
+    // Playback: pending mono PCM + buffers handed to OpenSL. play_pending_dev_
+    // holds music PCM already at the device rate; play_pending_ holds app-rate
+    // TTS that is resampled to the device rate in PumpPlayback().
     std::mutex play_mutex_;
+    std::condition_variable play_cv_;
     std::deque<int16_t> play_pending_;
-    static const int kNumPlayBufs = 4;
-    std::vector<int16_t> play_bufs_[kNumPlayBufs];  // device-rate stereo PCM
+    std::deque<int16_t> play_pending_dev_;
+    std::vector<std::vector<int16_t>> play_bufs_;
     std::deque<int> queued_idx_;
     bool play_buf_in_use_[kNumPlayBufs] = {false};
 
-    // Device-rate playback state: 48 kHz stereo on the R1.
-    int playback_rate_ = 0;         // 0 = use app rate (from SetPlaybackRate)
-    int play_rate_ = 0;             // resolved player hardware rate
-    int play_channels_ = 2;         // R1 AK7755 needs stereo
-    Resampler play_resampler_;      // app rate -> play rate
-    std::vector<int16_t> play_chunk_;      // one frame pulled from pending queue
+    int playback_rate_ = 0;  // 0 = use app rate (from SetPlaybackRate)
+    int play_rate_ = 0;      // resolved player hardware rate
+    size_t play_frame_ = 0;  // one app frame worth of device-rate samples
+    int play_channels_ = 2;  // R1 AK7755 needs stereo
+    Resampler play_resampler_;      // app rate -> play rate (TTS)
+    std::vector<int16_t> play_chunk_;      // temp: one frame pulled from pending
     std::vector<int16_t> play_resampled_;  // resampled mono at play rate
-    std::vector<int16_t> play_stereo_;     // widened + volume-scaled stereo
     int volume_percent_ = 20;
-
-    static void RecorderCallback(SLAndroidSimpleBufferQueueItf queue, void* ctx);
-    static void PlayerCallback(SLAndroidSimpleBufferQueueItf queue, void* ctx);
 };
 
 }  // namespace xzcli

@@ -29,6 +29,10 @@ int main() {
     }
     std::vector<int16_t> out;
     r.Process(in.data(), in.size(), out);
+    // Deferred tail (the chunk-boundary fix) is emitted by Flush().
+    std::vector<int16_t> tail;
+    r.Flush(tail);
+    out.insert(out.end(), tail.begin(), tail.end());
     // Expect ~16000 output samples (1 sec at 16k), allow small tolerance.
     size_t expected = static_cast<size_t>(16000.0f);
     CHECK(std::abs(static_cast<long>(out.size()) - static_cast<long>(expected)) < 4);
@@ -50,6 +54,9 @@ int main() {
     }
     std::vector<int16_t> out48;
     up.Process(in16.data(), in16.size(), out48);
+    std::vector<int16_t> tail48;
+    up.Flush(tail48);
+    out48.insert(out48.end(), tail48.begin(), tail48.end());
     CHECK(std::abs(static_cast<long>(out48.size()) - 48000L) < 8);
     printf("16k->48k: in=%zu out=%zu\n", in16.size(), out48.size());
 

@@ -23,8 +23,6 @@ public:
     void Pause() override { state_ = PlayerState::kPaused; }
     void Resume() override { state_ = PlayerState::kPlaying; }
     void Stop() override { state_ = PlayerState::kIdle; }
-    void SetVolume(int p) override { volume = p; }
-    int Volume() const override { return volume; }
     PlayerState State() const override { return state_; }
     std::string CurrentUrl() const override { return played_url; }
     bool Active() const override { return state_ != PlayerState::kIdle; }
@@ -82,18 +80,17 @@ int main() {
         cJSON_AddStringToObject(params, "name", "music.play");
         cJSON* args = cJSON_CreateObject();
         cJSON_AddStringToObject(args, "url", "http://example.com/song.mp3");
-        cJSON_AddNumberToObject(args, "volume", 55);
         cJSON_AddItemToObject(params, "arguments", args);
         cJSON_AddItemToObject(msg, "params", params);
         cJSON_AddNumberToObject(msg, "id", 2);
         server.HandleMessage(msg);
         cJSON_Delete(msg);
-        if (player.played_url != "http://example.com/song.mp3" || player.volume != 55) {
-            fprintf(stderr, "FAIL: music.play did not invoke player (url=%s vol=%d)\n",
-                    player.played_url.c_str(), player.volume);
+        if (player.played_url != "http://example.com/song.mp3") {
+            fprintf(stderr, "FAIL: music.play did not invoke player (url=%s)\n",
+                    player.played_url.c_str());
             failures++;
         } else {
-            printf("ok: music.play invoked player (url, volume=%d)\n", player.volume);
+            printf("ok: music.play invoked player (url)\n");
         }
         if (last_reply.find("result") == std::string::npos ||
             ParseId(last_reply) != 2) {

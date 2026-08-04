@@ -69,16 +69,9 @@ SHERPA_LIB="$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-c-api.so"
 OPENSSL_INC="$ROOT/third_party/openssl-android/$ABI/include"
 OPENSSL_SSL="$ROOT/third_party/openssl-android/$ABI/lib/libssl.a"
 OPENSSL_CRYPTO="$ROOT/third_party/openssl-android/$ABI/lib/libcrypto.a"
-MAD_INC="$ROOT/third_party/mad-android/$ABI/include"
-MAD_LIB="$ROOT/third_party/mad-android/$ABI/lib/libmad.a"
-ALSA_INC="$ROOT/third_party/alsa-prefix/include"
-ALSA_LIB="$ROOT/third_party/alsa-prefix/lib/libasound.so"
+MINIMP3_INC="$ROOT/third_party/minimp3"
 
-# Build libmad for ARM if missing.
-if [ ! -f "$MAD_LIB" ]; then
-    echo "[apk] building libmad (ARM)..."
-    ANDROID_NDK="$NDK" "$ROOT/scripts/build_libmad.sh" android >/dev/null 2>&1
-fi
+# minimp3 is a single header (third_party/minimp3/minimp3.h) - no build needed.
 
 rm -rf "$OUT"
 mkdir -p "$LIB_OUT" "$OUT/dex" "$OUT/classes" "$OUT/res"
@@ -107,10 +100,7 @@ cmake -S "$ROOT/android" -B "$CMAKE_OUT" \
     -DXZ_OPENSSL_INCLUDE="$OPENSSL_INC" \
     -DXZ_OPENSSL_SSL_LIB="$OPENSSL_SSL" \
     -DXZ_OPENSSL_CRYPTO_LIB="$OPENSSL_CRYPTO" \
-    -DXZ_MAD_INCLUDE="$MAD_INC" \
-    -DXZ_MAD_LIB="$MAD_LIB" \
-    -DXZ_ALSA_INCLUDE="$ALSA_INC" \
-    -DXZ_ALSA_LIB="$ALSA_LIB"
+    -DXZ_MINIMP3_INCLUDE="$MINIMP3_INC"
 cmake --build "$CMAKE_OUT" -j"$(nproc)"
 cp "$CMAKE_OUT/libxiaozhi.so" "$LIB_OUT/"
 
@@ -147,12 +137,10 @@ cat > "$ASSETS/config.json" << 'EOF'
   "wake_word": "你好小智",
   "protocol_version": 1,
   "sample_rate": 16000,
-  "playback_rate": 48000,
+  "playback_rate": 44100,
   "frame_duration_ms": 60,
   "use_aec": true,
-  "use_audio": true,
-  "input_device": "plughw:1,0",
-  "output_device": "plughw:2,0"
+  "use_audio": true
 }
 EOF
 

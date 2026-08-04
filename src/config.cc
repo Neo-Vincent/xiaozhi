@@ -114,7 +114,7 @@ void PrintUsage(const char* prog) {
             "      --vad-model <file>   silero_vad.onnx neural VAD model\n"
             "  -p, --protocol <1|2|3>   binary protocol version (default 1)\n"
             "  -r, --rate <hz>          sample rate (default 16000)\n"
-            "  -P, --playback-rate <hz> playback sample rate (R1: use 48000; 0=rate)\n"
+            "  -P, --playback-rate <hz> playback sample rate (R1: use 44100; 0=rate)\n"
             "  -f, --frame <ms>         frame duration (default 60)\n"
             "      --no-aec             disable echo cancellation\n"
             "      --no-audio           run without audio devices (protocol test)\n"

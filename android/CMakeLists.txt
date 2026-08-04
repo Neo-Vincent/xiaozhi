@@ -55,6 +55,7 @@ target_include_directories(xiaozhi PRIVATE
 # neural VAD) is always compiled into the Android lib.
 target_compile_definitions(xiaozhi PRIVATE
     XZ_USE_OPENSL_BACKEND
+    XZ_USE_JNI_BLUETOOTH
     XZ_BUILD_WAKE_WORD=1
 )
 
@@ -67,9 +68,9 @@ target_link_libraries(xiaozhi PRIVATE
     ${XZ_OPENSSL_CRYPTO_LIB}
 )
 
-# libmad (MP3 decode, built by scripts/build_libmad.sh android).
-if(XZ_MAD_INCLUDE AND XZ_MAD_LIB)
-    target_include_directories(xiaozhi PRIVATE ${XZ_MAD_INCLUDE})
+# minimp3 (MP3 decode, single header in third_party/minimp3).
+if(XZ_MINIMP3_INCLUDE)
+    target_include_directories(xiaozhi PRIVATE ${XZ_MINIMP3_INCLUDE})
 endif()
 
 target_link_libraries(xiaozhi PRIVATE
@@ -77,7 +78,6 @@ target_link_libraries(xiaozhi PRIVATE
     ${XZ_OPUS_LIB}
     ${XZ_WEBRTC_APM_LIB}
     ${XZ_SHERPA_LIB}
-    ${XZ_MAD_LIB}
     dl
     m
     c++_shared

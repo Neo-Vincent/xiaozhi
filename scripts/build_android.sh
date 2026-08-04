@@ -12,7 +12,7 @@
 #   sherpa-onnx      -> prebuilt .so from official v1.13.4 android release
 #   xiaozhi_cli      -> build-android/xiaozhi_cli
 #
-# Audio: uses ALSA backend, linking against the device's /system/lib/libasound.so.
+# Audio: OpenSL ES backend (normal Android app audio path, no root).
 # TLS:   links against the device's /system/lib/libssl.so + libcrypto.so.
 set -euo pipefail
 
@@ -58,17 +58,8 @@ CXX="$TOOLCHAIN/bin/armv7a-linux-androideabi${API}-clang++"
 mkdir -p "$ROOT/third_party"
 
 # ---------------------------------------------------------------------------
-# 0. OpenSSL 3.x (static) for TLS, and device system libs for ALSA
+# 0. OpenSSL 3.x (static) for TLS
 # ---------------------------------------------------------------------------
-ALSA_PREFIX="$ROOT/third_party/alsa-prefix"
-if [ ! -f "$ALSA_PREFIX/lib/libasound.so" ]; then
-    echo "[android] pulling device system libs..."
-    mkdir -p "$ALSA_PREFIX/lib" "$ALSA_PREFIX/include"
-    cp -r /usr/include/alsa "$ALSA_PREFIX/include/"
-    "$ADB" connect "$R1_IP" >/dev/null 2>&1 || true
-    "$ADB" -s "$R1_IP" pull /system/lib/libasound.so "$ALSA_PREFIX/lib/libasound.so" >/dev/null
-fi
-
 # OpenSSL 3.x static for ARMv7 (avoids system libssl ABI issues on Android 5.1).
 OPENSSL_PREFIX="$ROOT/third_party/openssl-android/$ABI"
 if [ ! -f "$OPENSSL_PREFIX/lib/libssl.a" ]; then
@@ -192,16 +183,13 @@ cmake -B "$ROOT/build-android" \
     -DWEBRTC_APM_INCLUDE_DIR="$WAP_PREFIX/include/webrtc-audio-processing-1" \
     -DWEBRTC_APM_ABSL_INCLUDE_DIR="$WAP_PREFIX/include" \
     -DWEBRTC_APM_LIBRARY="$WAP_PREFIX/lib/libwebrtc-audio-processing-1.a" \
-    -DALSA_INCLUDE_DIR="$ALSA_PREFIX/include" \
-    -DALSA_LIBRARY="$ALSA_PREFIX/lib/libasound.so" \
     -DOPENSSL_INCLUDE_DIR="$OPENSSL_PREFIX/include" \
     -DOPENSSL_SSL_LIBRARY="$OPENSSL_PREFIX/lib/libssl.a" \
     -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_PREFIX/lib/libcrypto.a" \
     -DSHERPA_INCLUDE_DIR="$ROOT/third_party/sherpa-onnx" \
     -DSHERPA_LIBRARY="$SHERPA_LIBDIR/libsherpa-onnx-c-api.so" \
+    -DMINIMP3_INCLUDE_DIR="$ROOT/third_party/minimp3" \
     -DXZ_BUILD_WAKE_WORD=ON \
-    -DXZ_USE_ALSA=ON \
-    -DXZ_USE_OPENSL=OFF \
     "$ROOT"
 
 cmake --build "$ROOT/build-android" -j"$(nproc)"

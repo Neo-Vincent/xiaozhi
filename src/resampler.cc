@@ -25,8 +25,10 @@ double TapWeight(double t, double fc, int half) {
 void Resampler::Configure(int from_rate, int to_rate) {
     from_rate_ = from_rate;
     to_rate_ = to_rate;
+    // step_ = from/to as a double (not via a float intermediate: float would
+    // introduce a small but audible pitch/tempo error over long streams).
     ratio_ = static_cast<float>(to_rate_) / static_cast<float>(from_rate_);
-    step_ = 1.0 / ratio_;
+    step_ = static_cast<double>(from_rate_) / static_cast<double>(to_rate_);
     // Anti-aliasing cutoff at the lower of the two Nyquist limits, with a small
     // margin to avoid ringing.
     double fc = 0.9 * (to_rate_ < from_rate_ ? static_cast<double>(to_rate_)
@@ -44,24 +46,36 @@ void Resampler::Process(const int16_t* in, size_t in_samples, std::vector<int16_
     if (!configured_ || in == nullptr || in_samples == 0) {
         return;
     }
+    // First call: pre-roll the history with the first sample so the leading
+    // filter taps don't see an empty window (avoids a startup transient).
+    if (history_.empty()) {
+        history_.assign(static_cast<size_t>(kHistory), in[0]);
+    }
     // Access an input sample by absolute index; indices below 0 are served from
-    // the history buffer, indices past the end are clamped to the last sample.
+    // the history buffer. Positive indices are in-bounds only up to the end of
+    // this chunk: outputs that would need taps past the chunk are deferred to
+    // the next Process() call (never clamped), so every emitted sample is a
+    // proper band-limited interpolation.
     auto sample_at = [&](long idx) -> int16_t {
         if (idx < 0) {
             long h = static_cast<long>(history_.size()) + idx;
             if (h >= 0 && h < static_cast<long>(history_.size())) {
                 return history_[static_cast<size_t>(h)];
             }
-            return history_.empty() ? in[0] : history_.front();
+            return history_.front();
         }
-        if (idx < static_cast<long>(in_samples)) {
-            return in[idx];
-        }
-        return in[in_samples - 1];
+        return in[idx];
     };
 
     const double fc = cutoff_;
-    while (pos_ < static_cast<double>(in_samples)) {
+    // Emit only while the rightmost tap (center + kHalf) stays within this
+    // chunk. The tail whose taps would run past the end is held for the next
+    // Process() call; clamping it to the last sample would place a step at
+    // every chunk boundary and smear broadband noise across the output
+    // (very audible on the 16k->48k upsample used for R1 playback).
+    const long max_center = static_cast<long>(in_samples) - kHalf - 1;
+    while (pos_ < static_cast<double>(in_samples) &&
+           static_cast<long>(pos_) <= max_center) {
         long center = static_cast<long>(pos_);
         double acc = 0.0;
         double wsum = 0.0;
@@ -83,9 +97,10 @@ void Resampler::Process(const int16_t* in, size_t in_samples, std::vector<int16_
     }
     pos_ -= static_cast<double>(in_samples);
 
-    // Retain the last kHalf input samples as history for the next chunk.
-    size_t keep = in_samples < static_cast<size_t>(kHalf) ? in_samples
-                                                          : static_cast<size_t>(kHalf);
+    // Retain the trailing input samples as history for the next chunk.
+    size_t keep = in_samples < static_cast<size_t>(kHistory)
+                      ? in_samples
+                      : static_cast<size_t>(kHistory);
     if (keep == 0) {
         return;
     }

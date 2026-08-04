@@ -35,15 +35,32 @@ public:
     // Enqueue PCM for playback. Non-blocking; returns false if the buffer is full.
     virtual bool Play(const int16_t* data, size_t samples) = 0;
 
+    // Play PCM that is already at the device playback rate (mono). Backends
+    // implement this so callers (e.g. the media player) can feed high-rate
+    // audio (MP3 at its native rate) straight to the device, skipping the
+    // app-rate resample. This keeps music full-bandwidth instead of crushing
+    // it through the 16 kHz app rate. Returns false if unsupported.
+    virtual bool PlayDeviceRate(const int16_t* data, size_t samples) {
+        (void)data;
+        (void)samples;
+        return false;
+    }
+
+    // True if PlayDeviceRate() is implemented (music can bypass the app rate).
+    virtual bool supports_device_rate() const { return false; }
+
+    // The playback device's hardware sample rate (after Init()).
+    virtual int device_rate() const { return sample_rate_; }
+
     // Clear pending playback audio (e.g. on abort).
     virtual void FlushPlayback() = 0;
 
     // Optionally set explicit capture/playback device names before Init().
-    // ALSA backend uses these directly (e.g. "plughw:1,0" / "plughw:2,0").
+    // The OpenSL ES backend ignores these (it uses the system audio HAL).
     virtual void SetDevices(const std::string& capture, const std::string& playback) = 0;
 
-    // Optionally force the playback hardware sample rate (e.g. the R1 AK7755
-    // distorts at 16 kHz; use 48000 and let the backend resample). 0 = app rate.
+    // Optionally force the playback sample rate (the R1 music player runs at
+    // 44.1 kHz so MP3 is played natively). 0 = app rate.
     virtual void SetPlaybackRate(int rate) { (void)rate; }
 
     // Software playback volume (0-100). Applied to the PCM before it reaches

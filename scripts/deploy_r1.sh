@@ -32,18 +32,14 @@ echo "== pushing wake word model =="
 "$ADB" -s "$R1_IP" push "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" "$DEST/models/"
 "$ADB" -s "$R1_IP" push "$ROOT/models/silero_vad.onnx" "$DEST/models/"
 
-echo "== pushing audio setup script =="
-"$ADB" -s "$R1_IP" push "$ROOT/scripts/r1-setup-audio.sh" "$DEST/"
-"$ADB" -s "$R1_IP" push "$ROOT/scripts/r1-selinux-permissive.sh" "$DEST/"
-
 echo "== setting perms =="
-"$ADB" -s "$R1_IP" shell "chmod 755 $DEST/xiaozhi_cli $DEST/r1-setup-audio.sh $DEST/r1-selinux-permissive.sh"
+"$ADB" -s "$R1_IP" shell "chmod 755 $DEST/xiaozhi_cli"
 
 if [ "${1:-}" = "run" ]; then
     echo "== running =="
-    # SELinux must be permissive: the APK/shell context is denied /dev/snd
-    # under Enforcing. Also apply the stock AK7755 config before starting.
-    "$ADB" -s "$R1_IP" shell "cd $DEST && LD_LIBRARY_PATH=$DEST sh r1-selinux-permissive.sh; sh r1-setup-audio.sh; LD_LIBRARY_PATH=$DEST ./xiaozhi_cli -m $DEST/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 --vad-model $DEST/models/silero_vad.onnx -u ${XIAOZHI_SERVER:-ws://192.168.9.100:8001/xiaozhi/v1}"
+    # OpenSL ES uses the normal app audio path (no /dev/snd, no SELinux
+    # changes, no root). The CLI runs from the shell uid.
+    "$ADB" -s "$R1_IP" shell "cd $DEST && LD_LIBRARY_PATH=$DEST ./xiaozhi_cli -m $DEST/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 --vad-model $DEST/models/silero_vad.onnx --playback-rate 44100 -u ${XIAOZHI_SERVER:-ws://192.168.9.100:8001/xiaozhi/v1}"
 fi
 
 echo "deploy done: $DEST"

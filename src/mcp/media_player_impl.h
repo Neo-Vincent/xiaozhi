@@ -15,7 +15,7 @@ struct mad_decoder;
 
 namespace xzcli {
 
-// libmad-based MP3 streaming player. Plays on the app's audio output device.
+// minimp3-based MP3 streaming player. Plays on the app's audio output device.
 // Implements IMediaPlayer. Not thread-safe except through the documented
 // public methods (Play/Pause/Resume/Stop are safe to call from any
 // thread; state reads are atomic). Playback volume is applied uniformly by the
@@ -40,6 +40,12 @@ private:
     // Output loop: drain PCM ring buffer to audio device.
     void OutputLoop();
 
+    // Output sample rate: the device rate when the backend supports it
+    // (music plays 44.1k -> 48k directly), else the app rate.
+    int OutputRate() const;
+    // Push a frame to the device via the device-rate path when available.
+    void PlayToDevice(const int16_t* data, size_t samples);
+
     // Ring buffer helpers.
     void RingPush(const int16_t* data, size_t samples);
     bool RingPop(int16_t* out, size_t samples);
@@ -60,7 +66,8 @@ private:
     size_t ring_tail_ = 0;
     size_t ring_cap_ = 0;
 
-    // Sinc resampler from MP3 native rate to the app output rate.
+    // Sinc resampler used when the MP3 native rate differs from the output
+    // rate (e.g. a 48 kHz file on the R1's 44.1 kHz OpenSL device).
     Resampler player_resampler_;
     int resample_from_rate_ = 0;
 };
