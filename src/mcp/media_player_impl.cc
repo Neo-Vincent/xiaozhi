@@ -95,12 +95,6 @@ void MediaPlayer::Stop() {
     abort_ = false;
 }
 
-void MediaPlayer::SetVolume(int percent) {
-    if (percent < 0) percent = 0;
-    if (percent > 100) percent = 100;
-    volume_percent_ = percent;
-}
-
 void MediaPlayer::OutputLoop() {
     // Playback pace runs at the app's audio sample rate (16 kHz typically).
     // The decode loop resamples MP3-native PCM to this rate before pushing to
@@ -221,11 +215,7 @@ void MediaPlayer::DecodeLoop() {
         std::vector<int16_t> mono;
         player_resampler_.Process(mono_native.data(), mono_native.size(), mono);
         for (size_t i = 0; i < mono.size(); i++) {
-            int32_t scaled = (static_cast<int32_t>(mono[i]) * volume_percent_) / 100;
-            if (scaled > 32767) scaled = 32767;
-            if (scaled < -32768) scaled = -32768;
-            int16_t v = static_cast<int16_t>(scaled);
-            RingPush(&v, 1);
+            RingPush(&mono[i], 1);
         }
     }
 

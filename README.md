@@ -346,26 +346,38 @@ src/mcp/
   http_stream.{h,cc}      HTTP GET 流（支持 302 重定向、分段读取）
   tools/
     music_tool.{h,cc}     music.* 工具集
+    volume_tool.{h,cc}    volume.* 工具集（音响音量）
 ```
 
 ### 音乐工具
 
 | 工具 | 说明 |
 |------|------|
-| `music.play(url, volume)` | 播放 mp3 URL（HTTP 拉流，libmad 解码） |
+| `music.play(url)` | 播放 mp3 URL（HTTP 拉流，libmad 解码） |
 | `music.pause` / `music.resume` | 暂停 / 继续 |
 | `music.stop` | 停止并清空缓冲 |
-| `music.set_volume(0-100)` | 软件音量 |
-| `music.get_status` | 返回 state/url/volume |
+| `music.get_status` | 返回 state/url |
 
 特性：
 - **独立播放通道**：音乐解码在独立线程 + 环形缓冲，TTS 开始时自动暂停音乐、结束后恢复
-- **软件音量**：解码后 PCM 乘系数，不干扰 TTS 通道
+- **音量统一控制**：播放器不做内部音量缩放，音量统一由 `volume.*` 工具（AudioIO 软件音量）控制，
+  作用于 TTS/音乐等所有播放通路
 - **依赖注入**：MCP 工具通过 `IMediaPlayer` 接口访问播放器，MCP 模块不触碰核心实现
 
 依赖：libmad（`scripts/build_libmad.sh host|android`）。
 
 已在 R1 真机验证：MCP tools/list + music.play 回复正常，R1 成功从局域网服务器拉流下载 mp3。
+
+### 音量工具
+
+| 工具 | 说明 |
+|------|------|
+| `volume.set(volume)` | 设置音响播放音量（0-100） |
+| `volume.get` | 查询音响当前音量（0-100） |
+
+通过注入的 `AudioIO` 接口控制**音响输出音量**（与 web 界面音量滑块同一份软件音量，作用于
+TTS/音乐/所有播放通路；`--no-audio` 无音频设备时返回当前设定值不落盘）。依赖注入与
+`IMediaPlayer` 一致，MCP 模块不触碰核心实现。
 
 ## Android APK 应用
 

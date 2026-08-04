@@ -24,10 +24,6 @@ public:
     virtual void Resume() = 0;
     virtual void Stop() = 0;
 
-    // Volume in [0, 100].
-    virtual void SetVolume(int percent) = 0;
-    virtual int Volume() const = 0;
-
     virtual PlayerState State() const = 0;
     virtual std::string CurrentUrl() const = 0;
 

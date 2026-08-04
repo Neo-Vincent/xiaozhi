@@ -12,6 +12,7 @@
 #include "log.h"
 #include "mcp/media_player_impl.h"
 #include "mcp/tools/music_tool.h"
+#include "mcp/tools/volume_tool.h"
 
 namespace xzcli {
 
@@ -164,6 +165,10 @@ void App::InitMcp() {
     // Register music tools.
     MusicTools music_tools(media_player_.get());
     music_tools.Register(*mcp_server_);
+
+    // Register volume tools (speaker playback volume).
+    VolumeTools volume_tools(audio_.get());
+    volume_tools.Register(*mcp_server_);
 
     // Send MCP replies back over the WebSocket transport.
     mcp_server_->OnReply([this](const std::string& reply) {
@@ -521,8 +526,7 @@ int App::Run() {
             std::string url = media_player_->CurrentUrl();
             size_t slash = url.find_last_of('/');
             std::string name = (slash != std::string::npos) ? url.substr(slash + 1) : url;
-            return std::string(state) + " · " + name + " (" +
-                   std::to_string(media_player_->Volume()) + "%)";
+            return std::string(state) + " · " + name;
         });
         config_server_->SetInputStatusProvider([this](bool& vad, int& level) {
             // While the device itself is playing TTS, don't report "someone is

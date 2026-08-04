@@ -118,6 +118,7 @@ set(XZ_SOURCES
     src/mcp/http_stream.cc
     src/mcp/media_player_impl.cc
     src/mcp/tools/music_tool.cc
+    src/mcp/tools/volume_tool.cc
     third_party/cJSON/cJSON.c
 )
 

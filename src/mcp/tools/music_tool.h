@@ -17,7 +17,6 @@ public:
 
 private:
     McpTool* MakePlayTool();
-    McpTool* MakeVolumeTool();
     McpTool* MakeStatusTool();
 
     IMediaPlayer* player_;

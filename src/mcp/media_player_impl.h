@@ -17,8 +17,9 @@ namespace xzcli {
 
 // libmad-based MP3 streaming player. Plays on the app's audio output device.
 // Implements IMediaPlayer. Not thread-safe except through the documented
-// public methods (Play/Pause/Resume/Stop/SetVolume are safe to call from any
-// thread; state reads are atomic).
+// public methods (Play/Pause/Resume/Stop are safe to call from any
+// thread; state reads are atomic). Playback volume is applied uniformly by the
+// AudioIO output device (see volume.* MCP tools), not by the player.
 class MediaPlayer : public IMediaPlayer {
 public:
     // audio is borrowed; must outlive this object.
@@ -29,8 +30,6 @@ public:
     void Pause() override;
     void Resume() override;
     void Stop() override;
-    void SetVolume(int percent) override;
-    int Volume() const override { return volume_percent_; }
     IMediaPlayer::PlayerState State() const override { return state_; }
     std::string CurrentUrl() const override { return current_url_; }
     bool Active() const override { return state_ != IMediaPlayer::PlayerState::kIdle; }
@@ -49,7 +48,6 @@ private:
     std::thread decode_thread_;
     std::thread output_thread_;
     std::atomic<IMediaPlayer::PlayerState> state_{IMediaPlayer::PlayerState::kIdle};
-    std::atomic<int> volume_percent_{70};
     std::string current_url_;
 
     bool abort_ = false;
