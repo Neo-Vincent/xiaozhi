@@ -420,25 +420,24 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"
 
 ### APK 部署经验（2026-08-04 实测）
 
-除上述安装步骤外，引擎还需要**模型**和**配置**，二者都要放在应用自己的数据目录里：
+**模型和配置已打包进 APK**（`assets/`），首次运行自动解压到应用数据目录
+（`<files>/models/`、`<files>/config.json`），**无需手动拷贝**。文件由 App 自己创建、归 App
+所有，所以 web 配置页可以正常保存。只需安装即可：
 
 ```sh
-ADB=/tmp/opencode/platform-tools/adb
-# 1. 模型拷进应用数据目录（先用 su -c 建目录，避免 Enforcing 下 untrusted_app 读不了
-#    /data/local/tmp 的模型）
-$ADB -s 192.168.9.237:5555 shell \
-  "su -c 'mkdir -p /data/data/com.xiaozhi.cli/files/models && \
-   cp -r /data/local/tmp/xz/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 \
-     /data/data/com.xiaozhi.cli/files/models/'"
-
-# 2. 写 config.json（XzNative.start 用 getFilesDir()/config.json 加载）
-#    注意：必须 chown 给 App 自己的 uid（重装后 uid 会变，用 dumpsys 查），否则
-#    config.json 归 system 所有、App 只能读不能写，web 页保存配置会失败。
-$ADB -s 192.168.9.237:5555 shell \
-  "su -c 'cp /data/local/tmp/xz/config.json /data/data/com.xiaozhi.cli/files/config.json && \
-   APPUID=\$(su -c \"dumpsys package com.xiaozhi.cli\" | grep -oE \"userId=[0-9]+\" | grep -oE \"[0-9]+\") && \
-   chown -R \$APPUID:\$APPUID /data/data/com.xiaozhi.cli/files'"
+adb push android/out/xiaozhi.apk /data/local/tmp/xz/
+adb shell "su -c 'pm install /data/local/tmp/xz/xiaozhi.apk'"
+adb shell "am start -n com.xiaozhi.cli/.MainActivity"   # 首次启动（清除 stopped 状态）
 ```
+
+**自动启动**：
+- **开机自启**：`BOOT_COMPLETED` 已注册，R1 重启后自动运行引擎（需先手动启动过一次，
+  Android 不向从未启动过的应用派发开机广播）。
+- **升级自启**：`MY_PACKAGE_REPLACED` 已注册，覆盖安装后自动重启引擎。
+- 全新安装后需要 `am start`（或用户点开应用）一次，之后开机/升级都全自动。
+
+> 首包内的默认 `config.json` 指向内部测试服务器 `ws://192.168.9.100:8001`；`device_id` 为空时
+> App 自动从 MAC 读取（`/sys/class/net/{wlan0,eth0}/address`）。web 页保存后会覆盖默认配置。
 
 `config.json` 关键项（与 CLI 同格式，见 `config.json.example`）：`server_url`（内部测试服务器
 `ws://192.168.9.100:8001/xiaozhi/v1/`）、`wake_word`（如"你好小智"）、`playback_rate: 48000`、

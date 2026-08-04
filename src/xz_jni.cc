@@ -10,6 +10,7 @@
 #include <jni.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -47,6 +48,28 @@ void EngineMain(std::string config_path, int http_port) {
     xzcli::LoadConfigFile(config_path, cfg);
     if (cfg.client_id.empty()) {
         cfg.client_id = "00000000-0000-0000-0000-000000000000";
+    }
+    // The bundled default config has no device_id; fill it from the MAC like
+    // the CLI does, so the hello handshake has a stable device identifier.
+    if (cfg.device_id.empty()) {
+        FILE* f = fopen("/sys/class/net/wlan0/address", "r");
+        if (f == nullptr) {
+            f = fopen("/sys/class/net/eth0/address", "r");
+        }
+        if (f != nullptr) {
+            char mac[32] = {0};
+            if (fgets(mac, sizeof(mac), f)) {
+                std::string m = mac;
+                while (!m.empty() && (m.back() == '\n' || m.back() == ' ')) {
+                    m.pop_back();
+                }
+                cfg.device_id = m;
+            }
+            fclose(f);
+        }
+        if (cfg.device_id.empty()) {
+            cfg.device_id = "00:00:00:00:00:00";
+        }
     }
     // The neural VAD model and wake-word KWS model ship inside the app's data
     // directory (not user-configurable). The config file is <files>/config.json,

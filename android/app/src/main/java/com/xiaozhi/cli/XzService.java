@@ -21,6 +21,9 @@ public class XzService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Extract bundled models + default config on first run (owned by the
+        // app, so the web page can save config later).
+        AssetExtractor.extract(this);
         // Auto-start the engine — no manual "start" button needed.
         XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
         startForegroundCompat();
@@ -30,6 +33,7 @@ public class XzService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         // Ensure engine is running even if the service is restarted by the OS.
         if (!XzNative.isRunning()) {
+            AssetExtractor.extract(this);
             XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
         }
         return START_STICKY;

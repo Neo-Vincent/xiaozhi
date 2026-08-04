@@ -121,6 +121,42 @@ cp "$ROOT/third_party/sherpa-android/$ABI/libonnxruntime.so" "$LIB_OUT/"
 cp "$TOOLCHAIN/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so" "$LIB_OUT/"
 
 # ---------------------------------------------------------------------------
+# 1b. Package bundled assets: wake-word model + VAD model + default config.
+#     The app extracts these into its data dir on first run, so no manual copy
+#     is needed after install.
+# ---------------------------------------------------------------------------
+echo "[apk] packaging assets (models + config)..."
+ASSETS="$APP/src/main/assets"
+rm -rf "$ASSETS"
+mkdir -p "$ASSETS/models"
+if [ ! -d "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" ] \
+    || [ ! -f "$ROOT/models/silero_vad.onnx" ]; then
+    echo "ERROR: models missing; run scripts/fetch_models.sh first"
+    exit 1
+fi
+cp -r "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" "$ASSETS/models/"
+# test_wavs are not needed at runtime; drop them to keep the APK small.
+rm -rf "$ASSETS/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/test_wavs"
+cp "$ROOT/models/silero_vad.onnx" "$ASSETS/models/"
+cat > "$ASSETS/config.json" << 'EOF'
+{
+  "server_url": "ws://192.168.9.100:8001/xiaozhi/v1/",
+  "token": "",
+  "device_id": "",
+  "client_id": "",
+  "wake_word": "你好小智",
+  "protocol_version": 1,
+  "sample_rate": 16000,
+  "playback_rate": 48000,
+  "frame_duration_ms": 60,
+  "use_aec": true,
+  "use_audio": true,
+  "input_device": "plughw:1,0",
+  "output_device": "plughw:2,0"
+}
+EOF
+
+# ---------------------------------------------------------------------------
 # 2. Compile resources
 # ---------------------------------------------------------------------------
 echo "[apk] compiling resources..."
@@ -128,6 +164,7 @@ aapt2 compile --dir "$APP/src/main/res" -o "$OUT/res/"
 aapt2 link -o "$OUT/base.apk" \
     -I "$ANDROID_JAR" \
     --manifest "$APP/src/main/AndroidManifest.xml" \
+    -A "$ASSETS" \
     "$OUT/res/"*.flat \
     --java "$OUT/classes" \
     --auto-add-overlay
