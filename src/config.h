@@ -22,6 +22,23 @@ struct Config {
     int frame_duration_ms = 60;
     bool use_aec = true;
     bool use_audio = true;     // set false for headless protocol testing
+    int mic_gain_db = 0;       // extra fixed digital gain (dB) for a quiet mic,
+                               // applied by the AEC AGC stage (0 = none)
+    int aec_render_delay_ms = 670;  // echo-path delay: how far ahead of the mic
+                               // capture the AEC render reference is fed. The
+                               // OpenSL playback pipeline buffers audio (pending
+                               // + OpenSL queue + HAL), so the reference must be
+                               // delayed by roughly that latency to align with
+                               // the echo in the capture. Tuned for the R1.
+    bool vad_trigger = false;  // bypass wake word: auto start/stop listening
+                               // from the local VAD (speech -> send to server)
+    bool always_stream = false;  // bypass wake word AND VAD: keep a listening
+                                 // session open and stream all mic audio to the
+                                 // server continuously (ASR does the VAD)
+    std::string dump_wav_path; // debug: write the (echo-cancelled) mic PCM to a
+                               // 16k mono 16-bit WAV for sampling-quality checks
+    std::string dump_raw_wav_path; // debug: write the RAW (pre-AEC) mic PCM to a
+                                   // 16k mono 16-bit WAV (compare vs post-AEC)
     std::string input_device;  // capture device name (ignored by OpenSL ES)
     std::string output_device; // playback device name (ignored by OpenSL ES)
     int http_port = 0;         // 0 = HTTP config server disabled

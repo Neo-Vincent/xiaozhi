@@ -15,7 +15,12 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
   走系统 HAL，无需 root/`/dev/snd` 权限、无需 SELinux permissive）。Linux 开发机构建为**空音频
   后端**（headless，仅协议/MCP 调试）。
 - **AEC**: WebRTC AEC3 本地回声抑制（`webrtc-audio-processing` v1.3），配合 v2 协议时间戳可选
-  服务端 AEC。
+  服务端 AEC。**已针对 OpenSL ES 通路重新校准**：渲染参考延迟缓冲对齐回声路径
+  （`aec_render_delay_ms`，实测 R1 约 670ms）、渲染参考按扬声器音量缩放、渲染/采集在
+  单线程串行调用（详见「回声抑制说明」）。内置**一键校准**（MCP `aec.calibrate` + 状态页按钮），
+  换设备可重新测量并自动写回配置。
+- **麦克风增益**: 软件固定增益（`mic_gain`，R1 实测 +18dB）。R1 4 麦阵列经 OpenSL 采集的信号
+  比正常语音低约 20-28dB，若不放大则服务器 ASR 识别质量很差（详见「麦克风增益校准」）。
 - **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
   模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
@@ -29,6 +34,7 @@ src/                 CLI 源码
   protocol.*         xiaozhi 协议（hello / 音频帧 / JSON）
   opus_codec.*       Opus 编解码封装
   aec.*              WebRTC AEC3 封装
+  aec_calib.*        AEC 回声路径延迟校准（周期测试音 + 互相关，可一键重校准）
   audio_io.*         音频后端抽象 + 工厂（Android→OpenSL ES，host→空后端）
   audio_io_opensl.*  OpenSL ES 后端（正常 App 音频通路，走系统 HAL，无 root）
   vad.*              VAD（能量预门控 + Silero 神经 VAD；电平表 + 唤醒词门控）
@@ -72,7 +78,8 @@ cmake --build build -j$(nproc)
 ./build/xiaozhi_cli --config config.json.example
 # 或
 ./build/xiaozhi_cli -u wss://你的服务器 -t <token> -d 00:11:22:33:44:55 \
-    -i <client-uuid> -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
+    -i <client-uuid> -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 \
+    --mic-gain 18 --aec-delay 670
 ```
 
 ## HTTP 配置服务
@@ -87,8 +94,14 @@ cmake --build build -j$(nproc)
 - `GET  /config`     当前配置（JSON）
 - `POST /config`     保存表单（校验 URL 必须以 `ws://`/`wss://` 开头，自动写入配置文件）
 - `GET  /status`     设备状态页（静态 HTML 骨架，JS 每 1 秒轮询 `/api/status` 动态刷新：
-                      服务器连接、会话 ID、**VAD 检测（有人/无人说话）**、**Mic 电平**、音乐、音量、CPU、内存、运行时间）
-- `GET  /api/status` 设备状态 JSON（`connection`/`session_id`/`vad_speaking`/`mic_level`/`cpu_percent`/`mem_used_mb`/`mem_total_mb`/`uptime_seconds` 等原始值，供程序调用；百分比、时长等由前端自行计算）
+                      服务器连接、会话 ID、**VAD 检测（有人/无人说话）**、**Mic 电平**、音乐、音量、
+                      **AEC 延迟**、CPU、内存、运行时间）。页面含**「重新校准」按钮**一键触发 AEC
+                      回声延迟校准（见「回声抑制说明」）
+- `GET  /api/status` 设备状态 JSON（`connection`/`session_id`/`vad_speaking`/`mic_level`/
+                      `cpu_percent`/`mem_used_mb`/`mem_total_mb`/`uptime_seconds`/
+                      `aec_render_delay_ms` 等原始值，供程序调用；百分比、时长等由前端自行计算）
+- `POST /api/aec/calibrate` 触发 AEC 回声延迟校准（播放测试音约 6s 后返回实测延迟，
+                      `{"ok":true,"aec_render_delay_ms":670}`；结果自动写回配置并持久化）
 - `GET  /chat`       对话框聊天页（气泡 UI + 输入框，每 2 秒轮询）
 - `POST /api/chat`   发送文本到服务器（`{"type":"listen","state":"detect","text":"..."}` 格式）
 - `GET  /api/chat`   对话历史 JSON（user/assistant 消息）
@@ -200,8 +213,10 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 | TLS/WebSocket | ✅ 与 `wss://api.xiaozhi.me` 完成 TLS 握手 + RFC6455 握手 |
 | xiaozhi 协议 | ✅ hello 握手、`listen:start/stop`、二进制 Opus 帧上传 |
 | 音频采集 | ✅ 4 麦阵列 48kHz 采集 → 重采样 16k → Opus 编码 → 网络上传 |
+| 麦克风增益 | ✅ 原始采集峰值约 -28dBFS，`mic_gain=+18dB` 后约 -12dBFS，ASR 由乱码变为完整识别 |
+| AEC3 回声抑制 | ✅ 针对 OpenSL 通路重新校准：回声路径延迟实测 ~670ms，渲染参考延迟对齐 + 音量匹配 + 单线程串行调用（修复 AEC 导致麦克风录音断断续续的问题）；扬声器 440Hz 回波实测 **ERLE = 28.6 dB** |
+| AEC 一键校准 | ✅ 内置校准（MCP `aec.calibrate` / HTTP 按钮）实测 611ms 并自动写回配置 |
 | 唤醒词 | ✅ sherpa-onnx 模型在 R1 上加载并运行 |
-| AEC3 回声抑制 | ✅ 扬声器 440Hz 回波实测 **ERLE = 28.6 dB**（回波 RMS 63.0 → 2.4，低于底噪） |
 | 音频播放 | ✅ AK7755 扬声器输出，麦克风可拾取（回声路径确认） |
 
 > 说明：官方服务器 `wss://api.xiaozhi.me` 会对未激活设备返回 404，属正常；使用自己的
@@ -285,6 +300,7 @@ src/mcp/
   tools/
     music_tool.{h,cc}     music.* 工具集
     volume_tool.{h,cc}    volume.* 工具集（音响音量）
+    aec_tool.{h,cc}       aec.calibrate（回声延迟校准）
 ```
 
 ### 音乐工具
@@ -492,7 +508,54 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
 3. **服务端 AEC**: `protocol_version=2` 时每个上行音频帧携带毫秒级时间戳，xiaozhi 服务器可据此做
    二次 AEC。hello 消息中声明 `"features": {"aec": true}`。
 
+### OpenSL 通路重新校准（2026-08 实测）
+
+早期 AEC 参数通过 ALSA 直连 `/dev/snd` 测试得到；切换到 OpenSL ES（走 Android HAL）后，发现
+**AEC 会导致麦克风录音断断续续**。逐项排查后修复：
+
+1. **线程竞争（主因）**：WebRTC APM 不是线程安全的。原实现 `ProcessRender`（轮询线程）与
+   `ProcessCapture`（采集线程）并发调用同一 APM，内部状态（延迟估计/自适应滤波）被并发破坏，
+   输出断断续续。修复：**渲染参考移到采集线程喂**，渲染/采集在单线程串行执行。
+2. **回声路径延迟**：OpenSL 播放管线有大量缓冲（TTS 缓冲 + OpenSL 队列 + HAL 延迟），解码时喂
+   的渲染参考比真实回声早约数百毫秒，AEC3 无法对齐。修复：新增 `aec_render_delay_ms` 延迟缓冲，
+   渲染参考先缓存 `delay` ms 再从采集线程喂给 AEC，使参考与麦克风中的回波对齐。
+   - 实测（播放周期测试音 + 麦克风互相关，见下）：R1 回声路径延迟约 **670ms**（各音量 610-704ms
+     稳定）。`TTS 播放缓冲从 32 帧减到 6 帧`，让延迟更小更稳定。
+3. **参考电平匹配**：播放按软件音量缩放（默认 20%），但渲染参考用满幅信号，回声路径增益相差
+   ~14dB。修复：**渲染参考按当前扬声器音量缩放**，与真实回波电平匹配，AEC 建模更准、少压制人声。
+4. **一键校准**：不同设备 OpenSL/HAL 延迟不同，换设备需重测。内置 `AecCalibrator`
+   （`src/aec_calib.cc`）播放周期测试音、折叠采集信号互相关求延迟，通过：
+   - **MCP 工具** `aec.calibrate`
+   - **HTTP** 状态页「重新校准」按钮 / `POST /api/aec/calibrate`
+   校准结果自动写回 `aec_render_delay_ms` 并持久化（`config.json`）。
+
 > 空闲 CPU 影响：AEC 现在每个采集帧都运行，空闲 CPU 由 ~8-10% 升到 ~12%（A7 上可接受）。
+
+## 麦克风增益校准
+
+R1 4 麦阵列经 OpenSL 采集的信号极低（原始峰值约 **-28dBFS**，正常语音应接近满幅），服务器 ASR
+在此电平下识别出的是乱码/短词。修复：软件固定增益 `mic_gain`（R1 实测 **+18dB**，峰值抬到
+~-12dBFS），在 AEC 之后、VAD/编码之前对 PCM 饱和放大。
+
+- 尝试过 WebRTC AGC 的 `compression_gain_db`，实测在该版本（webrtc-audio-processing v1.3）**不生效**，
+  故用确定性软件增益。
+- 配置项：`mic_gain`（dB，默认 0）；CLI 参数 `--mic-gain <db>`。
+- 验证：开增益前 ASR 为乱码；+18dB 后能完整识别（如「喂，你小子」）。
+
+## AEC 校准工具（独立 APK）
+
+换设备/调扬声器后需要重新校准回声延迟，除内置的一键校准外，`tools/aec_calib/` 提供独立校准 APK：
+播放 2s 周期的噪声脉冲（100ms），录制麦克风原始信号，折叠多周期后与脉冲模板互相关，得到回声
+路径延迟。在 20/40/60/80/100% 音量下分别测量并输出 logcat（tag `AecCalib`）：
+
+```sh
+export JAVA_HOME=<jdk11> ANDROID_NDK=/path/to/ndk ANDROID_BUILD_TOOLS=/path/build-tools \
+  ANDROID_PLATFORM_JAR=/path/android.jar
+tools/aec_calib/build.sh -a $ANDROID_NDK -b $ANDROID_BUILD_TOOLS -j $ANDROID_PLATFORM_JAR
+# 安装后 am start，logcat -s AecCalib 查看结果
+```
+
+实测结果：音量 20/40/60/80/100% → 延迟 704/696/644/678/610ms，回声电平随音量线性变化。
 
 ## 已知限制
 
@@ -500,5 +563,8 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
   其它 zipformer KWS 模型结构相同也可用。
 - 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
 - 音频统一走 OpenSL ES（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常），无 ALSA 通路。
+- `aec_render_delay_ms`（回声路径延迟）和 `mic_gain`（麦克风增益）与具体设备相关：R1 实测
+  670ms / +18dB，换设备后可用内置校准（`aec.calibrate` 或状态页按钮）重新测量延迟；增益需按
+  WAV dump 电平手工调整。
 - 音乐播放采样率固定 44.1 kHz（`playback_rate=44100`），MP3 44.1k 原生播放；R1 不支持同时跑
   两个不同采样率的 OpenSL 播放器，故 TTS 16k 需软件重采样到 44.1k。

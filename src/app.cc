@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -12,6 +13,7 @@
 #include "log.h"
 #include "mcp/media_player_impl.h"
 #include "mcp/bluetooth.h"
+#include "mcp/tools/aec_tool.h"
 #include "mcp/tools/bluetooth_tool.h"
 #include "mcp/tools/music_tool.h"
 #include "mcp/tools/volume_tool.h"
@@ -24,6 +26,26 @@ namespace {
 // don't feed silence to it, so resetting here both clears stale decoder state
 // (avoiding false triggers) and prevents any feature backlog from building up.
 constexpr int kKwsResetAfterSilentFrames = 15;  // ~0.9 s
+
+// VAD-trigger mode (--vad-trigger): number of consecutive non-speaking frames
+// (60 ms each) while listening before we stop and hand the utterance to the
+// server. The VadDetector already keeps "speaking" true across short pauses
+// (Silero hangover ~0.5 s), so this only trips after a real sustained silence.
+constexpr int kVadTriggerStopSilentFrames = 10;  // ~0.6 s of silence
+// Max mic PCM buffered for upload (whole frames only). Real-time audio is
+// dropped oldest-first instead of blocking the capture path (ESP32 behaviour).
+constexpr size_t kMaxPcmQueueSamples = 16000 * 10;  // ~10 s of backlog
+// Disarm window after TTS finishes: the mic may still catch a few hundred ms
+// of the (AEC-attenuated) echo tail; ignore VAD during that window so we don't
+// immediately open a spurious listening session.
+constexpr int64_t kVadTriggerRearmAfterTtsMs = 1000;
+
+// Steady-clock epoch milliseconds (for the VAD re-arm timer).
+int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 // Fallback emotion label -> emoji mapping (used when the "llm" message carries
 // an emotion label but no emoji text).
@@ -61,6 +83,7 @@ App::~App() {
     if (audio_) {
         audio_->Stop();
     }
+    CloseWavDump();
 }
 
 void App::SetState(DeviceState s) {
@@ -89,6 +112,7 @@ void App::InitAudio() {
     audio_->SetCaptureCallback([this](const int16_t* data, size_t samples) {
         AudioCaptureHandler(data, samples);
     });
+    calib_ = std::make_unique<AecCalibrator>(audio_.get());
 
     if (config_.use_aec) {
         aec_ = std::make_unique<Aec>();
@@ -96,8 +120,13 @@ void App::InitAudio() {
             fprintf(stderr, "[app] AEC3 init failed; continuing without AEC\n");
             aec_.reset();
         } else {
-            fprintf(stderr, "[app] AEC3 enabled (%d Hz, %d ms)\n", config_.sample_rate,
-                    config_.frame_duration_ms);
+            if (config_.mic_gain_db > 0) {
+                fprintf(stderr, "[app] AEC3 enabled (%d Hz, %d ms, mic_gain +%d dB)\n",
+                        config_.sample_rate, config_.frame_duration_ms, config_.mic_gain_db);
+            } else {
+                fprintf(stderr, "[app] AEC3 enabled (%d Hz, %d ms)\n", config_.sample_rate,
+                        config_.frame_duration_ms);
+            }
         }
     }
 
@@ -117,6 +146,9 @@ void App::InitAudio() {
 void App::InitProtocol() {
     protocol_ = std::make_unique<Protocol>();
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
+        if (calib_ && calib_->calibrating()) {
+            return;  // AEC calibration owns the speaker; drop TTS during it.
+        }
         if (!audio_) {
             XZ_LOGW("[app] incoming audio but audio_=null, dropping (len=%zu)",
                     packet->payload.size());
@@ -140,18 +172,24 @@ void App::InitProtocol() {
         }
         XZ_LOGD("[app] decoded %zu samples -> audio_->Play", decode_pcm_.size());
         audio_->Play(decode_pcm_.data(), decode_pcm_.size());
-        // Feed far-end signal to AEC so it can cancel the echo.
+        // Queue the far-end (TTS) PCM as the AEC render reference. It is fed to
+        // the AEC from the capture thread after the echo-path delay (see
+        // FeedAecRender), so the reference is time-aligned with the actual
+        // speaker echo in the mic capture.
         if (aec_) {
-            for (size_t off = 0; off + aec_->frame_samples() <= decode_pcm_.size();
-                 off += aec_->frame_samples()) {
-                aec_->ProcessRender(decode_pcm_.data() + off, aec_->frame_samples());
-            }
+            std::lock_guard<std::mutex> lock(render_mutex_);
+            render_queue_.insert(render_queue_.end(), decode_pcm_.begin(),
+                                 decode_pcm_.end());
         }
     });
     protocol_->OnIncomingJson([this](const cJSON* root) { HandleServerJson(root); });
     protocol_->OnDisconnected([this]() {
         fprintf(stderr, "\n[app] disconnected from server\n");
         SetState(DeviceState::kIdle);
+        {
+            std::lock_guard<std::mutex> lock(render_mutex_);
+            render_queue_.clear();
+        }
     });
 }
 
@@ -182,6 +220,13 @@ void App::InitMcp() {
     } else {
         XZ_LOGI("[bt] controller not available (stub)");
     }
+
+    // AEC calibration tool: lets the assistant (or web UI) re-calibrate the
+    // echo-path delay on demand (different devices have different latencies).
+    AecTools aec_tools([this](std::string* error) {
+        return RunAecCalibration(error);
+    });
+    aec_tools.Register(*mcp_server_);
 
     // Send MCP replies back over the WebSocket transport.
     mcp_server_->OnReply([this](const std::string& reply) {
@@ -218,9 +263,23 @@ void App::HandleServerJson(const cJSON* root) {
                     media_player_->Pause();
                 }
             } else if (std::strcmp(st->valuestring, "stop") == 0) {
-                SetState(DeviceState::kIdle);
+                // Aligned with xiaozhi-esp32: in realtime/auto listening modes
+                // the device returns to LISTENING after TTS finishes (continuous
+                // stream, no new listen:start), only manual mode goes to idle.
+                if (config_.always_stream) {
+                    SetState(DeviceState::kListening);
+                } else {
+                    SetState(DeviceState::kIdle);
+                }
                 if (media_player_ && media_player_->Active()) {
                     media_player_->Resume();
+                }
+                // VAD-trigger mode: clear the speaking state and disarm the
+                // auto-trigger briefly so the AEC-attenuated echo tail of our
+                // own TTS can't immediately open a new listening session.
+                if (config_.vad_trigger) {
+                    vad_.Reset();
+                    vad_rearm_at_ms_.store(NowMs() + kVadTriggerRearmAfterTtsMs);
                 }
             } else if (std::strcmp(st->valuestring, "sentence_start") == 0) {
                 // The assistant's reply text arrives in TTS sentence_start
@@ -229,6 +288,7 @@ void App::HandleServerJson(const cJSON* root) {
                 const cJSON* text = cJSON_GetObjectItem(root, "text");
                 if (cJSON_IsString(text)) {
                     fprintf(stderr, "\n[llm] %s\n", text->valuestring);
+                    XZ_LOGI("[tts] %s", text->valuestring);
                     std::lock_guard<std::mutex> lock(chat_mutex_);
                     chat_history_.push_back({"assistant", text->valuestring});
                     chat_done_ = chat_history_.size();
@@ -239,6 +299,7 @@ void App::HandleServerJson(const cJSON* root) {
         const cJSON* text = cJSON_GetObjectItem(root, "text");
         if (cJSON_IsString(text)) {
             fprintf(stderr, "\n[asr] %s\n", text->valuestring);
+            XZ_LOGI("[asr] %s", text->valuestring);
         }
     } else if (t == "llm") {
         // The "llm" message carries the emotion for display, e.g.
@@ -299,10 +360,124 @@ void App::StopWakeWord() {
     wake_word_enabled_ = false;
 }
 
+void App::OpenWavDump() {
+    auto open_one = [this](const std::string& path, FILE*& f, size_t& samples) {
+        if (path.empty()) {
+            return;
+        }
+        f = std::fopen(path.c_str(), "wb");
+        if (f == nullptr) {
+            fprintf(stderr, "[wavdump] cannot open %s\n", path.c_str());
+            return;
+        }
+        // 44-byte RIFF/WAVE header; the data-chunk size field is patched on close.
+        const uint8_t header[44] = {
+            'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E',
+            'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0,
+            static_cast<uint8_t>(config_.sample_rate & 0xFF),
+            static_cast<uint8_t>((config_.sample_rate >> 8) & 0xFF),
+            static_cast<uint8_t>((config_.sample_rate >> 16) & 0xFF),
+            static_cast<uint8_t>((config_.sample_rate >> 24) & 0xFF),
+            0, 0, 0, 0,  // byte rate, patched on close
+            2, 0, 16, 0,
+            'd', 'a', 't', 'a', 0, 0, 0, 0,  // data size, patched on close
+        };
+        std::fwrite(header, 1, sizeof(header), f);
+        samples = 0;
+        fprintf(stderr, "[wavdump] writing mic PCM to %s (%d Hz mono)\n", path.c_str(),
+                config_.sample_rate);
+    };
+    open_one(config_.dump_wav_path, dump_wav_, dump_wav_samples_);
+    open_one(config_.dump_raw_wav_path, dump_raw_wav_, dump_raw_wav_samples_);
+}
+
+void App::CloseWavDump() {
+    auto close_one = [this](FILE*& f, size_t& samples) {
+        if (f == nullptr) {
+            return;
+        }
+        std::fflush(f);
+        // Patch byte rate (offset 28) and data size (offset 40) with real values.
+        const uint32_t byte_rate = static_cast<uint32_t>(config_.sample_rate * 2u);
+        const uint32_t data_size = static_cast<uint32_t>(samples * 2u);
+        std::fseek(f, 28, SEEK_SET);
+        std::fwrite(&byte_rate, 4, 1, f);
+        std::fseek(f, 40, SEEK_SET);
+        std::fwrite(&data_size, 4, 1, f);
+        std::fclose(f);
+        f = nullptr;
+        fprintf(stderr, "[wavdump] closed (%zu samples, %u bytes)\n", samples, data_size);
+    };
+    close_one(dump_wav_, dump_wav_samples_);
+    close_one(dump_raw_wav_, dump_raw_wav_samples_);
+}
+
+void App::FeedAecRender() {
+    if (!aec_) {
+        return;
+    }
+    const size_t fs = aec_->frame_samples();
+    if (fs == 0) {
+        return;
+    }
+    aec_render_buf_.resize(fs);
+    size_t got = 0;
+    {
+        std::lock_guard<std::mutex> lock(render_mutex_);
+        const size_t delay =
+            static_cast<size_t>(config_.aec_render_delay_ms) * config_.sample_rate / 1000;
+        // Feed the OLDEST render samples past the `delay` reserve: those are the
+        // frames decoded `delay` ms ago, i.e. the ones the speaker is playing now
+        // (their echo is arriving in this capture frame).
+        if (render_queue_.size() > delay) {
+            const size_t take = std::min(fs, render_queue_.size() - delay);
+            std::copy(render_queue_.begin(), render_queue_.begin() + take,
+                      aec_render_buf_.data());
+            render_queue_.erase(render_queue_.begin(), render_queue_.begin() + take);
+            got = take;
+        }
+        // Cap the reserve so a render stall can't grow the queue unboundedly.
+        const size_t cap = delay + fs * 8;
+        if (render_queue_.size() > cap) {
+            render_queue_.erase(render_queue_.begin(),
+                                render_queue_.begin() + (render_queue_.size() - cap));
+        }
+    }
+    if (got != fs) {
+        return;
+    }
+    // Scale the reference by the current playback volume so it matches the level
+    // actually played on the speaker (the AEC echo-path gain then stays close to
+    // 0 dB instead of -14 dB at 20% volume, which models better and suppresses
+    // the near-end speech less).
+    const int vol = audio_ ? audio_->Volume() : 100;
+    if (vol != 100) {
+        for (auto& s : aec_render_buf_) {
+            s = static_cast<int16_t>((static_cast<int32_t>(s) * vol) / 100);
+        }
+    }
+    aec_->ProcessRender(aec_render_buf_.data(), fs);
+}
+
 void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
-    // Run AEC first so the VAD and the wake-word KWS see echo-cancelled audio
-    // (same order as the ESP32 AFE: AEC -> VAD). Without this the device's own
-    // TTS/music echo would be picked up by the mic and counted as speech.
+    // AEC calibration owns the mic + speaker: route the raw capture to the
+    // calibrator and skip all normal processing (AEC / VAD / encode / send).
+    if (calib_ && calib_->calibrating()) {
+        calib_->OnCapture(data, samples);
+        return;
+    }
+
+    // Feed the delayed AEC render reference first (aligned with the speaker echo),
+    // then process the capture. Both run on this capture thread, serializing the
+    // non-thread-safe WebRTC APM (the old cross-thread calls caused chopping).
+    FeedAecRender();
+
+    // Debug: append the (echo-cancelled) mic PCM to the WAV dump, and the raw
+    // pre-AEC capture to the raw dump for comparison.
+    if (dump_raw_wav_ != nullptr) {
+        std::fwrite(data, sizeof(int16_t), samples, dump_raw_wav_);
+        dump_raw_wav_samples_ += samples;
+    }
     std::vector<int16_t> buf(data, data + samples);
     if (aec_) {
         for (size_t off = 0; off + aec_->frame_samples() <= buf.size();
@@ -311,8 +486,78 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         }
     }
 
+    // Fixed digital mic gain (dB). The R1's 4-mic array capture is ~20 dB below
+    // normal speech level, so boost before VAD/encode (saturating).
+    if (config_.mic_gain_db > 0) {
+        const double g = std::pow(10.0, config_.mic_gain_db / 20.0);
+        for (auto& s : buf) {
+            int32_t v = static_cast<int32_t>(static_cast<double>(s) * g);
+            if (v > 32767) v = 32767;
+            if (v < -32768) v = -32768;
+            s = static_cast<int16_t>(v);
+        }
+    }
+
+    // Debug: append the (echo-cancelled) mic PCM to the WAV dump.
+    if (dump_wav_ != nullptr) {
+        std::fwrite(buf.data(), sizeof(int16_t), buf.size(), dump_wav_);
+        dump_wav_samples_ += buf.size();
+    }
+
     // Local VAD + mic level meter, driven from the (echo-cancelled) PCM.
     vad_.Process(buf.data(), buf.size());
+
+    // VAD-trigger mode: bypass the wake word entirely. When the VAD reports
+    // speech in idle, open a listening session; when it goes quiet while
+    // listening, close it and hand the utterance to the server.
+    if (config_.vad_trigger) {
+        if (state_ == DeviceState::kIdle && vad_.speaking()) {
+            if (vad_rearm_at_ms_.load() <= NowMs()) {
+                XZ_LOGI("[vad-trigger] speech detected -> listening");
+                fprintf(stderr, "[vad-trigger] speech detected -> listening\n");
+                StartListening(kListeningModeManualStop);
+            }
+        }
+        if (state_ == DeviceState::kListening) {
+            if (vad_.speaking()) {
+                vad_listen_silent_frames_ = 0;
+            } else if (++vad_listen_silent_frames_ > kVadTriggerStopSilentFrames) {
+                XZ_LOGI("[vad-trigger] silence -> stop listening");
+                fprintf(stderr, "[vad-trigger] silence -> stop listening\n");
+                StopListening();
+                return;
+            }
+        }
+    }
+
+    // Always-stream mode: no wake word, no VAD. Aligned with xiaozhi-esp32's
+    // device-AEC + realtime configuration: open ONE realtime listening session
+    // and stream every mic frame continuously (including while the assistant's
+    // TTS plays - the device AEC cancels the echo, so the server gets a clean,
+    // unbroken stream). The server's own VAD/ASR decides utterance boundaries,
+    // so there are no client-side truncation points.
+    if (config_.always_stream) {
+        if (state_ == DeviceState::kIdle && protocol_ && protocol_->IsConnected()) {
+            XZ_LOGI("[always-stream] opening realtime continuous listen");
+            fprintf(stderr, "[always-stream] opening realtime continuous listen\n");
+            StartListening(kListeningModeRealtime);
+        }
+        if (state_ == DeviceState::kListening || state_ == DeviceState::kSpeaking) {
+            std::lock_guard<std::mutex> lock(pcm_mutex_);
+            // Real-time mic audio: never block the capture path. If the network
+            // stalls, drop the OLDEST samples (whole frames only, to keep Opus
+            // frame alignment intact) - stale audio is useless to the server.
+            if (pcm_queue_.size() + buf.size() > kMaxPcmQueueSamples) {
+                const size_t frame_sz =
+                    static_cast<size_t>(config_.sample_rate) * config_.frame_duration_ms / 1000;
+                const size_t excess = pcm_queue_.size() + buf.size() - kMaxPcmQueueSamples;
+                const size_t drop = (excess / frame_sz) * frame_sz;
+                pcm_queue_.erase(pcm_queue_.begin(), pcm_queue_.begin() + drop);
+            }
+            pcm_queue_.insert(pcm_queue_.end(), buf.begin(), buf.end());
+            return;
+        }
+    }
 
     if (state_ == DeviceState::kListening) {
         std::lock_guard<std::mutex> lock(pcm_mutex_);
@@ -370,7 +615,7 @@ void App::RunEncoderLoop() {
     }
 }
 
-void App::StartListening() {
+void App::StartListening(ListeningMode mode) {
     if (state_ != DeviceState::kIdle && state_ != DeviceState::kSpeaking) {
         return;
     }
@@ -383,7 +628,7 @@ void App::StartListening() {
     }
     // Buffer the mic audio already arriving before the listen command lands.
     SetState(DeviceState::kListening);
-    protocol_->SendStartListening(kListeningModeAutoStop);
+    protocol_->SendStartListening(mode);
     audio_->FlushPlayback();
 }
 
@@ -396,6 +641,52 @@ void App::StopListening() {
     vad_.Reset();
     std::lock_guard<std::mutex> lock(pcm_mutex_);
     pcm_queue_.clear();
+}
+
+int App::RunAecCalibration(std::string* error) {
+    if (error) error->clear();
+    if (!calib_) {
+        if (error) *error = "no audio device";
+        return -1;
+    }
+    if (calib_->calibrating()) {
+        if (error) *error = "already running";
+        return -1;
+    }
+    if (state_.load() == DeviceState::kSpeaking) {
+        if (error) *error = "busy (assistant speaking)";
+        return -1;
+    }
+
+    const int old_vol = audio_ ? audio_->Volume() : 100;
+    // The echo must be strong enough to measure; use at least 80%.
+    const int cal_vol = old_vol < 80 ? 80 : old_vol;
+    XZ_LOGI("[aec-calib] starting (volume %d%%)", cal_vol);
+    fprintf(stderr, "[aec-calib] starting at volume %d%%\n", cal_vol);
+
+    if (!calib_->Start(cal_vol)) {
+        if (error) *error = "start failed";
+        return -1;
+    }
+    // Block until the ~6 s run finishes (up to 12 s safety margin).
+    const int delay = calib_->WaitResult(12000);
+    if (audio_ != nullptr) {
+        audio_->SetVolume(old_vol);
+    }
+
+    if (delay < 0) {
+        if (error) *error = "no valid echo detected (check speaker/mic/volume)";
+        XZ_LOGI("[aec-calib] failed");
+        return -1;
+    }
+
+    config_.aec_render_delay_ms = delay;
+    if (!config_.config_path.empty()) {
+        SaveConfigFile(config_.config_path, config_);
+    }
+    XZ_LOGI("[aec-calib] measured echo-path delay %d ms (saved)", delay);
+    fprintf(stderr, "[aec-calib] measured echo-path delay %d ms\n", delay);
+    return delay;
 }
 
 bool App::SendChatText(const std::string& text) {
@@ -557,6 +848,9 @@ int App::Run() {
                 audio_->SetVolume(vol);
             }
         });
+        config_server_->SetAecCalibCallback([this](std::string* error) {
+            return RunAecCalibration(error);
+        });
         if (http_server_->Start()) {
             fprintf(stderr, "[config] web UI: http://0.0.0.0:%d/\n", config_.http_port);
         } else {
@@ -566,9 +860,10 @@ int App::Run() {
     }
 
     InitAudio();
+    OpenWavDump();
     InitProtocol();
     InitMcp();
-    if (!config_.wake_word_model.empty()) {
+    if (!config_.vad_trigger && !config_.always_stream && !config_.wake_word_model.empty()) {
         wake_word_ = WakeWordEngine::Create();
         std::vector<std::string> keywords;
         if (!config_.wake_word.empty()) {

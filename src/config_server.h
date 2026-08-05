@@ -57,6 +57,13 @@ public:
     void SetVolumeGetter(std::function<int()> cb) { volume_getter_ = std::move(cb); }
     void SetVolumeSetter(std::function<void(int)> cb) { volume_setter_ = std::move(cb); }
 
+    // Run an AEC echo-path calibration. cb returns the measured delay in ms
+    // (>= 0) or -1 on failure (setting *error). Invoked from POST
+    // /api/aec/calibrate.
+    void SetAecCalibCallback(std::function<int(std::string* error)> cb) {
+        aec_calib_ = std::move(cb);
+    }
+
 private:
     void HandleIndex(const HttpRequest& req, HttpResponse& res);
     void HandleGetConfig(const HttpRequest& req, HttpResponse& res);
@@ -67,6 +74,7 @@ private:
     void HandleGetChatHistory(const HttpRequest& req, HttpResponse& res);
     void HandleGetVolume(const HttpRequest& req, HttpResponse& res);
     void HandlePostVolume(const HttpRequest& req, HttpResponse& res);
+    void HandlePostAecCalib(const HttpRequest& req, HttpResponse& res);
     int CurrentVolume() const;
 
     std::string config_path_;
@@ -80,6 +88,7 @@ private:
     std::function<void(bool&, int&)> input_status_provider_;
     std::function<int()> volume_getter_;
     std::function<void(int)> volume_setter_;
+    std::function<int(std::string* error)> aec_calib_;
 };
 
 }  // namespace xzcli

@@ -21,6 +21,7 @@ set(SOURCES
     ${XZ_SRC_DIR}/log.cc
     ${XZ_SRC_DIR}/opus_codec.cc
     ${XZ_SRC_DIR}/aec.cc
+    ${XZ_SRC_DIR}/aec_calib.cc
     ${XZ_SRC_DIR}/resampler.cc
     ${XZ_SRC_DIR}/vad.cc
     ${XZ_SRC_DIR}/audio_io.cc
@@ -34,6 +35,7 @@ set(SOURCES
     ${XZ_SRC_DIR}/mcp/tools/bluetooth_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/music_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/volume_tool.cc
+    ${XZ_SRC_DIR}/mcp/tools/aec_tool.cc
     ${XZ_SRC_DIR}/wake_word_sherpa.cc
     ${XZ_SRC_DIR}/xz_jni.cc
     ${XZ_SRC_DIR}/../third_party/cJSON/cJSON.c

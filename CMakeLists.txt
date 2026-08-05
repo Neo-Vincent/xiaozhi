@@ -86,6 +86,7 @@ set(XZ_SOURCES
     src/log.cc
     src/opus_codec.cc
     src/aec.cc
+    src/aec_calib.cc
     src/resampler.cc
     src/vad.cc
     src/audio_io.cc
@@ -97,6 +98,7 @@ set(XZ_SOURCES
     src/mcp/tools/bluetooth_tool.cc
     src/mcp/tools/music_tool.cc
     src/mcp/tools/volume_tool.cc
+    src/mcp/tools/aec_tool.cc
     third_party/cJSON/cJSON.c
 )
 

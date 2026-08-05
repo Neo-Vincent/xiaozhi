@@ -1,0 +1,32 @@
+#include "aec_tool.h"
+
+#include <sstream>
+
+namespace xzcli {
+
+void AecTools::Register(McpServer& server) {
+    auto run = run_calib_;
+    auto* tool = new McpTool(
+        "aec.calibrate",
+        "重新校准 AEC 回声路径延迟：播放测试音并测量麦克风回波延迟。"
+        "不同设备硬件延迟不同，换设备后应重新校准。返回校准得到的延迟毫秒数。");
+    tool->SetCallback([run](const std::map<std::string, McpArg>&) -> McpResult {
+        std::string error;
+        int delay = run(&error);
+        if (delay < 0) {
+            std::ostringstream os;
+            os << "{\"ok\":false,\"error\":\"校准失败";
+            if (!error.empty()) {
+                os << ":" << error;
+            }
+            os << "\"}";
+            return {true, os.str()};
+        }
+        std::ostringstream os;
+        os << "{\"ok\":true,\"aec_render_delay_ms\":" << delay << "}";
+        return {false, os.str()};
+    });
+    server.RegisterTool(tool);
+}
+
+}  // namespace xzcli

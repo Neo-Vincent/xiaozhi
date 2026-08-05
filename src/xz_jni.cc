@@ -75,6 +75,13 @@ void EngineMain(std::string config_path, int http_port) {
         }
         cfg.vad_model = dir + "/models/silero_vad.onnx";
         cfg.wake_word_model = dir + "/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01";
+        // Debug: in VAD-trigger / always-stream test mode, dump the raw (pre-AEC)
+        // and (echo-cancelled) mic PCM so the captured audio can be analysed
+        // offline for sampling quality / AEC over-suppression.
+        if ((cfg.vad_trigger || cfg.always_stream) && cfg.dump_wav_path.empty()) {
+            cfg.dump_wav_path = dir + "/mic_dump.wav";
+            cfg.dump_raw_wav_path = dir + "/mic_raw.wav";
+        }
     }
     {
         std::lock_guard<std::mutex> lock(g_mutex);

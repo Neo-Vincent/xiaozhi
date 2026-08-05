@@ -90,6 +90,7 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddNumberToObject(root, "mem_total_mb", sys.mem_total_mb);
         cJSON_AddNumberToObject(root, "uptime_seconds", sys.uptime_seconds);
         cJSON_AddNumberToObject(root, "volume", CurrentVolume());
+        cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg_.aec_render_delay_ms);
         cJSON_AddStringToObject(root, "model", sys.model.c_str());
         char* str = cJSON_Print(root);
         res.content_type = "application/json";
@@ -102,6 +103,9 @@ void ConfigServer::Attach(HttpServer& server) {
     });
     server.OnPost("/api/volume", [this](const HttpRequest& req, HttpResponse& res) {
         HandlePostVolume(req, res);
+    });
+    server.OnPost("/api/aec/calibrate", [this](const HttpRequest& req, HttpResponse& res) {
+        HandlePostAecCalib(req, res);
     });
 }
 
@@ -256,6 +260,29 @@ int ConfigServer::CurrentVolume() const {
     return 100;
 }
 
+void ConfigServer::HandlePostAecCalib(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    res.content_type = "application/json";
+    if (!aec_calib_) {
+        res.body = "{\"ok\":false,\"error\":\"calibration unavailable\"}";
+        return;
+    }
+    std::string error;
+    int delay = aec_calib_(&error);
+    cJSON* root = cJSON_CreateObject();
+    if (delay < 0) {
+        cJSON_AddBoolToObject(root, "ok", false);
+        cJSON_AddStringToObject(root, "error", error.empty() ? "failed" : error.c_str());
+    } else {
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "aec_render_delay_ms", delay);
+    }
+    char* str = cJSON_PrintUnformatted(root);
+    res.body = str ? str : "{\"ok\":false}";
+    if (str) cJSON_free(str);
+    cJSON_Delete(root);
+}
+
 void ConfigServer::HandleGetVolume(const HttpRequest& req, HttpResponse& res) {
     (void)req;
     cJSON* root = cJSON_CreateObject();
@@ -318,7 +345,10 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "style=\"background:#1E88E5\"></span></div><span id=\"micv\">0%</span></td></tr>"
          << "<tr><th>音量</th><td><input type=\"range\" id=\"vol\" min=\"0\" max=\"100\" "
             "value=\"20\"><span id=\"volv\">20%</span></td></tr>"
-         << "<tr><th>机型</th><td id=\"model\">-</td></tr>"
+            "<tr><th>AEC 延迟</th><td><span id=\"aecdelay\">-</span> ms</td></tr>"
+             "<tr><th>AEC 校准</th><td><button id=\"calib\">重新校准</button>"
+             "<span id=\"calibres\"></span></td></tr>"
+             "<tr><th>机型</th><td id=\"model\">-</td></tr>"
          << "<tr><th>CPU 使用率</th><td id=\"cpu\">-</td></tr>"
          << "<tr><th>内存</th><td id=\"mem\">-</td></tr>"
          << "<tr><th>运行时间</th><td id=\"uptime\">-</td></tr>"
@@ -332,6 +362,13 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "const v=document.getElementById('vol'),vv=document.getElementById('volv');"
             "v.oninput=()=>{vv.textContent=v.value+'%';"
             "fetch('/api/volume',{method:'POST',body:new URLSearchParams({volume:v.value})});};"
+            "const cb=document.getElementById('calib'),cr=document.getElementById('calibres');"
+            "cb.onclick=()=>{cb.disabled=true;cr.textContent='校准中...';"
+            "fetch('/api/aec/calibrate',{method:'POST'}).then(r=>r.json()).then(j=>{"
+            "if(j.ok){cr.textContent='完成: '+j.aec_render_delay_ms+' ms';"
+            "document.getElementById('aecdelay').textContent=j.aec_render_delay_ms;"
+            "}else{cr.textContent='失败: '+(j.error||'');}"
+            "cb.disabled=false;}).catch(()=>{cr.textContent='失败';cb.disabled=false;});};"
             "async function refresh(){try{"
             "const j=await (await fetch('/api/status')).json();"
             "setHtml('conn',j.connection==='已连接'?'<span class=\"ok\">已连接</span>':"
@@ -346,6 +383,7 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "document.getElementById('micbar').style.width=l+'%';"
             "if(document.activeElement!==v){const vol=j.volume||0;"
             "v.value=vol;vv.textContent=vol+'%';}"
+            "setText('aecdelay',j.aec_render_delay_ms!=null?j.aec_render_delay_ms:'-');"
             "setText('model',j.model);"
             "const cpu=(j.cpu_percent||0);setText('cpu',cpu.toFixed(2)+' %');"
             "const used=(j.mem_used_mb||0),total=(j.mem_total_mb||0);"

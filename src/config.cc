@@ -59,6 +59,18 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsBool(v)) cfg.use_aec = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "use_audio");
     if (cJSON_IsBool(v)) cfg.use_audio = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "mic_gain");
+    if (cJSON_IsNumber(v)) cfg.mic_gain_db = v->valueint;
+    v = cJSON_GetObjectItem(root, "aec_render_delay_ms");
+    if (cJSON_IsNumber(v)) cfg.aec_render_delay_ms = v->valueint;
+    v = cJSON_GetObjectItem(root, "vad_trigger");
+    if (cJSON_IsBool(v)) cfg.vad_trigger = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "always_stream");
+    if (cJSON_IsBool(v)) cfg.always_stream = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "dump_wav_path");
+    if (cJSON_IsString(v)) cfg.dump_wav_path = v->valuestring;
+    v = cJSON_GetObjectItem(root, "dump_raw_wav_path");
+    if (cJSON_IsString(v)) cfg.dump_raw_wav_path = v->valuestring;
     v = cJSON_GetObjectItem(root, "input_device");
     if (cJSON_IsString(v)) cfg.input_device = v->valuestring;
     v = cJSON_GetObjectItem(root, "output_device");
@@ -82,6 +94,12 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddNumberToObject(root, "frame_duration_ms", cfg.frame_duration_ms);
     cJSON_AddBoolToObject(root, "use_aec", cfg.use_aec);
     cJSON_AddBoolToObject(root, "use_audio", cfg.use_audio);
+    cJSON_AddNumberToObject(root, "mic_gain", cfg.mic_gain_db);
+    cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg.aec_render_delay_ms);
+    cJSON_AddBoolToObject(root, "vad_trigger", cfg.vad_trigger);
+    cJSON_AddBoolToObject(root, "always_stream", cfg.always_stream);
+    cJSON_AddStringToObject(root, "dump_wav_path", cfg.dump_wav_path.c_str());
+    cJSON_AddStringToObject(root, "dump_raw_wav_path", cfg.dump_raw_wav_path.c_str());
     cJSON_AddStringToObject(root, "input_device", cfg.input_device.c_str());
     cJSON_AddStringToObject(root, "output_device", cfg.output_device.c_str());
     cJSON_AddNumberToObject(root, "log_level", cfg.log_level);
@@ -118,6 +136,16 @@ void PrintUsage(const char* prog) {
             "  -f, --frame <ms>         frame duration (default 60)\n"
             "      --no-aec             disable echo cancellation\n"
             "      --no-audio           run without audio devices (protocol test)\n"
+            "      --mic-gain <db>      extra fixed digital mic gain (dB, 0=none)\n"
+            "                           for a quiet capture device\n"
+            "      --aec-delay <ms>     AEC echo-path render delay (ms); OpenSL\n"
+            "                           playback buffers audio, tune to match\n"
+            "      --vad-trigger        bypass wake word; auto start/stop\n"
+            "                           listening from the local VAD\n"
+            "      --always-stream      bypass wake word + VAD; stream all mic\n"
+            "                           audio to the server continuously\n"
+            "      --dump-wav <file>    write (echo-cancelled) mic PCM to a\n"
+            "                           16k mono WAV for sampling diagnostics\n"
             "      --http-port <port>   start HTTP config server on port (0=off)\n"
             "      --config-file <path> JSON config file for HTTP persistence\n"
             "      --log-level <0-3>    logging verbosity: 0=error 1=warn 2=info\n"
@@ -193,8 +221,18 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.frame_duration_ms = std::atoi(next(arg.c_str()));
         } else if (arg == "--no-aec") {
             cfg.use_aec = false;
+        } else if (arg == "--mic-gain") {
+            cfg.mic_gain_db = std::atoi(next(arg.c_str()));
+        } else if (arg == "--aec-delay") {
+            cfg.aec_render_delay_ms = std::atoi(next(arg.c_str()));
         } else if (arg == "--no-audio") {
             cfg.use_audio = false;
+        } else if (arg == "--vad-trigger") {
+            cfg.vad_trigger = true;
+        } else if (arg == "--always-stream") {
+            cfg.always_stream = true;
+        } else if (arg == "--dump-wav") {
+            cfg.dump_wav_path = next(arg.c_str());
         } else if (arg == "--http-port") {
             cfg.http_port = std::atoi(next(arg.c_str()));
         } else if (arg == "--config-file") {

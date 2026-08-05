@@ -324,7 +324,10 @@ void OpenSlAudioIO::PushPcm(std::deque<int16_t>& pending, size_t max_pending,
 
 bool OpenSlAudioIO::Play(const int16_t* data, size_t samples) {
     // TTS path: app-rate (16k) mono; resampled to the device rate in Pump.
-    PushPcm(play_pending_, frame_samples_ * 32, data, samples);
+    // Keep the buffer small (~6 frames) so the AEC render reference stays
+    // closely time-aligned with the actual speaker echo (large buffers add
+    // variable delay that AEC3 cannot track).
+    PushPcm(play_pending_, frame_samples_ * 6, data, samples);
     return true;
 }
 

@@ -39,7 +39,16 @@ if [ "${1:-}" = "run" ]; then
     echo "== running =="
     # OpenSL ES uses the normal app audio path (no /dev/snd, no SELinux
     # changes, no root). The CLI runs from the shell uid.
-    "$ADB" -s "$R1_IP" shell "cd $DEST && LD_LIBRARY_PATH=$DEST ./xiaozhi_cli -m $DEST/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 --vad-model $DEST/models/silero_vad.onnx --playback-rate 44100 -u ${XIAOZHI_SERVER:-ws://192.168.9.100:8001/xiaozhi/v1}"
+    # VAD_TRIGGER=1 bypasses the wake word: VAD speech opens a listening
+    # session and sends the mic audio straight to the server (ASR test).
+    RUN_ARGS=""
+    if [ "${VAD_TRIGGER:-0}" = "1" ]; then
+        echo "== VAD-trigger mode (no wake word) =="
+        RUN_ARGS="--vad-trigger"
+    else
+        RUN_ARGS="-m $DEST/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
+    fi
+    "$ADB" -s "$R1_IP" shell "cd $DEST && LD_LIBRARY_PATH=$DEST ./xiaozhi_cli $RUN_ARGS --vad-model $DEST/models/silero_vad.onnx --playback-rate 44100 -u ${XIAOZHI_SERVER:-ws://192.168.9.100:8001/xiaozhi/v1}"
 fi
 
 echo "deploy done: $DEST"
