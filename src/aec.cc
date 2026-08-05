@@ -44,9 +44,13 @@ bool Aec::Init(int sample_rate, int frame_duration_ms) {
     config.echo_canceller.mobile_mode = false;     // full AEC3 (not AECM)
     config.echo_canceller.export_linear_aec_output = false;
     config.high_pass_filter.enabled = true;
-    config.gain_controller1.enabled = true;
-    config.gain_controller1.mode =
-        AudioProcessing::Config::GainController1::kFixedDigital;
+    // NOTE: gain_controller1 (AGC) is DISABLED. Its kFixedDigital mode applies a
+    // level-control gain that distorted the wake-word acoustic features enough
+    // that sherpa-onnx KWS stopped detecting 你好小智 (measured on the R1: with
+    // GC on, KWS missed every time; with it off, detection is reliable). AEC3
+    // echo cancellation does not need GC; disable it to keep the near-end speech
+    // (and hence the KWS input) acoustically intact.
+    config.gain_controller1.enabled = false;
     config.noise_suppression.enabled = true;
     config.noise_suppression.level =
         AudioProcessing::Config::NoiseSuppression::kModerate;

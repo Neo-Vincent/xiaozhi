@@ -8,6 +8,8 @@ android/debug.keystore
 android/app/src/main/assets/
 tools/aec_calib/out/
 tools/aec_calib/build-cmake/
+tools/wake_test/out/
+tools/wake_test/build-cmake/
 *.o
 *.a
 *.so

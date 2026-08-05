@@ -725,16 +725,20 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
 
     // Idle / music: wake-word only, gated by the VAD. The neural KWS is only fed
     // while speech is present, which is where almost all of its CPU cost goes;
-    // during silence we skip it entirely. After a sustained silence we also
-    // reset the detector so stale decoder state can't cause a false trigger or
-    // a decode backlog when speech resumes.
+    // during silence we skip it entirely. We do NOT manually Reset() the KWS on
+    // silence: the sherpa-onnx keyword spotter re-arms itself automatically
+    // after ~1.5s of silence following a detection (it tracks trailing blanks).
+    // A manual reset here would break the re-arm and the device could only ever
+    // wake once (the second wake word is never detected).
     if (wake_word_enabled_ && (state_ == DeviceState::kIdle ||
                                state_ == DeviceState::kMusic)) {
         if (vad_.speaking()) {
             wake_word_->Feed(buf.data(), buf.size());
             idle_silent_frames_ = 0;
         } else if (++idle_silent_frames_ > kKwsResetAfterSilentFrames) {
-            wake_word_->Reset();
+            // Reset the VAD-side silence counter only; the KWS stream is left
+            // alone so its internal trailing-blank re-arm can fire naturally.
+            idle_silent_frames_ = 0;
         }
     }
 }

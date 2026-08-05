@@ -154,7 +154,15 @@ public:
                 if (detected_cb_) {
                     detected_cb_(ww);
                 }
-                Reset();
+                // IMPORTANT: do NOT Reset() here. The sherpa-onnx keyword
+                // spotter re-arms itself automatically after detecting the
+                // keyword (it tracks trailing blanks and resets after ~1.5s of
+                // silence, see keyword-spotter-transducer-impl DecodeStreams).
+                // Calling Reset() immediately after a detection interrupts that
+                // mechanism and the stream can never detect a SECOND keyword
+                // (observed: only the first wake word ever fires). The caller
+                // may still Reset() after a long idle gap, but the detection
+                // path itself must leave the stream alone.
             }
         }
     }

@@ -40,6 +40,9 @@ public:
     bool initialized() const { return initialized_; }
     int frame_samples() const { return frame_samples_; }
 
+    // Access the underlying webrtc::AudioProcessing (test tools only).
+    void* RawApm() const { return apm_; }
+
 private:
     void* apm_ = nullptr;  // webrtc::AudioProcessing*
     bool initialized_ = false;
