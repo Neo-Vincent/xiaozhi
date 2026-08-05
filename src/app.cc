@@ -87,9 +87,16 @@ App::~App() {
 }
 
 void App::SetState(DeviceState s) {
+    const DeviceState old = state_.load();
     state_ = s;
     const char* names[] = {"idle", "connecting", "listening", "speaking", "music", "aborting"};
     fprintf(stderr, "\r[state] %s\n", names[static_cast<int>(s)]);
+    if (log_store_) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "%s -> %s", names[static_cast<int>(old)],
+                 names[static_cast<int>(s)]);
+        log_store_->Add("state", buf);
+    }
 }
 
 DeviceState App::IdleOrMusic() const {
@@ -344,6 +351,11 @@ void App::InitProtocol() {
         }
     });
     protocol_->OnIncomingJson([this](const cJSON* root) { HandleServerJson(root); });
+    protocol_->OnTraffic([this](bool incoming, const std::string& text) {
+        if (log_store_) {
+            log_store_->Add(incoming ? "server" : "send", text);
+        }
+    });
     protocol_->OnDisconnected([this]() {
         fprintf(stderr, "\n[app] disconnected from server\n");
         // Abnormal drop: clear the session state without auto-resuming the
@@ -992,7 +1004,9 @@ int App::Run() {
             config_.config_path = "xiaozhi_config.json";
         }
         http_server_ = std::make_unique<HttpServer>(config_.http_port);
+        log_store_ = std::make_unique<LogStore>();
         config_server_ = std::make_unique<ConfigServer>(config_.config_path, config_);
+        config_server_->SetLogStore(log_store_.get());
         config_server_->Attach(*http_server_);
         config_server_->OnConfigSaved([this](const Config& cfg) {
             fprintf(stderr, "\n[config] saved by web UI; server_url=%s\n",

@@ -84,6 +84,7 @@ set(XZ_SOURCES
     src/websocket.cc
     src/protocol.cc
     src/log.cc
+    src/log_store.cc
     src/opus_codec.cc
     src/aec.cc
     src/aec_calib.cc

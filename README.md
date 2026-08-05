@@ -42,6 +42,7 @@ src/                 CLI 源码
   wake_word_sherpa.* sherpa-onnx 唤醒词实现
   app.*              CLI 主循环与状态机
   config.*           配置解析
+  log_store.*        设备日志环形缓冲（状态转移 + 收发消息，供 /log 网页查看）
 tools/
   i2creg.c           i2c 寄存器读取小工具（调试 ES7243/AK7755 用，需 root）
 third_party/         依赖（见 fetch 脚本）
@@ -105,9 +106,25 @@ cmake --build build -j$(nproc)
 - `GET  /chat`       对话框聊天页（气泡 UI + 输入框，每 2 秒轮询）
 - `POST /api/chat`   发送文本到服务器（`{"type":"listen","state":"detect","text":"..."}` 格式）
 - `GET  /api/chat`   对话历史 JSON（user/assistant 消息）
+- `GET  /log`        设备日志页（终端风格，JS 每秒轮询 `/api/log` 增量追加；含「清空」按钮）
+- `GET  /api/log`    设备日志 JSON（滚动环形缓冲，最多 2000 条；支持 `?since=<seq>` 增量拉取、
+                      `?limit=<n>` 上限）。每条含 `seq`/`time`（`YYYY-MM-DD HH:MM:SS.mmm`）/
+                     `category`/`message`
+- `POST /api/log/clear` 清空设备日志
 
 保存后的配置写入 `--config-file` 指定的 JSON 文件，下次启动时自动加载；连接服务器失败时
 CLI 会保持运行，方便通过网页修改配置后重启。
+
+### 设备日志页
+
+`/log` 页实时显示三类带时间戳的事件（环形缓冲，滚动保留最近 2000 条）：
+
+- **状态转移**（`category=state`）：设备状态机每次切换，如 `idle -> listening`、`listening -> speaking`；
+- **服务器消息**（`category=server`）：从服务器收到的每条 JSON（含 hello 握手、`tts`/`stt`/`llm`/`mcp`）；
+- **发给服务器的消息**（`category=send`）：设备发给服务器的每条 JSON（含 hello、`listen` 指令、MCP 调用）。
+
+`GET /api/log?since=<seq>` 返回 `seq > since` 的新条目（前端据此增量追加，前端每秒轮询）；
+`POST /api/log/clear` 清空。二进制音频帧不记入日志（避免刷屏）。
 
 R1 上示例：
 

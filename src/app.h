@@ -18,6 +18,7 @@
 #include "vad.h"
 #include "config_server.h"
 #include "http_server.h"
+#include "log_store.h"
 #include "opus_codec.h"
 #include "protocol.h"
 #include "wake_word.h"
@@ -120,6 +121,9 @@ private:
     std::unique_ptr<McpServer> mcp_server_;
     std::unique_ptr<IMediaPlayer> media_player_;
     std::unique_ptr<IBluetooth> bluetooth_;
+    // Rolling log fed by state transitions + protocol traffic, served by the
+    // web UI at /log (see log_store.h).
+    std::unique_ptr<LogStore> log_store_;
 
     std::atomic<DeviceState> state_{DeviceState::kIdle};
     std::atomic<bool> running_{true};

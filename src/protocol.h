@@ -78,6 +78,12 @@ public:
     void OnDisconnected(std::function<void()> cb);
     void OnNetworkError(std::function<void(const std::string&)> cb);
 
+    // Wire-level traffic for the web log viewer: invoked for every JSON text
+    // message received from (incoming=true) or sent to (incoming=false) the
+    // server, including the hello handshake. cb may be called from Poll() or
+    // from any sender thread; keep it cheap and thread-safe.
+    void OnTraffic(std::function<void(bool incoming, const std::string& text)> cb);
+
     // Must be called periodically (e.g. every 50ms) from the poll thread.
     bool Poll(int timeout_ms = 50);
 
@@ -120,6 +126,7 @@ private:
     std::function<void()> on_connected_;
     std::function<void()> on_disconnected_;
     std::function<void(const std::string&)> on_network_error_;
+    std::function<void(bool, const std::string&)> on_traffic_;
 };
 
 }  // namespace xzcli

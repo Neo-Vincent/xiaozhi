@@ -29,6 +29,13 @@ add_executable(resampler_test resampler_test.cc
 target_include_directories(resampler_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 
+# LogStore rolling buffer test.
+add_executable(log_store_test log_store_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/log_store.cc)
+target_include_directories(log_store_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_test(NAME log_store_test COMMAND log_store_test)
+
 # MCP server + music tools test.
 add_executable(mcp_test mcp_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/mcp_server.cc

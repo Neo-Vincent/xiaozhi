@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "http_server.h"
+#include "log_store.h"
 #include "system_info.h"
 
 namespace xzcli {
@@ -64,6 +65,11 @@ public:
         aec_calib_ = std::move(cb);
     }
 
+    // Rolling log store fed by the application (state transitions + protocol
+    // traffic); rendered by GET /log and drained by GET /api/log. Owned by the
+    // caller (the App) and kept alive for the whole session.
+    void SetLogStore(LogStore* store) { log_store_ = store; }
+
 private:
     void HandleIndex(const HttpRequest& req, HttpResponse& res);
     void HandleGetConfig(const HttpRequest& req, HttpResponse& res);
@@ -75,6 +81,9 @@ private:
     void HandleGetVolume(const HttpRequest& req, HttpResponse& res);
     void HandlePostVolume(const HttpRequest& req, HttpResponse& res);
     void HandlePostAecCalib(const HttpRequest& req, HttpResponse& res);
+    void HandleLog(const HttpRequest& req, HttpResponse& res);
+    void HandleApiLog(const HttpRequest& req, HttpResponse& res);
+    void HandleClearLog(const HttpRequest& req, HttpResponse& res);
     int CurrentVolume() const;
 
     std::string config_path_;
@@ -89,6 +98,7 @@ private:
     std::function<int()> volume_getter_;
     std::function<void(int)> volume_setter_;
     std::function<int(std::string* error)> aec_calib_;
+    LogStore* log_store_ = nullptr;
 };
 
 }  // namespace xzcli

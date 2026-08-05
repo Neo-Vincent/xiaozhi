@@ -51,6 +51,15 @@ void ConfigServer::Attach(HttpServer& server) {
     server.OnGet("/chat", [this](const HttpRequest& req, HttpResponse& res) {
         HandleChat(req, res);
     });
+    server.OnGet("/log", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleLog(req, res);
+    });
+    server.OnGet("/api/log", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleApiLog(req, res);
+    });
+    server.OnPost("/api/log/clear", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleClearLog(req, res);
+    });
     server.OnPost("/api/chat", [this](const HttpRequest& req, HttpResponse& res) {
         HandlePostChat(req, res);
     });
@@ -170,7 +179,8 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
 
     html << "<button type=\"submit\">保存</button>"
          << "<div id=\"saved\">已保存</div>"
-         << "<div class=\"hint\" style=\"margin-top:16px\"><a href=\"/status\">状态</a></div>"
+         << "<div class=\"hint\" style=\"margin-top:16px\"><a href=\"/status\">状态</a> | "
+            "<a href=\"/log\">日志</a></div>"
          << "</form>"
          << "<script>function save(e){e.preventDefault();const f=new FormData(e.target);"
             "fetch('/config',{method:'POST',body:new URLSearchParams(f)}).then(r=>r.json()).then("
@@ -393,7 +403,7 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "setText('detail',j.detail||'');"
             "}catch(e){}}setInterval(refresh,1000);refresh();"
          << "</script>"
-         << "<p><a href=\"/\">返回配置</a> | <a href=\"/chat\">对话</a> | <a href=\"/status\">刷新</a></p></body></html>";
+         << "<p><a href=\"/\">返回配置</a> | <a href=\"/chat\">对话</a> | <a href=\"/log\">日志</a> | <a href=\"/status\">刷新</a></p></body></html>";
     res.content_type = "text/html; charset=utf-8";
     res.body = html.str();
 }
@@ -479,6 +489,121 @@ void ConfigServer::HandleGetChatHistory(const HttpRequest& req, HttpResponse& re
     res.body = str ? str : "{\"messages\":[]}";
     if (str) cJSON_free(str);
     cJSON_Delete(root);
+}
+
+void ConfigServer::HandleLog(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    // Static page: JS polls /api/log?since=<last_seq> every second and appends
+    // the new entries, so the server never re-renders the whole HTML.
+    std::ostringstream html;
+    html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>xiaozhi-cli 日志</title>"
+            "<style>"
+            "body{font-family:ui-monospace,Menlo,Consolas,monospace;background:#1e1e1e;"
+            "color:#d4d4d4;margin:0}"
+            "header{position:sticky;top:0;background:#252526;padding:10px 16px;display:flex;"
+            "gap:12px;align-items:center;border-bottom:1px solid #333}"
+            "h1{font-size:16px;margin:0;font-weight:600;flex:1}"
+            "button{padding:4px 12px;background:#0e639c;color:#fff;border:none;border-radius:4px;"
+            "cursor:pointer;font-size:12px}"
+            "#log{max-width:1100px;margin:0 auto;padding:8px 16px}"
+            ".row{padding:3px 0;border-bottom:1px dashed #2a2a2a;font-size:13px;display:flex;"
+            "gap:10px;white-space:pre-wrap;word-break:break-all}"
+            ".time{color:#6a9955;flex-shrink:0}"
+            ".badge{flex-shrink:0;font-size:11px;padding:0 6px;border-radius:3px;"
+            "align-self:flex-start}"
+            ".badge.state{background:#4a4a4a;color:#e8e8e8}"
+            ".badge.server{background:#0e639c;color:#fff}"
+            ".badge.send{background:#1a6b1a;color:#fff}"
+            ".msg{color:#d4d4d4}"
+            "</style></head><body>"
+         << "<header><h1>设备日志</h1><span id=\"count\" "
+            "style=\"color:#888;font-size:12px\"></span><button id=\"clear\">清空</button></header>"
+         << "<div id=\"log\"></div>"
+         << "<script>"
+            "let lastSeq=0,busy=false;"
+            "function esc(s){return (s==null?'':String(s)).replace(/&/g,'&amp;')"
+            ".replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}"
+            "const badges={state:'状态',server:'服务器',send:'发送'};"
+            "async function refresh(){if(busy)return;busy=true;try{"
+            "const r=await fetch('/api/log?since='+lastSeq);"
+            "const j=await r.json();"
+            "const box=document.getElementById('log');"
+            "for(const e of j.entries){"
+            "const row=document.createElement('div');row.className='row';"
+            "row.innerHTML='<span class=\"time\">'+esc(e.time)+'</span>'"
+            "+'<span class=\"badge '+esc(e.category)+'\">'+esc(badges[e.category]||e.category)+'</span>'"
+            "+'<span class=\"msg\">'+esc(e.message)+'</span>';"
+            "box.appendChild(row);"
+            "}"
+            "if(j.entries.length){box.scrollTop=box.scrollHeight;}"
+            "lastSeq=j.last_seq;"
+            "document.getElementById('count').textContent=j.last_seq+' 条';"
+            "}catch(e){}busy=false;}"
+            "document.getElementById('clear').onclick=()=>{"
+            "fetch('/api/log/clear',{method:'POST'});"
+            "lastSeq=0;document.getElementById('log').innerHTML='';};"
+            "setInterval(refresh,1000);refresh();"
+         << "</script>"
+         << "<p style=\"text-align:center;font-size:12px;color:#888\">"
+            "<a href=\"/status\" style=\"color:#888\">状态</a> | "
+            "<a href=\"/\" style=\"color:#888\">配置</a> | "
+            "<a href=\"/chat\" style=\"color:#888\">对话</a></p></body></html>";
+    res.content_type = "text/html; charset=utf-8";
+    res.body = html.str();
+}
+
+void ConfigServer::HandleApiLog(const HttpRequest& req, HttpResponse& res) {
+    // Parse ?since=<seq>&limit=<n> from the query string.
+    int64_t since = 0;
+    int limit = 200;
+    std::istringstream qs(req.query);
+    std::string kv;
+    while (std::getline(qs, kv, '&')) {
+        size_t eq = kv.find('=');
+        std::string key = (eq == std::string::npos) ? kv : kv.substr(0, eq);
+        std::string val = (eq == std::string::npos) ? "" : kv.substr(eq + 1);
+        if (key == "since") {
+            since = std::atoll(val.c_str());
+        } else if (key == "limit") {
+            int n = std::atoi(val.c_str());
+            if (n > 0 && n <= 1000) {
+                limit = n;
+            }
+        }
+    }
+    cJSON* root = cJSON_CreateObject();
+    std::vector<LogEntry> entries;
+    int64_t last_seq = 0;
+    if (log_store_) {
+        log_store_->Since(since, limit, entries, last_seq);
+    }
+    cJSON_AddNumberToObject(root, "last_seq", last_seq);
+    cJSON* arr = cJSON_CreateArray();
+    for (const auto& e : entries) {
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "seq", e.seq);
+        cJSON_AddStringToObject(item, "time", e.time.c_str());
+        cJSON_AddStringToObject(item, "category", e.category.c_str());
+        cJSON_AddStringToObject(item, "message", e.message.c_str());
+        cJSON_AddItemToArray(arr, item);
+    }
+    cJSON_AddItemToObject(root, "entries", arr);
+    char* str = cJSON_PrintUnformatted(root);
+    res.content_type = "application/json";
+    res.body = str ? str : "{\"last_seq\":0,\"entries\":[]}";
+    if (str) cJSON_free(str);
+    cJSON_Delete(root);
+}
+
+void ConfigServer::HandleClearLog(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    if (log_store_) {
+        log_store_->Clear();
+    }
+    res.content_type = "application/json";
+    res.body = "{\"ok\":true}";
 }
 
 }  // namespace xzcli

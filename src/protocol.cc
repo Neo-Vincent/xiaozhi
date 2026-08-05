@@ -29,6 +29,10 @@ void Protocol::OnNetworkError(std::function<void(const std::string&)> cb) {
     on_network_error_ = std::move(cb);
 }
 
+void Protocol::OnTraffic(std::function<void(bool, const std::string&)> cb) {
+    on_traffic_ = std::move(cb);
+}
+
 void Protocol::AddTextFontCapabilities(cJSON* root) {
     cJSON* text_font = cJSON_CreateObject();
     cJSON_AddStringToObject(text_font, "bundle", "noto-v1");
@@ -150,6 +154,9 @@ bool Protocol::SendText(const std::string& text) {
     if (!ws_.IsConnected()) {
         return false;
     }
+    if (on_traffic_) {
+        on_traffic_(false, text);
+    }
     return ws_.SendText(text);
 }
 
@@ -234,6 +241,9 @@ void Protocol::HandleBinaryMessage(const uint8_t* data, size_t len) {
 }
 
 void Protocol::HandleTextMessage(const std::string& text) {
+    if (on_traffic_) {
+        on_traffic_(true, text);
+    }
     cJSON* root = cJSON_Parse(text.c_str());
     if (root == nullptr) {
         fprintf(stderr, "[protocol] malformed JSON: %.200s\n", text.c_str());
