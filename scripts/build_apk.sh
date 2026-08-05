@@ -142,9 +142,7 @@ cat > "$ASSETS/config.json" << 'EOF'
   "use_aec": true,
   "use_audio": true,
   "mic_gain": 18,
-  "aec_render_delay_ms": 670,
-  "vad_trigger": false,
-  "always_stream": false
+  "aec_render_delay_ms": 670
 }
 EOF
 

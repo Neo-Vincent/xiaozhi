@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "audio_io.h"
+#include "http_stream.h"
 #include "media_player.h"
 #include "resampler.h"
 
@@ -33,8 +34,16 @@ public:
     IMediaPlayer::PlayerState State() const override { return state_; }
     std::string CurrentUrl() const override { return current_url_; }
     bool Active() const override { return state_ != IMediaPlayer::PlayerState::kIdle; }
+    void SetStateObserver(IMediaPlayer::StateObserver cb) override {
+        state_observer_ = std::move(cb);
+    }
+    void SetTrackEndedCallback(IMediaPlayer::TrackEndedCallback cb) override {
+        track_ended_cb_ = std::move(cb);
+    }
 
 private:
+    // Set the playback state, notifying the observer on change.
+    void SetPlayerState(IMediaPlayer::PlayerState s);
     // Decode loop: read from http stream, feed mad, call back for PCM.
     void DecodeLoop();
     // Output loop: drain PCM ring buffer to audio device.
@@ -46,17 +55,27 @@ private:
     // Push a frame to the device via the device-rate path when available.
     void PlayToDevice(const int16_t* data, size_t samples);
 
-    // Ring buffer helpers.
-    void RingPush(const int16_t* data, size_t samples);
+    // Ring buffer helpers. RingPush returns false if the push could not be made
+    // within `stall_ms` (the consumer/device is stalled) - used as a backstop
+    // so a stalled track is detected as "ended" instead of hanging forever.
+    bool RingPush(const int16_t* data, size_t samples, int64_t stall_ms);
     bool RingPop(int16_t* out, size_t samples);
+    // Number of samples currently in the ring (diagnostics).
+    size_t RingFill();
 
     AudioIO* audio_ = nullptr;
     std::thread decode_thread_;
     std::thread output_thread_;
     std::atomic<IMediaPlayer::PlayerState> state_{IMediaPlayer::PlayerState::kIdle};
     std::string current_url_;
+    IMediaPlayer::StateObserver state_observer_;
+    IMediaPlayer::TrackEndedCallback track_ended_cb_;
 
     bool abort_ = false;
+
+    // The HTTP stream, opened synchronously by Play() (so immediate failures
+    // can be reported to the MCP caller) and consumed by DecodeLoop.
+    HttpStream stream_;
 
     // PCM ring buffer (16-bit mono, 48 kHz).
     std::mutex ring_mutex_;

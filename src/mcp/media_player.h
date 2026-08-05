@@ -1,6 +1,7 @@
 #ifndef XIAOZHI_CLI_MEDIA_PLAYER_H
 #define XIAOZHI_CLI_MEDIA_PLAYER_H
 
+#include <functional>
 #include <string>
 
 namespace xzcli {
@@ -18,7 +19,22 @@ public:
         kPaused,
     };
 
-    // Start streaming + decoding `url`. Returns false on immediate failure.
+    // Observes playback state changes. Invoked from the thread that changed
+    // the state (the caller of Play/Pause/Resume/Stop, or the decode thread
+    // when a track ends naturally). The app uses it to keep its own device
+    // state machine in sync and to enforce TTS/music mutual exclusion.
+    using StateObserver = std::function<void(PlayerState)>;
+    virtual void SetStateObserver(StateObserver cb) = 0;
+
+    // Called when a track ends NATURALLY (decoded to EOF), not on Stop()/Pause().
+    // The app uses it to notify the server (music.finished) so the server can
+    // decide whether to play the next track or continue the conversation.
+    using TrackEndedCallback = std::function<void()>;
+    virtual void SetTrackEndedCallback(TrackEndedCallback cb) = 0;
+
+    // Start streaming + decoding `url`. Opens the stream synchronously (bounded
+    // by the HTTP timeout) and returns false on immediate failure, so the MCP
+    // music.play tool can report the failure back to the server.
     virtual bool Play(const std::string& url) = 0;
     virtual void Pause() = 0;
     virtual void Resume() = 0;

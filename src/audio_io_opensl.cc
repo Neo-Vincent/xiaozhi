@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "log.h"
+
 namespace xzcli {
 
 namespace {
@@ -191,10 +193,18 @@ void OpenSlAudioIO::PlayerCallback(SLAndroidSimpleBufferQueueItf queue, void* ct
     auto* self = static_cast<OpenSlAudioIO*>(ctx);
     {
         std::lock_guard<std::mutex> lock(self->play_mutex_);
+        self->consume_count_++;
         if (!self->queued_idx_.empty()) {
             int idx = self->queued_idx_.front();
             self->queued_idx_.pop_front();
             self->play_buf_in_use_[idx] = false;
+        }
+        // 5 s device heartbeat: this callback keeps firing while the device is
+        // pulling buffers. Silence here = the device stopped consuming.
+        if ((self->consume_count_ % 500) == 0) {
+            XZ_LOGI("[opensl] device consumed %llu buffers, queued=%zu pending_dev=%zu",
+                    (unsigned long long)self->consume_count_, self->queued_idx_.size(),
+                    self->play_pending_dev_.size());
         }
     }
     self->PumpPlayback();
@@ -210,6 +220,7 @@ void OpenSlAudioIO::PumpPlayback() {
     if (!running_ || player_queue_ == nullptr) {
         return;
     }
+    const bool was_empty = queued_idx_.empty();
     while (!play_pending_dev_.empty() || !play_pending_.empty()) {
         if (queued_idx_.size() >= static_cast<size_t>(kNumPlayBufs)) {
             return;
@@ -271,6 +282,12 @@ void OpenSlAudioIO::PumpPlayback() {
         }
         queued_idx_.push_back(free_idx);
     }
+    if (was_empty && !queued_idx_.empty() && player_ != nullptr) {
+        // The device buffer queue had fully drained (underrun). The R1's OpenSL
+        // player does not reliably resume pulling after the queue empties (e.g.
+        // the TTS->music switch), so re-assert PLAYING to kick it back on.
+        (*player_)->SetPlayState(player_, SL_PLAYSTATE_PLAYING);
+    }
 }
 
 bool OpenSlAudioIO::Start() {
@@ -314,8 +331,16 @@ void OpenSlAudioIO::PushPcm(std::deque<int16_t>& pending, size_t max_pending,
         return;
     }
     std::unique_lock<std::mutex> lock(play_mutex_);
+    const auto t0 = std::chrono::steady_clock::now();
     while (running_ && pending.size() + samples > max_pending) {
         play_cv_.wait(lock);
+    }
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+    if (waited > 500) {
+        XZ_LOGW("[opensl] PushPcm waited %lld ms (device not consuming?)",
+                (long long)waited);
     }
     pending.insert(pending.end(), data, data + samples);
     lock.unlock();
@@ -347,6 +372,43 @@ void OpenSlAudioIO::FlushPlayback() {
     }
     if (player_queue_ != nullptr) {
         (*player_queue_)->Clear(player_queue_);
+    }
+    // Wake any producer blocked in PushPcm(): it was waiting for pending space,
+    // which we just freed. Without this, a flush during a blocked PushPcm (e.g.
+    // a server disconnect while music plays) leaves the output thread blocked
+    // forever -> ring fills -> decode stalls.
+    play_cv_.notify_all();
+}
+
+void OpenSlAudioIO::KeepPlaybackAlive() {
+    // The R1's OpenSL player can silently stop pulling queued buffers (it does
+    // not always resume after an underrun), which would otherwise deadlock the
+    // whole media pipeline (ring fills, decode blocks, no EOF). Detect the
+    // stall here - buffers queued but none consumed since the last check - and
+    // hard-reset the device queue so playback continues.
+    std::lock_guard<std::mutex> lock(play_mutex_);
+    if (!running_ || player_ == nullptr) {
+        return;
+    }
+    const uint64_t c = consume_count_;
+    if (!queued_idx_.empty() && c == last_consume_count_) {
+        // Buffers were queued the whole time and none finished playing: the
+        // device is stuck. Drop the stale accounting, clear and re-prime the
+        // queue, and force the player back to PLAYING.
+        queued_idx_.clear();
+        for (int i = 0; i < kNumPlayBufs; i++) {
+            play_buf_in_use_[i] = false;
+        }
+        if (player_queue_ != nullptr) {
+            (*player_queue_)->Clear(player_queue_);
+        }
+        PumpPlayback();
+        (*player_)->SetPlayState(player_, SL_PLAYSTATE_PLAYING);
+        XZ_LOGE("[opensl] playback device stalled; reset queue");
+    }
+    last_consume_count_ = c;
+    if (!queued_idx_.empty()) {
+        (*player_)->SetPlayState(player_, SL_PLAYSTATE_PLAYING);
     }
 }
 

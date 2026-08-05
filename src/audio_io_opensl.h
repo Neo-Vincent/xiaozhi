@@ -44,6 +44,7 @@ public:
     bool supports_device_rate() const override { return true; }
     int device_rate() const override { return play_rate_ > 0 ? play_rate_ : sample_rate_; }
     void FlushPlayback() override;
+    void KeepPlaybackAlive() override;
     void SetDevices(const std::string&, const std::string&) override {}
 
     void SetPlaybackRate(int rate) override { playback_rate_ = rate; }
@@ -88,6 +89,12 @@ private:
     std::vector<std::vector<int16_t>> play_bufs_;
     std::deque<int> queued_idx_;
     bool play_buf_in_use_[kNumPlayBufs] = {false};
+    // Number of device buffers consumed since start (incremented in the player
+    // callback). Used by KeepPlaybackAlive() to detect a stalled device: if
+    // buffers are queued but this does not advance, the R1 player stopped
+    // pulling and needs a hard reset.
+    uint64_t consume_count_ = 0;
+    uint64_t last_consume_count_ = 0;
 
     int playback_rate_ = 0;  // 0 = use app rate (from SetPlaybackRate)
     int play_rate_ = 0;      // resolved player hardware rate

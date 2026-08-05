@@ -361,6 +361,7 @@ bool WebSocket::SendBinary(const std::vector<uint8_t>& data) {
 }
 
 bool WebSocket::SendFrame(Opcode opcode, const uint8_t* data, size_t len) {
+    std::lock_guard<std::mutex> lock(send_mutex_);
     if (!connected_) {
         last_error_ = "not connected";
         return false;

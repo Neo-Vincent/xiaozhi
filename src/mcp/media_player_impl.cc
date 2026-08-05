@@ -7,12 +7,18 @@
 #include <cstring>
 
 #include "http_stream.h"
+#include "log.h"
 #include "resampler.h"
 
 namespace xzcli {
 
 namespace {
 constexpr size_t kRingCapacity = 48000 * 4;  // ~4 seconds of 44.1/48 kHz mono PCM
+// If the audio device stops consuming for this long while there is data queued,
+// the playback is considered stalled and the track is force-ended (music.finished
+// still fires, the state machine does not hang). The ring holds ~4 s, so a
+// healthy device never comes close to this.
+constexpr int64_t kRingStallMs = 10000;
 }  // namespace
 
 MediaPlayer::MediaPlayer(AudioIO* audio) : audio_(audio) {
@@ -43,25 +49,45 @@ void MediaPlayer::PlayToDevice(const int16_t* data, size_t samples) {
     }
 }
 
-void MediaPlayer::RingPush(const int16_t* data, size_t samples) {
+size_t MediaPlayer::RingFill() {
     std::unique_lock<std::mutex> lock(ring_mutex_);
-    // Apply backpressure: wait until there is room instead of dropping PCM,
-    // so decode stays in sync with playback and the ring never overflows.
+    return (ring_tail_ + ring_cap_ - ring_head_) % ring_cap_;
+}
+
+bool MediaPlayer::RingPush(const int16_t* data, size_t samples, int64_t stall_ms) {
+    std::unique_lock<std::mutex> lock(ring_mutex_);
+    // Apply backpressure: wait until there is room instead of dropping PCM, so
+    // decode stays in sync with playback and the ring never overflows. If the
+    // consumer (the audio device) stalls, this would block forever; bound the
+    // wait so the decode loop can detect the stall and end the track.
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto deadline = t0 + std::chrono::milliseconds(stall_ms);
     size_t available = (ring_tail_ + ring_cap_ - ring_head_) % ring_cap_;
     size_t free_space = ring_cap_ - 1 - available;
     while (free_space < samples && !abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
         ring_cv_.wait_for(lock, std::chrono::milliseconds(5));
         available = (ring_tail_ + ring_cap_ - ring_head_) % ring_cap_;
         free_space = ring_cap_ - 1 - available;
     }
     if (abort_ || state_ == IMediaPlayer::PlayerState::kIdle) {
-        return;
+        return false;
+    }
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+    if (waited > 500) {
+        XZ_LOGW("[music] RingPush waited %lld ms (output not draining); ring full",
+                (long long)waited);
     }
     for (size_t i = 0; i < samples; i++) {
         ring_[ring_tail_] = data[i];
         ring_tail_ = (ring_tail_ + 1) % ring_cap_;
     }
     ring_cv_.notify_all();
+    return true;
 }
 
 bool MediaPlayer::RingPop(int16_t* out, size_t samples) {
@@ -77,11 +103,28 @@ bool MediaPlayer::RingPop(int16_t* out, size_t samples) {
     return true;
 }
 
+void MediaPlayer::SetPlayerState(IMediaPlayer::PlayerState s) {
+    if (state_ == s) {
+        return;
+    }
+    state_ = s;
+    if (state_observer_) {
+        state_observer_(s);
+    }
+}
+
 bool MediaPlayer::Play(const std::string& url) {
     Stop();
     current_url_ = url;
+    // Open the stream synchronously (bounded by the HTTP timeout) so an
+    // immediate failure can be reported to the MCP music.play caller instead
+    // of failing silently in the decode thread.
+    if (!stream_.Open(url, 10)) {
+        abort_ = false;
+        return false;
+    }
     abort_ = false;
-    state_ = IMediaPlayer::PlayerState::kPlaying;
+    SetPlayerState(IMediaPlayer::PlayerState::kPlaying);
 
     decode_thread_ = std::thread(&MediaPlayer::DecodeLoop, this);
     output_thread_ = std::thread(&MediaPlayer::OutputLoop, this);
@@ -90,19 +133,19 @@ bool MediaPlayer::Play(const std::string& url) {
 
 void MediaPlayer::Pause() {
     if (state_ == IMediaPlayer::PlayerState::kPlaying) {
-        state_ = IMediaPlayer::PlayerState::kPaused;
+        SetPlayerState(IMediaPlayer::PlayerState::kPaused);
     }
 }
 
 void MediaPlayer::Resume() {
     if (state_ == IMediaPlayer::PlayerState::kPaused) {
-        state_ = IMediaPlayer::PlayerState::kPlaying;
+        SetPlayerState(IMediaPlayer::PlayerState::kPlaying);
     }
 }
 
 void MediaPlayer::Stop() {
     abort_ = true;
-    state_ = IMediaPlayer::PlayerState::kIdle;
+    SetPlayerState(IMediaPlayer::PlayerState::kIdle);
     if (decode_thread_.joinable()) {
         decode_thread_.join();
     }
@@ -123,6 +166,8 @@ void MediaPlayer::OutputLoop() {
     const int out_rate = OutputRate();
     const size_t frame = static_cast<size_t>(out_rate) / 100;  // 10 ms
     std::vector<int16_t> pcm(frame);
+    auto last_beat = std::chrono::steady_clock::now();
+    size_t beat_bytes = 0;
     while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
         if (state_ == IMediaPlayer::PlayerState::kPaused) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -143,6 +188,15 @@ void MediaPlayer::OutputLoop() {
             // Headless: pace to real time so decode stays in sync.
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
+        // 5 s heartbeat: the output thread is alive and draining the ring.
+        beat_bytes += frame;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_beat >= std::chrono::seconds(5)) {
+            XZ_LOGI("[music] output beat: ~%d KB, ring fill %zu/%zu", (int)(beat_bytes / 10),
+                    (size_t)RingFill(), kRingCapacity);
+            beat_bytes = 0;
+            last_beat = now;
+        }
     }
     // Drain any remaining buffered audio after decode finishes.
     while (!abort_ && RingPop(pcm.data(), frame)) {
@@ -153,16 +207,7 @@ void MediaPlayer::OutputLoop() {
 }
 
 void MediaPlayer::DecodeLoop() {
-    HttpStream stream;
-    if (!stream.Open(current_url_, 10)) {
-        state_ = IMediaPlayer::PlayerState::kIdle;
-        return;
-    }
-
-    // minimp3 streaming decode. Its output is a clean, ffmpeg-quality MP3
-    // decode (no high-frequency noise like libmad's), so no post-filtering is
-    // needed; when the MP3 rate matches the output rate we pass PCM straight
-    // through with no resampling (44.1 kHz -> the R1's 44.1 kHz OpenSL device).
+    // The HTTP stream was already opened synchronously by Play().
     mp3dec_t mp3d;
     mp3dec_init(&mp3d);
     mp3dec_frame_info_t info;
@@ -173,10 +218,19 @@ void MediaPlayer::DecodeLoop() {
     // minimp3 writes up to MINIMP3_MAX_SAMPLES_PER_FRAME samples per channel.
     std::vector<int16_t> pcm(static_cast<size_t>(MINIMP3_MAX_SAMPLES_PER_FRAME) * 2);
     bool eof = false;
+    bool stalled = false;
+    size_t decoded_frames = 0;
+    auto last_beat = std::chrono::steady_clock::now();
 
     while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
+        // 5 s heartbeat: the decode thread is making progress.
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_beat >= std::chrono::seconds(5)) {
+            XZ_LOGI("[music] decode beat: %zu frames, eof=%d", decoded_frames, (int)eof);
+            last_beat = now;
+        }
         if (!eof && inbuf.size() < 8192) {
-            int r = stream.Read(tmp, sizeof(tmp));
+            int r = stream_.Read(tmp, sizeof(tmp));
             if (r <= 0) {
                 eof = true;
             } else {
@@ -230,12 +284,16 @@ void MediaPlayer::DecodeLoop() {
         if (mono.empty()) {
             continue;
         }
+        decoded_frames++;
 
         const int out_rate = OutputRate();
         if (info.hz == out_rate) {
             // Native rate: zero resampling, push straight to the ring buffer.
             for (size_t i = 0; i < mono.size(); i++) {
-                RingPush(&mono[i], 1);
+                if (!RingPush(&mono[i], 1, kRingStallMs)) {
+                    stalled = true;
+                    break;
+                }
             }
         } else {
             if (!player_resampler_.configured() || resample_from_rate_ != info.hz) {
@@ -245,15 +303,30 @@ void MediaPlayer::DecodeLoop() {
             std::vector<int16_t> r;
             player_resampler_.Process(mono.data(), mono.size(), r);
             for (size_t i = 0; i < r.size(); i++) {
-                RingPush(&r[i], 1);
+                if (!RingPush(&r[i], 1, kRingStallMs)) {
+                    stalled = true;
+                    break;
+                }
             }
+        }
+        if (stalled) {
+            XZ_LOGE("[music] playback stalled (device not consuming); stopping track");
+            break;
         }
     }
 
-    stream.Close();
+    stream_.Close();
 
     if (state_ != IMediaPlayer::PlayerState::kIdle) {
-        state_ = IMediaPlayer::PlayerState::kIdle;  // natural end
+        if (!stalled && track_ended_cb_) {
+            // True natural end (decoded to EOF): notify the server.
+            track_ended_cb_();
+        }
+        // On a stall the track did NOT finish, so music.finished is NOT sent;
+        // we just stop so the device state returns to kListening (see the
+        // media state observer). The OpenSL keep-alive normally recovers the
+        // device before this fires.
+        SetPlayerState(IMediaPlayer::PlayerState::kIdle);
     }
 }
 

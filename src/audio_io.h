@@ -55,6 +55,12 @@ public:
     // Clear pending playback audio (e.g. on abort).
     virtual void FlushPlayback() = 0;
 
+    // Re-assert the playback device is running. The R1's OpenSL player can stop
+    // pulling queued buffers on its own (underrun recovery quirk); the app calls
+    // this periodically while music plays so a stalled track keeps playing.
+    // No-op on backends without such a quirk.
+    virtual void KeepPlaybackAlive() {}
+
     // Optionally set explicit capture/playback device names before Init().
     // The OpenSL ES backend ignores these (it uses the system audio HAL).
     virtual void SetDevices(const std::string& capture, const std::string& playback) = 0;

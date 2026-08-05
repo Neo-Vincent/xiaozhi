@@ -26,9 +26,12 @@ public:
     PlayerState State() const override { return state_; }
     std::string CurrentUrl() const override { return played_url; }
     bool Active() const override { return state_ != PlayerState::kIdle; }
+    void SetStateObserver(StateObserver) override {}
+    void SetTrackEndedCallback(TrackEndedCallback cb) override { ended_cb = std::move(cb); }
     PlayerState state_ = PlayerState::kIdle;
     int volume = 70;
     std::string played_url;
+    TrackEndedCallback ended_cb;
 };
 
 // Parse JSON, extract id.

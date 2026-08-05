@@ -307,18 +307,106 @@ src/mcp/
 
 | 工具 | 说明 |
 |------|------|
-| `music.play(url)` | 播放 mp3 URL（HTTP 拉流，minimp3 解码） |
+| `music.play(url)` | 播放 mp3 URL（HTTP 拉流，minimp3 解码）；**同步打开流**，失败向服务器返回错误 |
 | `music.pause` / `music.resume` | 暂停 / 继续 |
 | `music.stop` | 停止并清空缓冲 |
 | `music.get_status` | 返回 state/url |
 
 特性：
-- **独立播放通道**：音乐解码在独立线程 + 环形缓冲，TTS 开始时自动暂停音乐、结束后恢复
+- **TTS/音乐互斥**（R1 单扬声器）：`tts:start` 暂停正在播放的音乐，`tts:stop` 恢复；服务器保证
+  TTS 先于 MCP 音乐指令，故 `music.play` 到达时通常已回 `kListening`，不会与播报重叠
+- **音乐是会话内状态**：`music.play` 结束当前聆听进入 `kMusic`；歌曲自然播完发 `music.finished`
+  并回到 `kListening` 等待服务器；`music.stop/pause` 同样回 `kListening`
 - **音量统一控制**：播放器不做内部音量缩放，音量统一由 `volume.*` 工具（AudioIO 软件音量）控制，
   作用于 TTS/音乐等所有播放通路
 - **依赖注入**：MCP 工具通过 `IMediaPlayer` 接口访问播放器，MCP 模块不触碰核心实现
+- **R1 播放健壮性**：曾误判为 R1 OpenSL 驱动"停拉"，实为**代码 bug + 服务器断连**的组合——
+  ① 服务器在无语音 ~120-180s 后主动关闭会话连接（`close_connection_no_voice_time`）；
+  ② 设备断连处理器 `OnDisconnected` 调 `FlushPlayback()`，而 **`FlushPlayback` 清空缓冲后没有
+  `notify play_cv_`**，导致阻塞在 `PushPcm` 的输出线程永久卡死 → 环形缓冲满 → 解码卡 → 表现为
+  "播放中途断掉"。已修复：`FlushPlayback` 加 `play_cv_.notify_all()`；`OnDisconnected` 在音乐播放
+  时不再 flush（音乐是本地播放，断连不打断）。**根治**：设备在 `kMusic` 每 60s 发 `music.playing`
+  心跳，服务器端需在收到设备 MCP 方法时刷新 `last_activity_time`，避免无语音超时触发。
 
 依赖：minimp3（单头文件 `third_party/minimp3/minimp3.h`，无编译依赖）。
+
+### 状态机与连续会话
+
+`src/app.*` 状态机（对齐 xiaozhi-esp32 + 服务器驱动）：
+
+```
+kIdle ⇄ kListening ⇄ kSpeaking   （唤醒 → 连续会话，多轮对话）
+                ⇄ kMusic          （音乐是会话内的一个状态）
+```
+
+- **会话**：唤醒（或空格）→ `listen:start realtime` 连续流式会话。`tts:stop` **回到 kListening
+  继续对话**，不结束会话。会话结束只由三件事决定：
+  1. 服务器调用 MCP **`session.end`**（用户说再见/拜拜）；
+  2. **120 s 无服务器数据**（对齐 ESP32 `Protocol::IsTimeout`；仅 kListening/kSpeaking 生效，
+     kMusic 播放中不触发）；
+  3. 断线。
+- **音乐规则**：唤醒打断正在播的音乐（暂停并记 `music_suspended_`）；会话结束时若**没有 TTS**
+  （假唤醒/静默）则恢复音乐，否则保持暂停（"有 TTS 则停止播放"）。会话中 `music.play` 播放的新歌
+  由服务器 MCP 管理。
+- 已移除 `--vad-trigger` / `--always-stream`（原为调试用的非连续模式，统一为唤醒 → 连续会话）。
+
+### MCP 扩展（会话控制 / 音乐通知）
+
+服务器与设备之间新增两个 MCP 端点，用于「会话结束」和「音乐播完」的协作。**需要服务器配合实现**。
+
+**1. `session.end`（服务器 → 设备工具）**
+
+用户明确说再见/拜拜时，服务器调用该工具结束对话会话，设备回到待机（并按音乐规则决定是否恢复
+被打断的音乐）。调用格式（走标准 `tools/call`）：
+
+```json
+{"type":"mcp","payload":{
+  "jsonrpc":"2.0","method":"tools/call","id":1,
+  "params":{"name":"session.end","arguments":{}}
+}}
+```
+
+设备返回：
+
+```json
+{"type":"mcp","payload":{
+  "jsonrpc":"2.0","id":1,
+  "result":{"content":[{"type":"text","text":"ok"}],"isError":false}
+}}
+```
+
+> 服务器也可以不调用该工具，靠**120 s 无服务器数据**的超时让设备自行结束会话（见上节）。
+
+**2. `music.finished`（设备 → 服务器通知）**
+
+歌曲**自然播完**时设备主动通知服务器，由服务器决定：播放下一首（再发 `music.play`）、继续对话
+（发 TTS），或无动作（保持，随后 120 s 超时收尾）：
+
+```json
+{"type":"mcp","payload":{
+  "jsonrpc":"2.0","method":"music.finished",
+  "params":{"url":"<mp3 url>"}
+}}
+```
+
+服务器若希望设备端报错更及时：`music.play` 打开流失败时，设备在 `tools/call` 的结果里返回
+`{"isError":true,"content":[...]}`，服务器可据此回复用户「播放失败」。
+
+**3. `music.playing`（设备 → 服务器心跳）**
+
+音乐播放期间设备每 **60 s** 发一次，告诉服务器"正在播放音乐"。目的：**避免服务器的无语音会话
+超时（`close_connection_no_voice_time`，默认 120+60 s）在歌曲播放中断开连接**。
+
+```json
+{"type":"mcp","payload":{
+  "jsonrpc":"2.0","method":"music.playing",
+  "params":{"state":"playing","url":"<mp3 url>"}
+}}
+```
+
+> **服务器必须配合**：在收到设备发来的 MCP `method`（含 `music.playing`、`music.finished`）时刷新
+> `conn.last_activity_time = time.time() * 1000`，否则无语音超时仍会触发断连（设备侧已加保险：
+> 断连时不再打断正在播放的音乐，但会话仍会重置）。
 
 ### 音乐播放音质（R1 真机解决过程，2026-08-04）
 

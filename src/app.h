@@ -32,6 +32,7 @@ enum class DeviceState {
     kConnecting,
     kListening,
     kSpeaking,
+    kMusic,
     kAborting,
 };
 
@@ -51,9 +52,16 @@ public:
     void RequestStop() { running_ = false; }
     bool running() const { return running_; }
 
-    // Start/stop a listening session (thread-safe).
-    void StartListening(ListeningMode mode = kListeningModeAutoStop);
+    // Start/stop a listening session (thread-safe). After the wake word / space
+    // the device enters a continuous realtime session (kListening <-> kSpeaking)
+    // that only ends via the server's session.end MCP tool, the 120s no-activity
+    // timeout, an explicit space key, or a disconnect.
+    void StartListening(ListeningMode mode = kListeningModeRealtime);
     void StopListening();
+
+    // End the current conversation session (called by the server's session.end
+    // MCP tool). Decides whether the music interrupted by the wake resumes.
+    void EndConversation();
 
     // Send a text message to the server (chat). Returns false if not connected.
     bool SendChatText(const std::string& text);
@@ -80,6 +88,23 @@ private:
     void SetState(DeviceState s);
     void ResetAudioStreams();
     void RunEncoderLoop();
+    void OnMediaState(IMediaPlayer::PlayerState ps);
+    // Fired on natural track end (decode thread): notify the server
+    // (music.finished) so it can decide the next track / continue talking.
+    void OnTrackEnded();
+    // Periodic MCP heartbeat while a track plays: tells the server music is
+    // playing so its no-voice session timeout does not drop the connection
+    // (which would otherwise interrupt the track).
+    void SendMusicPlayingHeartbeat();
+    // End the session: resume the old music only when the session produced no
+    // TTS; otherwise it stays paused ("有 TTS 则停止播放").
+    void EndSession(bool send_listen_stop);
+    void TouchServerActivity();
+
+    // The state the device should be in when nothing interactive is going on:
+    // kMusic if a track is currently playing, kIdle otherwise. Used by the
+    // reconnect/disconnect and listening-stop paths so music keeps running.
+    DeviceState IdleOrMusic() const;
 
     Config config_;
     std::unique_ptr<AudioIO> audio_;
@@ -100,18 +125,34 @@ private:
     std::atomic<bool> running_{true};
     std::atomic<bool> wake_word_enabled_{false};
 
+    // True while a continuous conversation session is open (wake/space until
+    // session.end / 120s timeout / disconnect). Music playback (kMusic) is part
+    // of the session, so entering kMusic does not clear it.
+    std::atomic<bool> session_active_{false};
+    // True once any tts:start arrived in the current session. Used at session
+    // end to decide whether interrupted music resumes (only if no TTS).
+    std::atomic<bool> session_had_tts_{false};
+
+    // Music that was playing when the session started and we paused it: only
+    // resumed at session end when the session produced no TTS.
+    std::atomic<bool> music_suspended_{false};
+    // Music that was playing when tts:start arrived and we paused it for the
+    // assistant's speech; resumed on tts:stop (it is the session's own music,
+    // e.g. the server speaks over a track that was playing).
+    std::atomic<bool> music_paused_by_tts_{false};
+
+    // Steady-clock ms of the last incoming server message (audio or JSON). The
+    // poll loop ends a session after 120 s without server data (ESP32 aligned).
+    std::atomic<int64_t> last_server_activity_ms_{0};
+    // Steady-clock ms of the last playback keep-alive nudge (see audio_io.h).
+    int64_t last_keepalive_ms_ = 0;
+    // Steady-clock ms of the last music.playing heartbeat sent to the server.
+    int64_t last_music_beat_ms_ = 0;
+
     // Audio-thread-only: consecutive silent idle frames since the last speech
     // burst; used to decide when to reset the wake-word detector (see
     // AudioCaptureHandler).
     int idle_silent_frames_ = 0;
-
-    // VAD-trigger mode state (--vad-trigger): consecutive non-speaking frames
-    // while listening, before auto-stopping. Reset whenever speech resumes.
-    int vad_listen_silent_frames_ = 0;
-    // Earliest steady-clock ms before the VAD may trigger a new listening
-    // session again (disarm window right after TTS finishes, to skip the echo
-    // tail). 0 = no restriction.
-    std::atomic<int64_t> vad_rearm_at_ms_{0};
 
     // Debug mic PCM dump (16k mono WAV). Written from the audio capture thread
     // only; header is patched with the real data size on close. The raw dump

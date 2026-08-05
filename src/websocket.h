@@ -5,12 +5,15 @@
 #include <vector>
 #include <functional>
 #include <memory>
+#include <mutex>
 
 namespace xzcli {
 
 // Minimal RFC6455 WebSocket client over OpenSSL (wss) or plain TCP (ws).
-// Single-threaded design: call Poll() from one thread; frames are delivered
-// via callbacks. Send* functions are safe to call from the polling thread only.
+// Poll() must be called from one thread; frames are delivered via callbacks.
+// Send* functions are safe to call from any thread: SendFrame serializes all
+// writers on send_mutex_ (the app sends audio from the encoder thread, JSON
+// from the poll thread, and MCP notifications from the media decode thread).
 class WebSocket {
 public:
     using MessageCallback = std::function<void(const uint8_t* data, size_t len, bool binary)>;
@@ -96,6 +99,9 @@ private:
 
     MessageCallback on_message_;
     CloseCallback on_close_;
+
+    // Serializes SendText/SendBinary/SendFrame writers across threads.
+    std::mutex send_mutex_;
 };
 
 }  // namespace xzcli

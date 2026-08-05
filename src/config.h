@@ -30,11 +30,6 @@ struct Config {
                                // + OpenSL queue + HAL), so the reference must be
                                // delayed by roughly that latency to align with
                                // the echo in the capture. Tuned for the R1.
-    bool vad_trigger = false;  // bypass wake word: auto start/stop listening
-                               // from the local VAD (speech -> send to server)
-    bool always_stream = false;  // bypass wake word AND VAD: keep a listening
-                                 // session open and stream all mic audio to the
-                                 // server continuously (ASR does the VAD)
     std::string dump_wav_path; // debug: write the (echo-cancelled) mic PCM to a
                                // 16k mono 16-bit WAV for sampling-quality checks
     std::string dump_raw_wav_path; // debug: write the RAW (pre-AEC) mic PCM to a
