@@ -103,7 +103,7 @@ private:
     Resampler play_resampler_;      // app rate -> play rate (TTS)
     std::vector<int16_t> play_chunk_;      // temp: one frame pulled from pending
     std::vector<int16_t> play_resampled_;  // resampled mono at play rate
-    int volume_percent_ = 20;
+    int volume_percent_ = 50;
 };
 
 }  // namespace xzcli

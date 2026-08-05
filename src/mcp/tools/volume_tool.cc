@@ -21,7 +21,7 @@ McpTool* VolumeTools::MakeSetTool() {
     auto* tool = new McpTool("volume.set", "设置音响播放音量（0-100）。");
     tool->AddParam("volume", "integer", "音量 0-100", true);
     tool->SetCallback([audio](const std::map<std::string, McpArg>& args) -> McpResult {
-        int v = GetInt(args, "volume", 20);
+        int v = GetInt(args, "volume", 50);
         if (v < 0) v = 0;
         if (v > 100) v = 100;
         if (audio) {
@@ -39,7 +39,7 @@ McpTool* VolumeTools::MakeGetTool() {
     auto* tool = new McpTool("volume.get", "查询音响当前音量（0-100）。");
     tool->SetCallback([audio](const std::map<std::string, McpArg>&) -> McpResult {
         std::ostringstream os;
-        os << "{\"volume\":" << (audio ? audio->Volume() : 20) << "}";
+        os << "{\"volume\":" << (audio ? audio->Volume() : 50) << "}";
         return {false, os.str()};
     });
     return tool;

@@ -70,10 +70,10 @@ public:
     virtual void SetPlaybackRate(int rate) { (void)rate; }
 
     // Software playback volume (0-100). Applied to the PCM before it reaches
-    // the device. Defaults to 20 (first-boot volume). Used by the web UI volume
+    // the device. Defaults to 50 (first-boot volume). Used by the web UI volume
     // control on devices without a hardware volume control.
     virtual void SetVolume(int percent) { (void)percent; }
-    virtual int Volume() const { return 20; }
+    virtual int Volume() const { return 50; }
 
     int sample_rate() const { return sample_rate_; }
     size_t frame_samples() const { return frame_samples_; }

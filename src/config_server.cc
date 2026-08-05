@@ -354,7 +354,7 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
          << "<tr><th>Mic 电平</th><td><div class=\"meter\"><span id=\"micbar\" "
             "style=\"background:#1E88E5\"></span></div><span id=\"micv\">0%</span></td></tr>"
          << "<tr><th>音量</th><td><input type=\"range\" id=\"vol\" min=\"0\" max=\"100\" "
-            "value=\"20\"><span id=\"volv\">20%</span></td></tr>"
+            "value=\"50\"><span id=\"volv\">50%</span></td></tr>"
             "<tr><th>AEC 延迟</th><td><span id=\"aecdelay\">-</span> ms</td></tr>"
              "<tr><th>AEC 校准</th><td><button id=\"calib\">重新校准</button>"
              "<span id=\"calibres\"></span></td></tr>"

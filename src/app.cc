@@ -1062,7 +1062,7 @@ int App::Run() {
         });
         // Volume control: the web UI slider drives the software playback volume.
         config_server_->SetVolumeGetter([this]() {
-            return audio_ ? audio_->Volume() : 20;
+            return audio_ ? audio_->Volume() : 50;
         });
         config_server_->SetVolumeSetter([this](int vol) {
             if (audio_) {
