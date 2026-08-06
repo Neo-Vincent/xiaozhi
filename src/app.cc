@@ -73,11 +73,22 @@ std::string EmotionToEmoji(const std::string& emotion) {
 }
 }  // namespace
 
-App::App(const Config& config) : config_(config) {}
+App::App(const Config& config) : config_(config) {
+    // Centralized state-change logging: every transition funnels through the
+    // state machine, so a single listener records /log entries + stderr.
+    state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
+        fprintf(stderr, "\r[state] %s -> %s\n", StateName(old_state), StateName(new_state));
+        if (log_store_) {
+            char buf[128];
+            snprintf(buf, sizeof(buf), "%s -> %s", StateName(old_state), StateName(new_state));
+            log_store_->Add("state", buf);
+        }
+    });
+}
 
 App::~App() {
     running_ = false;
-    if (poll_thread_.joinable()) poll_thread_.join();
+    if (event_thread_.joinable()) event_thread_.join();
     if (keyboard_thread_.joinable()) keyboard_thread_.join();
     if (encoder_thread_.joinable()) encoder_thread_.join();
     if (audio_) {
@@ -86,17 +97,14 @@ App::~App() {
     CloseWavDump();
 }
 
-void App::SetState(DeviceState s) {
-    const DeviceState old = state_.load();
-    state_ = s;
-    const char* names[] = {"idle", "connecting", "listening", "speaking", "music", "aborting"};
-    fprintf(stderr, "\r[state] %s\n", names[static_cast<int>(s)]);
-    if (log_store_) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "%s -> %s", names[static_cast<int>(old)],
-                 names[static_cast<int>(s)]);
-        log_store_->Add("state", buf);
+void App::SetState(DeviceState s) { state_machine_.TransitionTo(s); }
+
+void App::PostEvent(const AppEvent& ev) {
+    {
+        std::lock_guard<std::mutex> lock(event_mutex_);
+        event_queue_.push_back(ev);
     }
+    event_cv_.notify_one();
 }
 
 DeviceState App::IdleOrMusic() const {
@@ -110,11 +118,12 @@ void App::TouchServerActivity() {
     last_server_activity_ms_.store(NowMs());
 }
 
-// Music-playback state observer. Runs on whichever thread changed the media
-// player state: the MCP/poll thread (Play/Pause/Resume/Stop), or the decode
-// thread (natural track end). It drives the kMusic state and enforces the
-// TTS/music mutual exclusion. NOTE: it must never call media_player_->Stop()
-// (Stop joins the decode thread; calling it from the decode thread deadlocks).
+// Music-playback state observer. Always runs on the event-loop thread: inline
+// for changes originating there (MCP music tools, tts pause/resume, session
+// end), or queued for the decode thread (natural track end). It drives the
+// kMusic state and enforces the TTS/music mutual exclusion. NOTE: it must never
+// call media_player_->Stop() (Stop joins the decode thread; calling it from the
+// decode thread deadlocks).
 void App::OnMediaState(IMediaPlayer::PlayerState ps) {
     if (ps == IMediaPlayer::PlayerState::kPlaying) {
         // A new track is playing (music.play / music.resume). The music command
@@ -122,7 +131,7 @@ void App::OnMediaState(IMediaPlayer::PlayerState ps) {
         // tts-before-mcp ordering this normally arrives from kListening (after
         // tts:stop); if it arrives while still speaking (server ordering
         // violated) abort the speech so the two never overlap.
-        if (state_ == DeviceState::kSpeaking) {
+        if (State() == DeviceState::kSpeaking) {
             if (protocol_) {
                 protocol_->SendAbortSpeaking();
             }
@@ -141,7 +150,7 @@ void App::OnMediaState(IMediaPlayer::PlayerState ps) {
         // is no longer the active activity. (App-initiated pauses - tts:start,
         // session start, session end - re-set the state explicitly afterwards,
         // so on the same thread this transition is simply overridden.)
-        if (state_ == DeviceState::kMusic) {
+        if (State() == DeviceState::kMusic) {
             music_suspended_ = false;
             SetState(DeviceState::kListening);
         }
@@ -151,7 +160,7 @@ void App::OnMediaState(IMediaPlayer::PlayerState ps) {
         // next action (music.play / TTS) and the 120 s timeout applies.
         music_suspended_ = false;
         music_paused_by_tts_ = false;
-        if (state_ == DeviceState::kMusic) {
+        if (State() == DeviceState::kMusic) {
             SetState(DeviceState::kListening);
         }
     }
@@ -215,7 +224,7 @@ void App::SendMusicPlayingHeartbeat() {
 //   - music the wake suspended resumes ONLY if the session produced no TTS
 //     (false wake / silent session); otherwise it stays paused.
 void App::EndSession(bool send_listen_stop) {
-    if (send_listen_stop && state_ == DeviceState::kListening && protocol_ &&
+    if (send_listen_stop && State() == DeviceState::kListening && protocol_ &&
         protocol_->IsConnected()) {
         protocol_->SendStopListening();
     }
@@ -228,7 +237,7 @@ void App::EndSession(bool send_listen_stop) {
         pcm_queue_.clear();
     }
 
-    if (state_ == DeviceState::kMusic) {
+    if (State() == DeviceState::kMusic) {
         // Ending the session while a track plays: that track was the session's
         // activity, so stop it (leave it paused so "继续播放" can restore it).
         SetState(DeviceState::kIdle);
@@ -256,7 +265,13 @@ void App::EndSession(bool send_listen_stop) {
 }
 
 void App::EndConversation() {
-    EndSession(false);
+    // Runs on the event-loop thread when called from the server's session.end
+    // MCP tool; queue it from any other thread (uniform ownership).
+    if (IsEventThread()) {
+        EndSession(false);
+    } else {
+        PostEvent({AppEvent::kEndConversation});
+    }
 }
 
 void App::InitAudio() {
@@ -356,31 +371,35 @@ void App::InitProtocol() {
             log_store_->Add(incoming ? "server" : "send", text);
         }
     });
-    protocol_->OnDisconnected([this]() {
-        fprintf(stderr, "\n[app] disconnected from server\n");
-        // Abnormal drop: clear the session state without auto-resuming the
-        // interrupted music (the user can say "继续播放" to bring it back).
-        music_suspended_ = false;
-        music_paused_by_tts_ = false;
-        session_active_ = false;
-        session_had_tts_ = false;
-        // Stop in-flight TTS, but NEVER flush a track that is playing: music is
-        // local playback and keeps running through a reconnect (a server-side
-        // session timeout/exit must not cut the song short).
-        if (audio_ && !(media_player_ &&
-                        media_player_->State() == IMediaPlayer::PlayerState::kPlaying)) {
-            audio_->FlushPlayback();
-        }
-        {
-            std::lock_guard<std::mutex> lock(pcm_mutex_);
-            pcm_queue_.clear();
-        }
-        SetState(IdleOrMusic());
-        {
-            std::lock_guard<std::mutex> lock(render_mutex_);
-            render_queue_.clear();
-        }
-    });
+    protocol_->OnDisconnected([this]() { HandleDisconnected(); });
+}
+
+// Runs on the event-loop thread when the protocol poll detects the connection
+// dropped (Poll() returned false). Clears the session and returns to
+// idle/music; music that is playing is local playback and keeps running through
+// a reconnect (a server-side session timeout/exit must not cut the song short).
+void App::HandleDisconnected() {
+    fprintf(stderr, "\n[app] disconnected from server\n");
+    // Abnormal drop: clear the session state without auto-resuming the
+    // interrupted music (the user can say "继续播放" to bring it back).
+    music_suspended_ = false;
+    music_paused_by_tts_ = false;
+    session_active_ = false;
+    session_had_tts_ = false;
+    // Stop in-flight TTS, but NEVER flush a track that is playing.
+    if (audio_ && !(media_player_ &&
+                    media_player_->State() == IMediaPlayer::PlayerState::kPlaying)) {
+        audio_->FlushPlayback();
+    }
+    {
+        std::lock_guard<std::mutex> lock(pcm_mutex_);
+        pcm_queue_.clear();
+    }
+    SetState(IdleOrMusic());
+    {
+        std::lock_guard<std::mutex> lock(render_mutex_);
+        render_queue_.clear();
+    }
 }
 
 // Initializes the MCP server + media player (dependency injection).
@@ -395,10 +414,21 @@ void App::InitMcp() {
     // Keep the device state machine in sync with music playback and enforce
     // TTS/music mutual exclusion: music.play ends the listening turn (kMusic),
     // tts:start pauses a playing track, and the track's natural end returns to
-    // kListening (see OnMediaState / OnTrackEnded).
-    media_player_->SetStateObserver(
-        [this](IMediaPlayer::PlayerState ps) { OnMediaState(ps); });
-    media_player_->SetTrackEndedCallback([this]() { OnTrackEnded(); });
+    // kListening (see OnMediaState / OnTrackEnded). The observer fires on the
+    // thread that changed the player (the MCP/poll thread for tools, or the
+    // decode thread for a natural track end); dispatch inline when we are on
+    // the event-loop thread (preserves the synchronous ordering the music/TTS
+    // logic relies on) and queue otherwise.
+    media_player_->SetStateObserver([this](IMediaPlayer::PlayerState ps) {
+        if (IsEventThread()) {
+            OnMediaState(ps);
+        } else {
+            PostEvent({AppEvent::kMediaState, kListeningModeRealtime, ps});
+        }
+    });
+    media_player_->SetTrackEndedCallback([this]() {
+        PostEvent({AppEvent::kTrackEnded});
+    });
 
     // Register music tools.
     MusicTools music_tools(media_player_.get());
@@ -481,7 +511,7 @@ void App::HandleServerJson(const cJSON* root) {
                 // session.end / 120s timeout / manual stop). Only react if we
                 // were actually speaking - a music.play during TTS already moved
                 // us to kMusic, so a late tts:stop must not disturb the music.
-                if (state_ == DeviceState::kSpeaking) {
+                if (State() == DeviceState::kSpeaking) {
                     if (music_paused_by_tts_) {
                         // The track the TTS interrupted resumes.
                         music_paused_by_tts_ = false;
@@ -561,9 +591,9 @@ void App::StartWakeWord() {
     }
     wake_word_->SetDetectedCallback([this](const std::string& ww) {
         fprintf(stderr, "\n[wake] detected: %s\n", ww.c_str());
-        if (state_ == DeviceState::kIdle || state_ == DeviceState::kMusic) {
-            StartListening();
-        }
+        // Runs on the audio capture thread: queue the wake so the state
+        // transition happens on the event-loop thread (single state owner).
+        PostEvent({AppEvent::kWakeWord});
     });
     wake_word_enabled_ = true;
 }
@@ -691,15 +721,11 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         dump_raw_wav_samples_ += samples;
     }
     std::vector<int16_t> buf(data, data + samples);
-    if (aec_) {
-        for (size_t off = 0; off + aec_->frame_samples() <= buf.size();
-             off += aec_->frame_samples()) {
-            aec_->ProcessCapture(buf.data() + off, aec_->frame_samples());
-        }
-    }
 
     // Fixed digital mic gain (dB). The R1's 4-mic array capture is ~20 dB below
-    // normal speech level, so boost before VAD/encode (saturating).
+    // normal speech level, so boost the RAW capture BEFORE AEC/VAD/encode
+    // (saturating): the AEC then models the echo on the amplified signal and the
+    // upload stays at full level even when AEC is disabled.
     if (config_.mic_gain_db > 0) {
         const double g = std::pow(10.0, config_.mic_gain_db / 20.0);
         for (auto& s : buf) {
@@ -710,19 +736,26 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         }
     }
 
+    if (aec_) {
+        for (size_t off = 0; off + aec_->frame_samples() <= buf.size();
+             off += aec_->frame_samples()) {
+            aec_->ProcessCapture(buf.data() + off, aec_->frame_samples());
+        }
+    }
+
     // Debug: append the (echo-cancelled) mic PCM to the WAV dump.
     if (dump_wav_ != nullptr) {
         std::fwrite(buf.data(), sizeof(int16_t), buf.size(), dump_wav_);
         dump_wav_samples_ += buf.size();
     }
 
-    // Local VAD + mic level meter, driven from the (echo-cancelled) PCM.
-    vad_.Process(buf.data(), buf.size());
-
-    // Continuous session (kListening): stream the mic to the server. Real-time
-    // audio never blocks the capture path - if the network stalls, drop the
-    // OLDEST samples (whole frames only, to keep Opus frame alignment intact).
-    if (state_ == DeviceState::kListening) {
+    // Continuous session (kListening): the mic goes straight to the server
+    // (which does its own VAD/ASR), so skip the local VAD decision entirely and
+    // only keep the level meter live. Real-time audio never blocks the capture
+    // path - if the network stalls, drop the OLDEST samples (whole frames only,
+    // to keep Opus frame alignment intact).
+    if (State() == DeviceState::kListening) {
+        vad_.UpdateLevel(buf.data(), buf.size());
         std::lock_guard<std::mutex> lock(pcm_mutex_);
         if (pcm_queue_.size() + buf.size() > kMaxPcmQueueSamples) {
             const size_t frame_sz =
@@ -735,6 +768,10 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         return;
     }
 
+    // Local VAD + mic level meter, driven from the (echo-cancelled) PCM. Only
+    // runs in idle/music where it gates the wake-word KWS.
+    vad_.Process(buf.data(), buf.size());
+
     // Idle / music: wake-word only, gated by the VAD. The neural KWS is only fed
     // while speech is present, which is where almost all of its CPU cost goes;
     // during silence we skip it entirely. We do NOT manually Reset() the KWS on
@@ -742,8 +779,8 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // after ~1.5s of silence following a detection (it tracks trailing blanks).
     // A manual reset here would break the re-arm and the device could only ever
     // wake once (the second wake word is never detected).
-    if (wake_word_enabled_ && (state_ == DeviceState::kIdle ||
-                               state_ == DeviceState::kMusic)) {
+    if (wake_word_enabled_ && (State() == DeviceState::kIdle ||
+                               State() == DeviceState::kMusic)) {
         if (vad_.speaking()) {
             wake_word_->Feed(buf.data(), buf.size());
             idle_silent_frames_ = 0;
@@ -791,8 +828,21 @@ void App::RunEncoderLoop() {
 }
 
 void App::StartListening(ListeningMode mode) {
-    if (state_ != DeviceState::kIdle && state_ != DeviceState::kSpeaking &&
-        state_ != DeviceState::kMusic) {
+    // Public, thread-safe entry point: run inline on the event-loop thread
+    // (preserves ordering for in-loop callers), queue otherwise.
+    if (IsEventThread()) {
+        HandleStartListening(mode);
+    } else {
+        PostEvent({AppEvent::kStartListening, mode});
+    }
+}
+
+// Event-loop thread: enter the continuous session. Only valid from
+// kIdle/kSpeaking/kMusic (a wake over idle or playing music, or interrupting
+// the assistant).
+void App::HandleStartListening(ListeningMode mode) {
+    if (State() != DeviceState::kIdle && State() != DeviceState::kSpeaking &&
+        State() != DeviceState::kMusic) {
         return;
     }
     if (protocol_ == nullptr || !protocol_->IsConnected()) {
@@ -802,7 +852,7 @@ void App::StartListening(ListeningMode mode) {
     // The session clock starts now: if no server data arrives within 120s the
     // session ends.
     TouchServerActivity();
-    if (state_ == DeviceState::kSpeaking) {
+    if (State() == DeviceState::kSpeaking) {
         protocol_->SendAbortSpeaking();
     }
     // Wake/space over playing music: suspend it for the session. The Pause()
@@ -827,12 +877,64 @@ void App::StartListening(ListeningMode mode) {
 }
 
 void App::StopListening() {
-    if (state_ != DeviceState::kListening) {
+    if (IsEventThread()) {
+        HandleStopListening();
+    } else {
+        PostEvent({AppEvent::kStopListening});
+    }
+}
+
+// Event-loop thread: manual end (space bar). Same session-end handling as the
+// server's session.end / the 120 s timeout, but also tells the server to stop.
+void App::HandleStopListening() {
+    if (State() != DeviceState::kListening) {
         return;
     }
-    // Manual end (space bar): same session-end handling as the server's
-    // session.end / the 120 s timeout, but also tells the server to stop.
     EndSession(true);
+}
+
+void App::HandleWakeWord() {
+    // Preserves the previous behavior: the wake word starts a session only
+    // from idle or while music is playing (wake over speech is ignored).
+    const DeviceState st = State();
+    if (st == DeviceState::kIdle || st == DeviceState::kMusic) {
+        HandleStartListening(kListeningModeRealtime);
+    }
+}
+
+void App::HandleToggleChat() {
+    // Space bar: toggle the continuous session.
+    if (State() == DeviceState::kListening) {
+        HandleStopListening();
+    } else {
+        HandleStartListening(kListeningModeRealtime);
+    }
+}
+
+void App::HandleEvent(const AppEvent& ev) {
+    switch (ev.type) {
+        case AppEvent::kWakeWord:
+            HandleWakeWord();
+            break;
+        case AppEvent::kToggleChat:
+            HandleToggleChat();
+            break;
+        case AppEvent::kStartListening:
+            HandleStartListening(ev.mode);
+            break;
+        case AppEvent::kStopListening:
+            HandleStopListening();
+            break;
+        case AppEvent::kEndConversation:
+            EndSession(false);
+            break;
+        case AppEvent::kMediaState:
+            OnMediaState(ev.media_state);
+            break;
+        case AppEvent::kTrackEnded:
+            OnTrackEnded();
+            break;
+    }
 }
 
 int App::RunAecCalibration(std::string* error) {
@@ -845,7 +947,7 @@ int App::RunAecCalibration(std::string* error) {
         if (error) *error = "already running";
         return -1;
     }
-    if (state_.load() == DeviceState::kSpeaking) {
+    if (State() == DeviceState::kSpeaking) {
         if (error) *error = "busy (assistant speaking)";
         return -1;
     }
@@ -896,17 +998,41 @@ bool App::SendChatText(const std::string& text) {
     return protocol_->SendTextMessage(text);
 }
 
-void App::ProtocolPollLoop() {
-    bool ever_connected = false;
+void App::EventLoop() {
+    // The event-loop thread is the single owner of the state machine: every
+    // transition happens here (inline in the protocol callbacks) or in
+    // HandleEvent() below for events queued by foreign threads.
+    event_thread_id_ = std::this_thread::get_id();
     while (running_) {
+        // Drain events queued by foreign threads (wake word, keyboard, media
+        // decode thread). Blocks up to 10 ms for the next event, so a pending
+        // wake/toggle is handled promptly while the 50 ms protocol poll below
+        // still drives the connection.
+        {
+            std::deque<AppEvent> batch;
+            {
+                std::unique_lock<std::mutex> lock(event_mutex_);
+                event_cv_.wait_for(lock, std::chrono::milliseconds(10),
+                                   [this] { return !event_queue_.empty(); });
+                batch.swap(event_queue_);
+            }
+            for (const auto& ev : batch) {
+                HandleEvent(ev);
+            }
+        }
+
         if (protocol_ == nullptr) {
             std::this_thread::sleep_for(std::chrono::seconds(1));
             continue;
         }
+
         if (protocol_->IsConnected()) {
-            ever_connected = true;
             if (!protocol_->Poll(50)) {
                 fprintf(stderr, "\n[app] connection lost\n");
+                // HandleDisconnected() (via the protocol OnDisconnected
+                // callback, inside Poll) already cleared the session and went
+                // to idle/music; the defensive call keeps a sane state for the
+                // reconnect path below if that callback did not fire.
                 SetState(IdleOrMusic());
                 // Fall through to reconnect below.
             } else {
@@ -914,8 +1040,8 @@ void App::ProtocolPollLoop() {
                 // the server decided the conversation is over (e.g. goodbye),
                 // or it is unreachable. End the session.
                 if (running_ &&
-                    (state_ == DeviceState::kListening ||
-                     state_ == DeviceState::kSpeaking) &&
+                    (State() == DeviceState::kListening ||
+                     State() == DeviceState::kSpeaking) &&
                     NowMs() - last_server_activity_ms_.load() > kSessionTimeoutMs) {
                     fprintf(stderr, "\n[app] session idle for %lld s; ending conversation\n",
                             (long long)(kSessionTimeoutMs / 1000));
@@ -923,14 +1049,14 @@ void App::ProtocolPollLoop() {
                 }
                 // Keep the R1's flaky OpenSL player pulling while music plays
                 // (re-assert PLAYING every ~2 s; no-op elsewhere).
-                if (state_ == DeviceState::kMusic && audio_ &&
+                if (State() == DeviceState::kMusic && audio_ &&
                     (NowMs() - last_keepalive_ms_ >= 2000)) {
                     last_keepalive_ms_ = NowMs();
                     audio_->KeepPlaybackAlive();
                 }
                 // Music heartbeat: keep the server's no-voice session timeout
                 // from dropping the connection while a track is playing.
-                if (state_ == DeviceState::kMusic &&
+                if (State() == DeviceState::kMusic &&
                     NowMs() - last_music_beat_ms_ >= kMusicHeartbeatMs) {
                     last_music_beat_ms_ = NowMs();
                     SendMusicPlayingHeartbeat();
@@ -970,11 +1096,9 @@ void App::KeyboardLoop() {
             continue;
         }
         if (c == ' ') {
-            if (state_ == DeviceState::kListening) {
-                StopListening();
-            } else {
-                StartListening();
-            }
+            // Toggle the conversation (space bar). Runs on the keyboard thread:
+            // queue the event so the state transition happens in the loop.
+            PostEvent({AppEvent::kToggleChat});
         } else if (c == 'q') {
             running_ = false;
             break;
@@ -1020,13 +1144,12 @@ int App::Run() {
             } else {
                 conn = "未连接";
             }
-            switch (state_.load()) {
+            switch (State()) {
                 case DeviceState::kIdle: detail = "空闲"; break;
                 case DeviceState::kConnecting: detail = "连接中"; break;
                 case DeviceState::kListening: detail = "聆听中"; break;
                 case DeviceState::kSpeaking: detail = "播报中"; break;
                 case DeviceState::kMusic: detail = "音乐播放中"; break;
-                case DeviceState::kAborting: detail = "中断中"; break;
             }
         });
         config_server_->SetChatSender([this](const std::string& text) {
@@ -1054,10 +1177,15 @@ int App::Run() {
             return std::string(state) + " · " + name;
         });
         config_server_->SetInputStatusProvider([this](bool& vad, int& level) {
-            // While the device itself is playing TTS, don't report "someone is
-            // speaking": the mic hears our own output. The VAD still runs (post
-            // AEC) for the wake-word gate in idle.
-            vad = state_.load() == DeviceState::kSpeaking ? false : vad_.speaking();
+            // While the device is playing TTS or streaming a listening session,
+            // don't report "someone is speaking": the local VAD decision is
+            // meaningless there (in listening the mic bypasses the VAD and goes
+            // straight to the server, which does its own ASR). The VAD only
+            // runs for the wake-word gate in idle/music.
+            DeviceState st = State();
+            vad = (st == DeviceState::kSpeaking || st == DeviceState::kListening)
+                      ? false
+                      : vad_.speaking();
             level = vad_.level();
         });
         // Volume control: the web UI slider drives the software playback volume.
@@ -1106,9 +1234,10 @@ int App::Run() {
         vad_.Init(config_.vad_model, config_.sample_rate, config_.frame_duration_ms);
     }
 
-    // Start the poll thread first; it performs the initial connect and all
-    // reconnects automatically (also handles server-not-ready right after boot).
-    poll_thread_ = std::thread(&App::ProtocolPollLoop, this);
+    // Start the event loop thread first; it performs the initial connect and
+    // all reconnects automatically (also handles server-not-ready right after
+    // boot) and owns every state transition.
+    event_thread_ = std::thread(&App::EventLoop, this);
     encoder_thread_ = std::thread(&App::RunEncoderLoop, this);
     if (config_.use_keyboard) {
         keyboard_thread_ = std::thread(&App::KeyboardLoop, this);

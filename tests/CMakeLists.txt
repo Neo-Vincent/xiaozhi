@@ -69,6 +69,13 @@ enable_testing()
 add_test(NAME protocol_test COMMAND protocol_test)
 add_test(NAME resampler_test COMMAND resampler_test)
 
+# Validated device state machine.
+add_executable(state_machine_test state_machine_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/state_machine.cc)
+target_include_directories(state_machine_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_test(NAME state_machine_test COMMAND state_machine_test)
+
 # AEC echo-suppression test (requires webrtc-audio-processing; run on host with
 # captured mic+ref files, or on the R1 with echo_cap.raw + ref.raw).
 add_executable(aec_rtl_test aec_rtl_test.cc

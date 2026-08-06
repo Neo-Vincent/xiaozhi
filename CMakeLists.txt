@@ -77,6 +77,7 @@ endif()
 set(XZ_SOURCES
     src/main.cc
     src/app.cc
+    src/state_machine.cc
     src/config.cc
     src/config_server.cc
     src/http_server.cc

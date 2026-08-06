@@ -364,6 +364,13 @@ kIdle ⇄ kListening ⇄ kSpeaking   （唤醒 → 连续会话，多轮对话�
                 ⇄ kMusic          （音乐是会话内的一个状态）
 ```
 
+- **事件驱动（对齐 xiaozhi-esp32）**：状态转移由**带合法性校验的状态机**（`src/state_machine.*`，
+  非法转移打警告并拒绝，不静默改状态）管理，且**全部发生在事件循环线程**上。跨线程来源
+  （唤醒词/采集线程、媒体 decode 线程自然播完、键盘空格）只往事件队列 Post 事件，回调绝不直接
+  改状态；MCP/协议回调本来就在事件循环线程，内联处理（保持 TTS/音乐互斥的同步顺序）。
+  音乐/会话标志（`session_active_`/`session_had_tts_`/`music_suspended_`/`music_paused_by_tts_`）
+  因此归事件循环线程独占，无需原子。采集线程仍可原子读当前状态做上传/唤醒词门控。
+
 - **会话**：唤醒（或空格）→ `listen:start realtime` 连续流式会话。`tts:stop` **回到 kListening
   继续对话**，不结束会话。会话结束只由三件事决定：
   1. 服务器调用 MCP **`session.end`**（用户说再见/拜拜）；

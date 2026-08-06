@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
@@ -21,6 +22,7 @@
 #include "log_store.h"
 #include "opus_codec.h"
 #include "protocol.h"
+#include "state_machine.h"
 #include "wake_word.h"
 #include "mcp/mcp_server.h"
 #include "mcp/media_player.h"
@@ -28,13 +30,24 @@
 
 namespace xzcli {
 
-enum class DeviceState {
-    kIdle,
-    kConnecting,
-    kListening,
-    kSpeaking,
-    kMusic,
-    kAborting,
+// Events posted by foreign threads (audio capture, media decode, keyboard) and
+// handled serially on the event-loop thread, where ALL state transitions
+// happen. This is the xiaozhi-esp32 event-bits model: callbacks only post
+// events, never touch state directly.
+struct AppEvent {
+    enum Type {
+        kWakeWord,       // wake word detected (audio capture thread)
+        kToggleChat,     // space bar (keyboard thread)
+        kStartListening, // wake/keyboard start
+        kStopListening,  // keyboard stop
+        kEndConversation,// server session.end MCP tool
+        kMediaState,     // media player observer (decode thread on natural end)
+        kTrackEnded,     // natural track end (decode thread)
+    };
+
+    Type type;
+    ListeningMode mode = kListeningModeRealtime;         // for kStartListening
+    IMediaPlayer::PlayerState media_state = IMediaPlayer::PlayerState::kIdle;  // kMediaState
 };
 
 // Top-level application: wires protocol, audio, AEC, wake word together.
@@ -56,7 +69,9 @@ public:
     // Start/stop a listening session (thread-safe). After the wake word / space
     // the device enters a continuous realtime session (kListening <-> kSpeaking)
     // that only ends via the server's session.end MCP tool, the 120s no-activity
-    // timeout, an explicit space key, or a disconnect.
+    // timeout, an explicit space key, or a disconnect. When called from the
+    // event-loop thread the work runs inline (preserving ordering); from any
+    // other thread the request is queued and handled in the loop.
     void StartListening(ListeningMode mode = kListeningModeRealtime);
     void StopListening();
 
@@ -83,12 +98,20 @@ private:
     void FeedAecRender();
     void OpenWavDump();
     void CloseWavDump();
-    void ProtocolPollLoop();
-    void KeyboardLoop();
+    // Event loop. Runs on the poll/event thread: drives the protocol poll,
+    // reconnect, session timeout / music heartbeat, and handles every state
+    // transition + queued foreign-thread events (single owner of the state).
+    void EventLoop();
+    void HandleEvent(const AppEvent& ev);
+    void HandleWakeWord();
+    void HandleToggleChat();
+    void HandleStartListening(ListeningMode mode);
+    void HandleStopListening();
+    void HandleDisconnected();
     void HandleServerJson(const cJSON* root);
     void SetState(DeviceState s);
-    void ResetAudioStreams();
     void RunEncoderLoop();
+    void KeyboardLoop();
     void OnMediaState(IMediaPlayer::PlayerState ps);
     // Fired on natural track end (decode thread): notify the server
     // (music.finished) so it can decide the next track / continue talking.
@@ -101,6 +124,17 @@ private:
     // TTS; otherwise it stays paused ("有 TTS 则停止播放").
     void EndSession(bool send_listen_stop);
     void TouchServerActivity();
+
+    // True when running on the event-loop thread. Media / protocol callbacks
+    // that fire on this thread are handled inline (preserving the synchronous
+    // ordering the TTS/music mutual exclusion relies on); from any other thread
+    // they are queued as AppEvents.
+    bool IsEventThread() const {
+        return std::this_thread::get_id() == event_thread_id_.load();
+    }
+    void PostEvent(const AppEvent& ev);
+
+    DeviceState State() const { return state_machine_.GetState(); }
 
     // The state the device should be in when nothing interactive is going on:
     // kMusic if a track is currently playing, kIdle otherwise. Used by the
@@ -125,28 +159,39 @@ private:
     // web UI at /log (see log_store.h).
     std::unique_ptr<LogStore> log_store_;
 
-    std::atomic<DeviceState> state_{DeviceState::kIdle};
+    // Validated device state machine. Only the event-loop thread transitions
+    // it; foreign threads read it (atomic) for audio gating.
+    DeviceStateMachine state_machine_;
     std::atomic<bool> running_{true};
     std::atomic<bool> wake_word_enabled_{false};
 
+    // Events from foreign threads, handled by EventLoop(). Event-loop owned.
+    std::mutex event_mutex_;
+    std::condition_variable event_cv_;
+    std::deque<AppEvent> event_queue_;
+    // Thread id of the loop thread; set as EventLoop()'s first action so inline
+    // dispatch is correct from the first callback on. Atomic because foreign
+    // threads (e.g. the media decode thread) read it concurrently.
+    std::atomic<std::thread::id> event_thread_id_;
+
     // True while a continuous conversation session is open (wake/space until
     // session.end / 120s timeout / disconnect). Music playback (kMusic) is part
-    // of the session, so entering kMusic does not clear it.
-    std::atomic<bool> session_active_{false};
+    // of the session, so entering kMusic does not clear it. Event-loop owned.
+    bool session_active_ = false;
     // True once any tts:start arrived in the current session. Used at session
     // end to decide whether interrupted music resumes (only if no TTS).
-    std::atomic<bool> session_had_tts_{false};
+    bool session_had_tts_ = false;
 
     // Music that was playing when the session started and we paused it: only
     // resumed at session end when the session produced no TTS.
-    std::atomic<bool> music_suspended_{false};
+    bool music_suspended_ = false;
     // Music that was playing when tts:start arrived and we paused it for the
     // assistant's speech; resumed on tts:stop (it is the session's own music,
     // e.g. the server speaks over a track that was playing).
-    std::atomic<bool> music_paused_by_tts_{false};
+    bool music_paused_by_tts_ = false;
 
     // Steady-clock ms of the last incoming server message (audio or JSON). The
-    // poll loop ends a session after 120 s without server data (ESP32 aligned).
+    // event loop ends a session after 120 s without server data (ESP32 aligned).
     std::atomic<int64_t> last_server_activity_ms_{0};
     // Steady-clock ms of the last playback keep-alive nudge (see audio_io.h).
     int64_t last_keepalive_ms_ = 0;
@@ -182,7 +227,7 @@ private:
     std::vector<int16_t> pcm_queue_;
     std::thread encoder_thread_;
 
-    std::thread poll_thread_;
+    std::thread event_thread_;
     std::thread keyboard_thread_;
 
     // Playback side (server audio -> decoder -> audio out).

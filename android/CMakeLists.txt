@@ -12,6 +12,7 @@ find_library(LOG_LIB log REQUIRED)
 set(SOURCES
     ${XZ_SRC_DIR}/main.cc
     ${XZ_SRC_DIR}/app.cc
+    ${XZ_SRC_DIR}/state_machine.cc
     ${XZ_SRC_DIR}/config.cc
     ${XZ_SRC_DIR}/config_server.cc
     ${XZ_SRC_DIR}/http_server.cc
