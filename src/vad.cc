@@ -51,7 +51,7 @@ bool VadDetector::Init(const std::string& model_path, int sample_rate,
     // on speaking()) still sees nearly the whole keyword; 0.1 s still rejects
     // short noise blips.
     config.silero_vad.min_speech_duration = 0.1f;
-    config.silero_vad.min_silence_duration = 0.2f;
+    config.silero_vad.min_silence_duration = 0.24f;
     config.silero_vad.max_speech_duration = 10.0f;
     config.silero_vad.window_size = 512;
     config.sample_rate = sample_rate;

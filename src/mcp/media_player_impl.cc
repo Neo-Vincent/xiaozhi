@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "http_stream.h"
+#include "led.h"
 #include "log.h"
 #include "resampler.h"
 
@@ -285,6 +286,10 @@ void MediaPlayer::DecodeLoop() {
             continue;
         }
         decoded_frames++;
+
+        if (level_observer_) {
+            level_observer_(PcmRmsLevel01(mono.data(), mono.size()));
+        }
 
         const int out_rate = OutputRate();
         if (info.hz == out_rate) {

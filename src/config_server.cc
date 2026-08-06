@@ -116,6 +116,12 @@ void ConfigServer::Attach(HttpServer& server) {
     server.OnPost("/api/aec/calibrate", [this](const HttpRequest& req, HttpResponse& res) {
         HandlePostAecCalib(req, res);
     });
+    server.OnGet("/api/led", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleGetLed(req, res);
+    });
+    server.OnPost("/api/led", [this](const HttpRequest& req, HttpResponse& res) {
+        HandlePostLed(req, res);
+    });
 }
 
 void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
@@ -293,6 +299,63 @@ void ConfigServer::HandlePostAecCalib(const HttpRequest& req, HttpResponse& res)
     cJSON_Delete(root);
 }
 
+void ConfigServer::HandleGetLed(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    res.content_type = "application/json";
+    res.body = led_status_provider_ ? led_status_provider_() : "{\"available\":false}";
+}
+
+void ConfigServer::HandlePostLed(const HttpRequest& req, HttpResponse& res) {
+    res.content_type = "application/json";
+    LedControl ctrl;
+    auto get = [&req](const char* key) {
+        auto it = req.form.find(key);
+        return it != req.form.end() ? it->second : std::string();
+    };
+    std::string enabled = get("enabled");
+    if (!enabled.empty()) {
+        ctrl.has_enabled = true;
+        ctrl.enabled = (enabled == "1" || enabled == "true");
+    }
+    std::string mode = get("mode");
+    if (!mode.empty()) {
+        ctrl.has_mode = true;
+        ctrl.mode_auto = (mode == "auto");
+    }
+    std::string color = get("color");
+    if (color.size() == 6) {
+        auto hex = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        int v = 0;
+        bool valid = true;
+        for (char c : color) {
+            int h = hex(c);
+            if (h < 0) { valid = false; break; }
+            v = (v << 4) | h;
+        }
+        if (valid) {
+            ctrl.has_color = true;
+            ctrl.color = static_cast<uint32_t>(v);
+        }
+    }
+    std::string brightness = get("brightness");
+    if (!brightness.empty()) {
+        ctrl.has_brightness = true;
+        int b = std::atoi(brightness.c_str());
+        if (b < 0) b = 0;
+        if (b > 100) b = 100;
+        ctrl.brightness = b;
+    }
+    if (led_control_cb_) {
+        led_control_cb_(ctrl);
+    }
+    res.body = "{\"ok\":true}";
+}
+
 void ConfigServer::HandleGetVolume(const HttpRequest& req, HttpResponse& res) {
     (void)req;
     cJSON* root = cJSON_CreateObject();
@@ -358,6 +421,15 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "<tr><th>AEC 延迟</th><td><span id=\"aecdelay\">-</span> ms</td></tr>"
              "<tr><th>AEC 校准</th><td><button id=\"calib\">重新校准</button>"
              "<span id=\"calibres\"></span></td></tr>"
+             "<tr><th>灯光</th><td>"
+             "<label><input type=\"checkbox\" id=\"led_en\" checked> 灯光</label> "
+             "<button id=\"led_auto\">自动</button> "
+             "<button id=\"led_off\">关灯</button> "
+             "<div style=\"margin-top:6px\">颜色 "
+             "<input type=\"color\" id=\"led_color\" value=\"#FFB878\"> "
+             "亮度 <input type=\"range\" id=\"led_bright\" min=\"0\" max=\"100\" value=\"50\" "
+             "style=\"width:90px\"> <button id=\"led_set\">设置</button></div>"
+             "<div class=\"hint\" id=\"led_info\" style=\"color:#888;font-size:12px\">-</div></td></tr>"
              "<tr><th>机型</th><td id=\"model\">-</td></tr>"
          << "<tr><th>CPU 使用率</th><td id=\"cpu\">-</td></tr>"
          << "<tr><th>内存</th><td id=\"mem\">-</td></tr>"
@@ -379,6 +451,31 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "document.getElementById('aecdelay').textContent=j.aec_render_delay_ms;"
             "}else{cr.textContent='失败: '+(j.error||'');}"
             "cb.disabled=false;}).catch(()=>{cr.textContent='失败';cb.disabled=false;});};"
+            "const ledEn=document.getElementById('led_en'),"
+            "ledAuto=document.getElementById('led_auto'),"
+            "ledOff=document.getElementById('led_off'),"
+            "ledSet=document.getElementById('led_set'),"
+            "ledColor=document.getElementById('led_color'),"
+            "ledBright=document.getElementById('led_bright'),"
+            "ledInfo=document.getElementById('led_info');"
+            "ledEn.onchange=()=>fetch('/api/led',{method:'POST',"
+            "body:new URLSearchParams({enabled:ledEn.checked?'1':'0'})});"
+            "ledAuto.onclick=()=>fetch('/api/led',{method:'POST',"
+            "body:new URLSearchParams({mode:'auto'})});"
+            "ledOff.onclick=()=>fetch('/api/led',{method:'POST',"
+            "body:new URLSearchParams({mode:'manual',color:'000000',brightness:0})});"
+            "ledSet.onclick=()=>fetch('/api/led',{method:'POST',body:new URLSearchParams("
+            "{mode:'manual',color:ledColor.value.slice(1),brightness:ledBright.value})});"
+            "async function ledRefresh(){try{"
+            "const j=await (await fetch('/api/led')).json();"
+            "if(j.available===false){ledInfo.textContent='不可用';ledEn.disabled=true;"
+            "ledAuto.disabled=true;ledOff.disabled=true;ledSet.disabled=true;return;}"
+            "ledEn.disabled=false;ledAuto.disabled=false;ledOff.disabled=false;ledSet.disabled=false;"
+            "ledInfo.textContent=(j.enabled?'已开启':'已关闭')+' · '+(j.mode==='auto'?'自动':'手动')"
+            "+' · '+j.scene+' · #'+j.color+' · 峰值'+j.brightness+'%';"
+            "ledEn.checked=j.enabled;"
+            "if(document.activeElement!==ledColor)ledColor.value='#'+j.color;"
+            "}catch(e){}}setInterval(ledRefresh,1000);ledRefresh();"
             "async function refresh(){try{"
             "const j=await (await fetch('/api/status')).json();"
             "setHtml('conn',j.connection==='已连接'?'<span class=\"ok\">已连接</span>':"

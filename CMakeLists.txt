@@ -97,10 +97,12 @@ set(XZ_SOURCES
     src/mcp/media_player_impl.cc
     src/mcp/bluetooth.cc
     src/mcp/bluetooth_stub.cc
+    src/mcp/led.cc
     src/mcp/tools/bluetooth_tool.cc
     src/mcp/tools/music_tool.cc
     src/mcp/tools/volume_tool.cc
     src/mcp/tools/aec_tool.cc
+    src/mcp/tools/led_tool.cc
     third_party/cJSON/cJSON.c
 )
 

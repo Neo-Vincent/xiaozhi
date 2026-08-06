@@ -27,6 +27,7 @@
 #include "mcp/mcp_server.h"
 #include "mcp/media_player.h"
 #include "mcp/bluetooth.h"
+#include "mcp/led.h"
 
 namespace xzcli {
 
@@ -136,6 +137,20 @@ private:
 
     DeviceState State() const { return state_machine_.GetState(); }
 
+    // Map a device state onto the LED scene (mcp/led.h). The LED is a visual
+    // mirror of the device state: idle (dim), connecting, listening/speaking
+    // (level-driven brightness), music.
+    LedScene LedSceneOf(DeviceState s) const {
+        switch (s) {
+            case DeviceState::kIdle: return LedScene::kIdle;
+            case DeviceState::kConnecting: return LedScene::kConnecting;
+            case DeviceState::kListening: return LedScene::kListening;
+            case DeviceState::kSpeaking: return LedScene::kSpeaking;
+            case DeviceState::kMusic: return LedScene::kMusic;
+        }
+        return LedScene::kIdle;
+    }
+
     // The state the device should be in when nothing interactive is going on:
     // kMusic if a track is currently playing, kIdle otherwise. Used by the
     // reconnect/disconnect and listening-stop paths so music keeps running.
@@ -155,6 +170,7 @@ private:
     std::unique_ptr<McpServer> mcp_server_;
     std::unique_ptr<IMediaPlayer> media_player_;
     std::unique_ptr<IBluetooth> bluetooth_;
+    std::unique_ptr<ILedController> led_;
     // Rolling log fed by state transitions + protocol traffic, served by the
     // web UI at /log (see log_store.h).
     std::unique_ptr<LogStore> log_store_;

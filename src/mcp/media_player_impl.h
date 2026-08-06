@@ -40,6 +40,9 @@ public:
     void SetTrackEndedCallback(IMediaPlayer::TrackEndedCallback cb) override {
         track_ended_cb_ = std::move(cb);
     }
+    void SetLevelObserver(IMediaPlayer::LevelObserver cb) override {
+        level_observer_ = std::move(cb);
+    }
 
 private:
     // Set the playback state, notifying the observer on change.
@@ -70,6 +73,7 @@ private:
     std::string current_url_;
     IMediaPlayer::StateObserver state_observer_;
     IMediaPlayer::TrackEndedCallback track_ended_cb_;
+    IMediaPlayer::LevelObserver level_observer_;
 
     bool abort_ = false;
 

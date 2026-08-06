@@ -194,6 +194,14 @@ cmake -B "$ROOT/build-android" \
 
 cmake --build "$ROOT/build-android" -j"$(nproc)"
 
+# ---------------------------------------------------------------------------
+# 5. led_driver (root helper that owns the sysfs LED write)
+# ---------------------------------------------------------------------------
+echo "[android] building led_driver..."
+"$CC" -O2 -fvisibility=hidden -o "$ROOT/build-android/led_driver" \
+    "$ROOT/tools/led_driver/led_driver.c" -llog
+
 echo
 echo "=== Build complete ==="
 echo "Binary: $ROOT/build-android/xiaozhi_cli"
+echo "Driver: $ROOT/build-android/led_driver"

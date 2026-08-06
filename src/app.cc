@@ -15,6 +15,7 @@
 #include "mcp/bluetooth.h"
 #include "mcp/tools/aec_tool.h"
 #include "mcp/tools/bluetooth_tool.h"
+#include "mcp/tools/led_tool.h"
 #include "mcp/tools/music_tool.h"
 #include "mcp/tools/volume_tool.h"
 
@@ -97,7 +98,13 @@ App::~App() {
     CloseWavDump();
 }
 
-void App::SetState(DeviceState s) { state_machine_.TransitionTo(s); }
+void App::SetState(DeviceState s) {
+    if (state_machine_.TransitionTo(s) && led_) {
+        // Mirror the device state onto the LED. TransitionTo also returns true
+        // for a same-state no-op, so this re-asserts the scene harmlessly.
+        led_->ApplyScene(LedSceneOf(s));
+    }
+}
 
 void App::PostEvent(const AppEvent& ev) {
     {
@@ -355,6 +362,10 @@ void App::InitProtocol() {
         }
         XZ_LOGD("[app] decoded %zu samples -> audio_->Play", decode_pcm_.size());
         audio_->Play(decode_pcm_.data(), decode_pcm_.size());
+        // Drive the LED level while the assistant speaks (kSpeaking).
+        if (led_) {
+            led_->SetLevel(PcmRmsLevel01(decode_pcm_.data(), decode_pcm_.size()));
+        }
         // Queue the far-end (TTS) PCM as the AEC render reference. It is fed to
         // the AEC from the capture thread after the echo-path delay (see
         // FeedAecRender), so the reference is time-aligned with the actual
@@ -429,6 +440,12 @@ void App::InitMcp() {
     media_player_->SetTrackEndedCallback([this]() {
         PostEvent({AppEvent::kTrackEnded});
     });
+    // Drive the LED level with the decoded music level while playing (kMusic).
+    media_player_->SetLevelObserver([this](float level01) {
+        if (led_) {
+            led_->SetLevel(level01);
+        }
+    });
 
     // Register music tools.
     MusicTools music_tools(media_player_.get());
@@ -447,6 +464,13 @@ void App::InitMcp() {
     // Register volume tools (speaker playback volume).
     VolumeTools volume_tools(audio_.get());
     volume_tools.Register(*mcp_server_);
+
+    // Register LED tools (master switch + status). The LED itself is created in
+    // Run() before the HTTP server so the web UI can control it too.
+    if (led_) {
+        LedTools led_tools(led_.get(), [this]() { return LedSceneOf(State()); });
+        led_tools.Register(*mcp_server_);
+    }
 
     // Register Bluetooth tools (adapter/pairing/scan). On the APK this drives
     // the real BluetoothAdapter via JNI; on the CLI it reports "not available".
@@ -756,6 +780,10 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // to keep Opus frame alignment intact).
     if (State() == DeviceState::kListening) {
         vad_.UpdateLevel(buf.data(), buf.size());
+        // Drive the LED level with the mic level while listening (kListening).
+        if (led_) {
+            led_->SetLevel(vad_.level() / 100.0f);
+        }
         std::lock_guard<std::mutex> lock(pcm_mutex_);
         if (pcm_queue_.size() + buf.size() > kMaxPcmQueueSamples) {
             const size_t frame_sz =
@@ -1121,6 +1149,18 @@ int App::Run() {
 
     fprintf(stderr, "xiaozhi-cli: server=%s\n", config_.server_url.c_str());
 
+    // LED controller (R1 multi_leds breathing light). Created before the HTTP
+    // server so the web UI and MCP can both control it; it starts breathing the
+    // idle scene immediately on the R1, and reports "not available" on hosts
+    // without the sysfs node.
+    led_ = CreateLedController();
+    if (led_ && led_->Available()) {
+        led_->ApplyScene(LedScene::kIdle);
+        XZ_LOGI("[led] controller ready (breathing light)");
+    } else {
+        XZ_LOGI("[led] controller not available (no sysfs LED)");
+    }
+
     // Start the HTTP config server first so the device can be configured even
     // before connecting to the xiaozhi server.
     if (config_.http_port > 0) {
@@ -1199,6 +1239,30 @@ int App::Run() {
         });
         config_server_->SetAecCalibCallback([this](std::string* error) {
             return RunAecCalibration(error);
+        });
+        // LED: the web UI reads status and drives the master switch / manual
+        // color (a test means); auto mode mirrors the device state.
+        config_server_->SetLedStatusProvider([this]() {
+            if (!led_) {
+                return std::string("{\"available\":false}");
+            }
+            return led_->StatusJson(LedSceneOf(State()));
+        });
+        config_server_->SetLedControlCallback([this](const LedControl& ctrl) {
+            if (!led_) {
+                return;
+            }
+            if (ctrl.has_enabled) {
+                led_->SetEnabled(ctrl.enabled);
+            }
+            if (ctrl.has_mode) {
+                if (ctrl.mode_auto) {
+                    led_->SetAuto();
+                } else {
+                    led_->SetManual(ctrl.has_color ? ctrl.color : 0xFFFFFF,
+                                    ctrl.has_brightness ? ctrl.brightness : 50);
+                }
+            }
         });
         if (http_server_->Start()) {
             fprintf(stderr, "[config] web UI: http://0.0.0.0:%d/\n", config_.http_port);

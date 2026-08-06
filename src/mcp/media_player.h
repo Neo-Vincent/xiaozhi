@@ -32,6 +32,12 @@ public:
     using TrackEndedCallback = std::function<void()>;
     virtual void SetTrackEndedCallback(TrackEndedCallback cb) = 0;
 
+    // Observes the decoded playback level (0.0-1.0 RMS), fed once per decoded
+    // frame. The app uses it to drive the LED brightness while music plays.
+    // Invoked from the decode thread.
+    using LevelObserver = std::function<void(float)>;
+    virtual void SetLevelObserver(LevelObserver cb) = 0;
+
     // Start streaming + decoding `url`. Opens the stream synchronously (bounded
     // by the HTTP timeout) and returns false on immediate failure, so the MCP
     // music.play tool can report the failure back to the server.

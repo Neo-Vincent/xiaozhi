@@ -12,6 +12,19 @@
 
 namespace xzcli {
 
+// Parsed LED control request from POST /api/led (each field optional). The
+// application maps this onto its ILedController.
+struct LedControl {
+    bool has_enabled = false;
+    bool enabled = true;
+    bool has_mode = false;
+    bool mode_auto = true;  // false = manual
+    bool has_color = false;
+    uint32_t color = 0;  // 0xRRGGBB
+    bool has_brightness = false;
+    int brightness = 50;  // 0-100
+};
+
 // Web UI + JSON API to configure the xiaozhi server on-device.
 //
 // Endpoints:
@@ -65,6 +78,16 @@ public:
         aec_calib_ = std::move(cb);
     }
 
+    // LED status for /api/led (JSON string, produced by the application from
+    // its ILedController) and control requests (master switch / auto / manual
+    // color + brightness) from the web UI.
+    void SetLedStatusProvider(std::function<std::string()> cb) {
+        led_status_provider_ = std::move(cb);
+    }
+    void SetLedControlCallback(std::function<void(const LedControl&)> cb) {
+        led_control_cb_ = std::move(cb);
+    }
+
     // Rolling log store fed by the application (state transitions + protocol
     // traffic); rendered by GET /log and drained by GET /api/log. Owned by the
     // caller (the App) and kept alive for the whole session.
@@ -81,6 +104,8 @@ private:
     void HandleGetVolume(const HttpRequest& req, HttpResponse& res);
     void HandlePostVolume(const HttpRequest& req, HttpResponse& res);
     void HandlePostAecCalib(const HttpRequest& req, HttpResponse& res);
+    void HandleGetLed(const HttpRequest& req, HttpResponse& res);
+    void HandlePostLed(const HttpRequest& req, HttpResponse& res);
     void HandleLog(const HttpRequest& req, HttpResponse& res);
     void HandleApiLog(const HttpRequest& req, HttpResponse& res);
     void HandleClearLog(const HttpRequest& req, HttpResponse& res);
@@ -98,6 +123,8 @@ private:
     std::function<int()> volume_getter_;
     std::function<void(int)> volume_setter_;
     std::function<int(std::string* error)> aec_calib_;
+    std::function<std::string()> led_status_provider_;
+    std::function<void(const LedControl&)> led_control_cb_;
     LogStore* log_store_ = nullptr;
 };
 

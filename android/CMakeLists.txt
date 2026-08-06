@@ -34,10 +34,12 @@ set(SOURCES
     ${XZ_SRC_DIR}/mcp/bluetooth.cc
     ${XZ_SRC_DIR}/mcp/bluetooth_stub.cc
     ${XZ_SRC_DIR}/mcp/bluetooth_jni.cc
+    ${XZ_SRC_DIR}/mcp/led.cc
     ${XZ_SRC_DIR}/mcp/tools/bluetooth_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/music_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/volume_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/aec_tool.cc
+    ${XZ_SRC_DIR}/mcp/tools/led_tool.cc
     ${XZ_SRC_DIR}/wake_word_sherpa.cc
     ${XZ_SRC_DIR}/xz_jni.cc
     ${XZ_SRC_DIR}/../third_party/cJSON/cJSON.c

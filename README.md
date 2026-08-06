@@ -28,12 +28,16 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
   **VAD 只服务于唤醒词**：进入 `kListening` 会话后，麦克风直接上传服务器（由服务器做 ASR/VAD），
   本地不再跑 VAD 判决（仅保留电平表），省去整段对话期间的 Silero 推理开销。
+- **灯光（呼吸灯状态指示）**: 用 R1 的 `multi_leds0` 多色 LED 直观展示小智状态——**软件驱动呼吸**，
+  亮度跟随实时音频电平（聆听=mic 电平、播报/音乐=播放电平），idle 用低亮度暖色避免蓝色光污染。
+  详见「灯光（呼吸灯）」。网页和 MCP 提供总开关与手动测试。
 - **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。
 
 ## 目录结构
 
 ```
 src/                 CLI 源码
+  mcp/                MCP 模块（JSON-RPC 2.0 + 设备工具）
   websocket.*        RFC6455 WebSocket 客户端（OpenSSL/明文）
   protocol.*         xiaozhi 协议（hello / 音频帧 / JSON）
   opus_codec.*       Opus 编解码封装
@@ -49,6 +53,8 @@ src/                 CLI 源码
   log_store.*        设备日志环形缓冲（状态转移 + 收发消息，供 /log 网页查看）
 tools/
   i2creg.c           i2c 寄存器读取小工具（调试 ES7243/AK7755 用，需 root）
+  led_driver/        呼吸灯 root 守护进程（SELinux 拦截 app 域写 sysfs，见「灯光」）
+  aec_calib/         AEC 校准独立 APK
 third_party/         依赖（见 fetch 脚本）
 cmake/               Android ARMv7 NDK 工具链
 scripts/             构建/下载脚本
@@ -322,10 +328,13 @@ src/mcp/
   media_player.{h,cc}     IMediaPlayer 接口（注入给 MCP 工具）
   media_player_impl.{h,cc} minimp3 MP3 流式解码 + 环形缓冲
   http_stream.{h,cc}      HTTP GET 流（支持 302 重定向、分段读取）
+  led.{h,cc}              ILedController 接口 + sysfs 实现（呼吸线程、状态/电平驱动）
   tools/
     music_tool.{h,cc}     music.* 工具集
     volume_tool.{h,cc}    volume.* 工具集（音响音量）
     aec_tool.{h,cc}       aec.calibrate（回声延迟校准）
+    led_tool.{h,cc}       led.enable / led.disable / led.status（灯光总开关）
+    bluetooth_tool.{h,cc} bt.* 工具集
 ```
 
 ### 音乐工具
@@ -518,6 +527,45 @@ android/app/src/main/java/com/xiaozhi/cli/BluetoothBridge.java
    自动重连（`A2dpSinkStateMachine: Connected` + `AudioTrack` 44100Hz 播放）。
 4. JNI 桥端到端可用：引擎启动日志打印
    `[bt] controller ready: {"available":true,"enabled":true,"name":"小智R1",...}`。
+
+## 灯光（呼吸灯）
+
+用 R1 的 `multi_leds0` 多色 LED 把设备状态直观展示出来（**软件驱动呼吸**，驱动文件只渲染静态色）：
+
+| 场景 | 颜色 | 亮度 | 呼吸 |
+|------|------|------|------|
+| 待机 `kIdle` | 暖橙 `FFB878` | 固定 **5%**（夜间友好，避免蓝色光污染） | 慢呼吸 |
+| 连接中 `kConnecting` | 橙 `FF8C00` | 固定 50% | 呼吸 |
+| 聆听 `kListening` | 绿 `00FF66` | **跟随 mic 电平** | 呼吸 |
+| 播报 `kSpeaking` | 青 `00D5FF` | **跟随 TTS 播放电平** | 呼吸 |
+| 音乐 `kMusic` | 紫 `B24BFF` | **跟随音乐播放电平** | 呼吸 |
+
+- **呼吸实现**：`src/mcp/led.*` 的 `SysfsLedController` 用一个专用线程按 30fps 写
+  `7fff RRGGBB`（RGB 数值即亮度，实测平滑渐变）。电平做**攻击快/释放慢**平滑，静音时保持
+  最暗可见（5-8%）不灭。
+- **电平来源**：聆听→`vad_.level()`（采集线程）；播报→TTS 解码 PCM RMS；音乐→
+  `IMediaPlayer::SetLevelObserver` 回调。三路都只喂给对应场景，互不覆盖。
+- **状态联动**：挂在 `App::SetState()` 单一入口，设备状态切换即换灯色。
+- **总开关**：网页 `/api/led`（`enabled=0/1`）和 MCP `led.enable` / `led.disable` /
+  `led.status`。手动模式（网页选色 + 亮度滑块）用于测试，`mode=auto` 恢复状态联动。
+- **网页**：状态页「灯光」区块——总开关、自动/关灯按钮、取色器 + 亮度滑块；`GET /api/led`
+  返回 `{available, enabled, mode, scene, color, brightness}`。
+
+### SELinux 与 led_driver（APK 场景）
+
+`led_color` 虽为 0666，但 **SELinux Enforcing 下 `untrusted_app` 域无法写 sysfs**
+（`avc: denied { write } ... tcontext=u:object_r:sysfs:s0`）。CLI（shell 域）可直接写，无需处理；
+APK 则通过一个 **root 守护进程 `led_driver`**（`tools/led_driver/led_driver.c`）代写：
+
+- `led_driver` 以 root（magisk su）运行，监听 **127.0.0.1:17482**（仅 loopback），把收到的
+  `7fff RRGGBB\n` 行写入 sysfs。`led.cc` 直写失败（EACCES）时自动回退到该 socket，**app 自身
+  不需要 root、不需要改 SELinux**（已验证 untrusted_app 可连该 loopback socket）。
+- 构建：`scripts/build_android.sh` 会一并产出 `build-android/led_driver`。
+- 部署：`scripts/deploy_led_driver.sh`（push + su 启动 + 安装 magisk `service.d` 开机自启）。
+
+```sh
+ADB=/tmp/opencode/platform-tools/adb R1_IP=192.168.9.237:5555 ./scripts/deploy_led_driver.sh
+```
 
 ## Android APK 应用
 
