@@ -15,15 +15,19 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
   走系统 HAL，无需 root/`/dev/snd` 权限、无需 SELinux permissive）。Linux 开发机构建为**空音频
   后端**（headless，仅协议/MCP 调试）。
 - **AEC**: WebRTC AEC3 本地回声抑制（`webrtc-audio-processing` v1.3），配合 v2 协议时间戳可选
-  服务端 AEC。**已针对 OpenSL ES 通路重新校准**：渲染参考延迟缓冲对齐回声路径
+  服务端 AEC。**默认关闭**（`use_aec:false`）：本地 AEC3 在部分设备上会把近端人声一起压制，
+  需要时可显式开启。**已针对 OpenSL ES 通路重新校准**：渲染参考延迟缓冲对齐回声路径
   （`aec_render_delay_ms`，实测 R1 约 670ms）、渲染参考按扬声器音量缩放、渲染/采集在
   单线程串行调用（详见「回声抑制说明」）。内置**一键校准**（MCP `aec.calibrate` + 状态页按钮），
   换设备可重新测量并自动写回配置。
-- **麦克风增益**: 软件固定增益（`mic_gain`，R1 实测 +18dB）。R1 4 麦阵列经 OpenSL 采集的信号
-  比正常语音低约 20-28dB，若不放大则服务器 ASR 识别质量很差（详见「麦克风增益校准」）。
+- **麦克风增益**: 软件固定增益（`mic_gain`，R1 实测 +10dB）。R1 4 麦阵列经 OpenSL 采集的信号
+  比正常语音低约 20-28dB，若不放大则服务器 ASR 识别质量很差；增益加在**原始采集（AEC 之前）**，
+  确保上传给 ASR 的信号始终处于满幅（详见「麦克风增益校准」）。
 - **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
   模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
+  **VAD 只服务于唤醒词**：进入 `kListening` 会话后，麦克风直接上传服务器（由服务器做 ASR/VAD），
+  本地不再跑 VAD 判决（仅保留电平表），省去整段对话期间的 Silero 推理开销。
 - **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。
 
 ## 目录结构
@@ -80,7 +84,7 @@ cmake --build build -j$(nproc)
 # 或
 ./build/xiaozhi_cli -u wss://你的服务器 -t <token> -d 00:11:22:33:44:55 \
     -i <client-uuid> -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 \
-    --mic-gain 18 --aec-delay 670
+    --mic-gain 10 --aec-delay 670
 ```
 
 ## HTTP 配置服务
@@ -303,6 +307,10 @@ VADN 打包在 esp-sr SDK 的私有格式里，难以原样移植到 Android/ARM
 **验证**：`http://<R1>:8080/api/status` 的 `vad_speaking`/`mic_level`：静音时
 `vad_speaking=false`；播放音乐/TV 噪声时（纯能量 VAD 会误判为语音）Silero 仍应为 `false`；
 人说话时快速变 `true`。
+
+> **作用域**：VAD 只在空闲/音乐态运行，用于门控唤醒词 KWS。`kListening` 会话期间麦克风绕过
+> 本地 VAD 直接上传服务器（服务器自己做 ASR/VAD），`vad_speaking` 此时固定为 `false`，
+> `mic_level` 电平表照常更新。
 
 ## MCP 模块（音乐播放等工具）
 
@@ -639,13 +647,16 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
 ## 麦克风增益校准
 
 R1 4 麦阵列经 OpenSL 采集的信号极低（原始峰值约 **-28dBFS**，正常语音应接近满幅），服务器 ASR
-在此电平下识别出的是乱码/短词。修复：软件固定增益 `mic_gain`（R1 实测 **+18dB**，峰值抬到
-~-12dBFS），在 AEC 之后、VAD/编码之前对 PCM 饱和放大。
+在此电平下识别出的是乱码/短词。修复：软件固定增益 `mic_gain`（R1 实测 **+10dB**，峰值抬到
+约 -18dBFS），加在**原始采集上、AEC 之前**（先饱和放大，再喂 AEC/VAD/编码——AEC 关闭时上传
+信号也保持满幅）。
 
 - 尝试过 WebRTC AGC 的 `compression_gain_db`，实测在该版本（webrtc-audio-processing v1.3）**不生效**，
   故用确定性软件增益。
 - 配置项：`mic_gain`（dB，默认 0）；CLI 参数 `--mic-gain <db>`。
-- 验证：开增益前 ASR 为乱码；+18dB 后能完整识别（如「喂，你小子」）。
+- 增益位置：`AudioCaptureHandler` 中原始 PCM 先放大再进 AEC（`src/app.cc`）。
+- 验证：开增益前 ASR 为乱码；+10dB 后可完整识别。增益过大（如 +18dB）会把背景噪声/扬声器
+  残响一起放大，反而降低 ASR 准确率，建议用 WAV dump 调到语音峰值约 -12~-18dBFS。
 
 ## AEC 校准工具（独立 APK）
 
@@ -669,7 +680,10 @@ tools/aec_calib/build.sh -a $ANDROID_NDK -b $ANDROID_BUILD_TOOLS -j $ANDROID_PLA
 - 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
 - 音频统一走 OpenSL ES（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常），无 ALSA 通路。
 - `aec_render_delay_ms`（回声路径延迟）和 `mic_gain`（麦克风增益）与具体设备相关：R1 实测
-  670ms / +18dB，换设备后可用内置校准（`aec.calibrate` 或状态页按钮）重新测量延迟；增益需按
+  670ms / +10dB，换设备后可用内置校准（`aec.calibrate` 或状态页按钮）重新测量延迟；增益需按
   WAV dump 电平手工调整。
+- **AEC 默认关闭**（`use_aec:false`）。开启本地 AEC3 时注意：近端人声可能被过度压制导致 ASR
+  漏识别，且 AEC 会占用额外 CPU（空闲 ~12%）；R1 上的回声主要靠**自播抑制**（`kSpeaking` 时
+  不上报 VAD）+ 服务端 AEC 兜底。
 - 音乐播放采样率固定 44.1 kHz（`playback_rate=44100`），MP3 44.1k 原生播放；R1 不支持同时跑
   两个不同采样率的 OpenSL 播放器，故 TTS 16k 需软件重采样到 44.1k。

@@ -139,9 +139,9 @@ cat > "$ASSETS/config.json" << 'EOF'
   "sample_rate": 16000,
   "playback_rate": 44100,
   "frame_duration_ms": 60,
-  "use_aec": true,
+  "use_aec": false,
   "use_audio": true,
-  "mic_gain": 18,
+  "mic_gain": 10,
   "aec_render_delay_ms": 670
 }
 EOF

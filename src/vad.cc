@@ -81,11 +81,10 @@ bool VadDetector::Init(const std::string& model_path, int sample_rate,
 #endif
 }
 
-void VadDetector::Process(const int16_t* data, size_t samples) {
+void VadDetector::UpdateLevel(const int16_t* data, size_t samples) {
     if (data == nullptr || samples == 0) {
         return;
     }
-
     // RMS of the frame + level meter (-60..0 dBFS -> 0..100%).
     double sum_sq = 0.0;
     for (size_t i = 0; i < samples; i++) {
@@ -98,6 +97,23 @@ void VadDetector::Process(const int16_t* data, size_t samples) {
     if (pct < 0.0) pct = 0.0;
     if (pct > 100.0) pct = 100.0;
     level_.store(static_cast<int>(pct + 0.5));
+}
+
+void VadDetector::Process(const int16_t* data, size_t samples) {
+    if (data == nullptr || samples == 0) {
+        return;
+    }
+
+    UpdateLevel(data, samples);
+
+    // RMS of the frame (for the speech pre-gate below).
+    double sum_sq = 0.0;
+    for (size_t i = 0; i < samples; i++) {
+        const double v = static_cast<double>(data[i]);
+        sum_sq += v * v;
+    }
+    const double rms = std::sqrt(sum_sq / static_cast<double>(samples));
+    const double db = 20.0 * std::log10((rms + 1e-9) / kFullScale);
 
 #if defined(XZ_BUILD_WAKE_WORD) && XZ_BUILD_WAKE_WORD
     if (neural_ready_ && neural_vad_ != nullptr) {

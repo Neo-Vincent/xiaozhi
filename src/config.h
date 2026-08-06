@@ -20,10 +20,12 @@ struct Config {
     int playback_rate = 0;       // playback sample rate; 0 = use sample_rate.
                                  // R1 (OpenSL ES) uses 44100 for native MP3.
     int frame_duration_ms = 60;
-    bool use_aec = true;
+    bool use_aec = false;      // off by default: local AEC3 can over-suppress the
+                               // near-end speech on some devices; enable explicitly
     bool use_audio = true;     // set false for headless protocol testing
-    int mic_gain_db = 0;       // extra fixed digital gain (dB) for a quiet mic,
-                               // applied by the AEC AGC stage (0 = none)
+    int mic_gain_db = 10;      // extra fixed digital gain (dB) for a quiet mic,
+                               // applied on the RAW capture BEFORE AEC/VAD/encode
+                               // (0 = none)
     int aec_render_delay_ms = 670;  // echo-path delay: how far ahead of the mic
                                // capture the AEC render reference is fed. The
                                // OpenSL playback pipeline buffers audio (pending

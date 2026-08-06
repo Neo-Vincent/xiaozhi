@@ -34,6 +34,12 @@ public:
     // Feed one mono int16 frame. `samples` is the number of int16 samples.
     void Process(const int16_t* data, size_t samples);
 
+    // Update only the RMS level meter, skipping the speech decision (and the
+    // neural inference). Used in states where the VAD decision is not needed
+    // (listening: the mic goes straight to the server, which does its own
+    // VAD/ASR) but the web level meter should stay live.
+    void UpdateLevel(const int16_t* data, size_t samples);
+
     // Reset the internal neural VAD state (e.g. when a listening session ends).
     void Reset();
 
