@@ -40,6 +40,8 @@ public:
     // Send binary message.
     bool SendBinary(const uint8_t* data, size_t len);
     bool SendBinary(const std::vector<uint8_t>& data);
+    // Send a WebSocket Ping frame (RFC6455 keepalive). Server replies Pong.
+    bool SendPing();
 
     // Process pending socket activity. Blocks up to timeout_ms. Returns false
     // if the connection was closed/errored.
@@ -102,6 +104,13 @@ private:
 
     // Serializes SendText/SendBinary/SendFrame writers across threads.
     std::mutex send_mutex_;
+
+    // Keepalive state (see Poll): timestamps of the last frame written to and
+    // read from the socket, and whether a ping is awaiting its pong.
+    int64_t last_send_ms_ = 0;
+    int64_t last_recv_ms_ = 0;
+    bool ping_outstanding_ = false;
+    int64_t ping_sent_ms_ = 0;
 };
 
 }  // namespace xzcli

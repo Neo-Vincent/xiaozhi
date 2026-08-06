@@ -12,6 +12,7 @@
 #include <openssl/ssl.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
@@ -21,6 +22,22 @@ namespace xzcli {
 
 namespace {
 const char* kGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+// Send a WS Ping this often when no other traffic has gone out. Long idle
+// stretches (kIdle, or music playback) otherwise let NAT/LB/proxy idle timeouts
+// or a half-dead peer silently drop the connection.
+constexpr int64_t kPingIntervalMs = 30 * 1000;
+
+// If a ping goes unanswered for this long the connection is assumed dead and
+// closed so the caller reconnects promptly (RFC6455: peers MUST answer ping
+// with pong; all websocket servers do).
+constexpr int64_t kPongTimeoutMs = 10 * 1000;
+
+int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 int OpenTcpSocket(const std::string& host, uint16_t port, std::string& err) {
     struct addrinfo hints;
@@ -345,6 +362,9 @@ bool WebSocket::Connect(const std::string& url, int timeout_ms) {
     }
 
     connected_ = true;
+    last_send_ms_ = NowMs();
+    last_recv_ms_ = NowMs();
+    ping_outstanding_ = false;
     return true;
 }
 
@@ -358,6 +378,10 @@ bool WebSocket::SendBinary(const uint8_t* data, size_t len) {
 
 bool WebSocket::SendBinary(const std::vector<uint8_t>& data) {
     return SendBinary(data.data(), data.size());
+}
+
+bool WebSocket::SendPing() {
+    return SendFrame(Opcode::kPing, nullptr, 0);
 }
 
 bool WebSocket::SendFrame(Opcode opcode, const uint8_t* data, size_t len) {
@@ -399,7 +423,11 @@ bool WebSocket::SendFrame(Opcode opcode, const uint8_t* data, size_t len) {
     if (!WriteAll(mask, 4)) {
         return false;
     }
-    return WriteAll(masked.data(), masked.size());
+    if (!WriteAll(masked.data(), masked.size())) {
+        return false;
+    }
+    last_send_ms_ = NowMs();
+    return true;
 }
 
 bool WebSocket::ReadFrameHeader(uint8_t* b0, uint8_t* b1, uint64_t& payload_len) {
@@ -441,12 +469,41 @@ bool WebSocket::RecvFrame(Frame& frame) {
     if (frame_payload_len_ > 0 && !ReadBytes(frame.payload.data(), frame_payload_len_, 0)) {
         return false;
     }
+    last_recv_ms_ = NowMs();
     return true;
 }
 
 bool WebSocket::Poll(int timeout_ms) {
     if (!connected_) {
         return false;
+    }
+
+    // Keepalive: the connection can sit quiet for long stretches (idle, or
+    // during music playback) and be silently killed by NAT/LB/proxy idle
+    // timeouts or a half-dead peer. Send a WS Ping before that can happen, and
+    // treat an unanswered ping as a dead connection so we reconnect promptly.
+    const int64_t now = NowMs();
+    if (now - last_send_ms_ >= kPingIntervalMs) {
+        if (!SendFrame(Opcode::kPing, nullptr, 0)) {
+            Close();
+            return false;
+        }
+        if (!ping_outstanding_) {
+            ping_outstanding_ = true;
+            ping_sent_ms_ = now;
+        }
+    }
+    // Liveness check: once a ping is outstanding, any received frame (a pong
+    // or otherwise) proves the peer is alive. Missing it means a dead link.
+    if (ping_outstanding_) {
+        if (last_recv_ms_ > ping_sent_ms_) {
+            ping_outstanding_ = false;
+        } else if (now - ping_sent_ms_ >= kPongTimeoutMs) {
+            last_error_ = "ping timeout (no pong within " + std::to_string(kPongTimeoutMs) +
+                          "ms)";
+            Close();
+            return false;
+        }
     }
 
     fd_set rfds;
@@ -561,6 +618,9 @@ void WebSocket::Close() {
     }
     fragmented_ = false;
     fragmented_buffer_.clear();
+    last_send_ms_ = 0;
+    last_recv_ms_ = 0;
+    ping_outstanding_ = false;
     if (on_close_) {
         on_close_();
     }
