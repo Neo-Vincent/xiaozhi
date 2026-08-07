@@ -66,6 +66,13 @@ public:
     // mic input is detected as speech) and mic_level (0-100 input volume).
     void SetInputStatusProvider(std::function<void(bool& vad_speaking, int& mic_level)> cb);
 
+    // Provides a JSON object describing recent physical key events (reported
+    // from the foreground activity via the framework KeyEvent path). Returned
+    // as the "keys" field of /api/status and rendered by the /status page.
+    void SetKeyMonitorProvider(std::function<std::string()> cb) {
+        key_monitor_provider_ = std::move(cb);
+    }
+
     // Get/set the playback volume (0-100). The application wires these to its
     // audio backend so the web UI slider actually changes the output level.
     void SetVolumeGetter(std::function<int()> cb) { volume_getter_ = std::move(cb); }
@@ -120,6 +127,7 @@ private:
     std::function<std::vector<std::array<std::string, 3>>()> chat_history_provider_;
     std::function<std::string()> music_status_provider_;
     std::function<void(bool&, int&)> input_status_provider_;
+    std::function<std::string()> key_monitor_provider_;
     std::function<int()> volume_getter_;
     std::function<void(int)> volume_setter_;
     std::function<int(std::string* error)> aec_calib_;

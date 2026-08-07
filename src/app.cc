@@ -41,6 +41,18 @@ constexpr int64_t kSessionTimeoutMs = 120 * 1000;
 // window to keep the session alive.
 constexpr int64_t kMusicHeartbeatMs = 60 * 1000;
 
+// Wake-over-music rule: when the wake word suspends a playing track, if no
+// speech is detected for this long the session ends and the interrupted track
+// resumes ("说你好小智 -> 暂停聆听 -> 5s 无声音 -> 继续播放").
+constexpr int64_t kMusicInterruptSilenceMs = 5 * 1000;
+
+// Speaking stall: if the server sent tts:start but then no data arrives (a hang
+// mid-reply, e.g. a music search that died), the device would otherwise sit in
+// kSpeaking until the 120 s session timeout. A real reply never triggers this:
+// TTS audio streams continuously, so there is no >20 s gap with zero server
+// data (a server-side fetch happens in kListening, after tts:stop).
+constexpr int64_t kSpeakingStallMs = 20 * 1000;
+
 // Steady-clock epoch milliseconds.
 int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -97,6 +109,13 @@ App::~App() {
     }
     CloseWavDump();
 }
+
+namespace {
+std::atomic<App*> g_current_app{nullptr};
+}  // namespace
+
+App* App::Current() { return g_current_app.load(); }
+void App::SetCurrent(App* app) { g_current_app.store(app); }
 
 void App::SetState(DeviceState s) {
     if (state_machine_.TransitionTo(s) && led_) {
@@ -230,7 +249,22 @@ void App::SendMusicPlayingHeartbeat() {
 //     device returns to idle;
 //   - music the wake suspended resumes ONLY if the session produced no TTS
 //     (false wake / silent session); otherwise it stays paused.
-void App::EndSession(bool send_listen_stop) {
+void App::EndSession(bool send_listen_stop, bool force_resume_music) {
+    if (State() == DeviceState::kPrompting) {
+        // A wake prompt is playing and the session never actually started:
+        // abandon it and return to idle. The music it suspended stays paused
+        // (the user can say "继续播放" to bring it back).
+        wake_prompt_pending_ = false;
+        if (prompt_) {
+            prompt_->Cancel();
+        }
+        music_suspended_ = false;
+        music_paused_by_tts_ = false;
+        session_active_ = false;
+        session_had_tts_ = false;
+        SetState(IdleOrMusic());
+        return;
+    }
     if (send_listen_stop && State() == DeviceState::kListening && protocol_ &&
         protocol_->IsConnected()) {
         protocol_->SendStopListening();
@@ -258,7 +292,11 @@ void App::EndSession(bool send_listen_stop) {
         return;
     }
 
-    const bool resume = music_suspended_ && !session_had_tts_;
+    // force_resume_music is the wake-over-music 5 s no-speech timeout: the user
+    // said the wake word but gave no command, so the interrupted track resumes
+    // even if the session produced TTS. Otherwise the old rule applies: the
+    // interrupted music resumes only when the session produced no TTS.
+    const bool resume = force_resume_music || (music_suspended_ && !session_had_tts_);
     if (resume && media_player_) {
         // Resume() -> observer kPlaying, which re-sets session_active_ and the
         // music flags; we clear them again below since the session is over.
@@ -303,19 +341,20 @@ void App::InitAudio() {
     });
     calib_ = std::make_unique<AecCalibrator>(audio_.get());
 
-    if (config_.use_aec) {
+    if (config_.use_aec || config_.use_ns) {
         aec_ = std::make_unique<Aec>();
-        if (!aec_->Init(config_.sample_rate, config_.frame_duration_ms)) {
-            fprintf(stderr, "[app] AEC3 init failed; continuing without AEC\n");
+        if (!aec_->Init(config_.sample_rate, config_.frame_duration_ms,
+                        config_.use_aec)) {
+            fprintf(stderr, "[app] AEC/NS init failed; continuing without it\n");
             aec_.reset();
+        } else if (config_.use_aec) {
+            fprintf(stderr, "[app] AEC3 enabled (%d Hz, %d ms, mic_gain %+ddB)\n",
+                    config_.sample_rate, config_.frame_duration_ms,
+                    config_.mic_gain_db);
         } else {
-            if (config_.mic_gain_db > 0) {
-                fprintf(stderr, "[app] AEC3 enabled (%d Hz, %d ms, mic_gain +%d dB)\n",
-                        config_.sample_rate, config_.frame_duration_ms, config_.mic_gain_db);
-            } else {
-                fprintf(stderr, "[app] AEC3 enabled (%d Hz, %d ms)\n", config_.sample_rate,
-                        config_.frame_duration_ms);
-            }
+            fprintf(stderr, "[app] noise suppression (NS) enabled, no AEC3 "
+                    "(%d Hz, %d ms)\n",
+                    config_.sample_rate, config_.frame_duration_ms);
         }
     }
 
@@ -392,7 +431,14 @@ void App::InitProtocol() {
 void App::HandleDisconnected() {
     fprintf(stderr, "\n[app] disconnected from server\n");
     // Abnormal drop: clear the session state without auto-resuming the
-    // interrupted music (the user can say "继续播放" to bring it back).
+    // interrupted music (the user can say "继续播放" to bring it back). A
+    // pending wake prompt is abandoned too (its done callback finds no pending
+    // start below).
+    wake_prompt_pending_ = false;
+    wake_pending_connect_ = false;
+    if (prompt_) {
+        prompt_->Cancel();
+    }
     music_suspended_ = false;
     music_paused_by_tts_ = false;
     session_active_ = false;
@@ -445,6 +491,23 @@ void App::InitMcp() {
         if (led_) {
             led_->SetLevel(level01);
         }
+    });
+    // Feed the music playback PCM into the AEC render reference (the TTS
+    // reference is fed in OnIncomingAudio), so the AEC cancels the music echo
+    // from the mic capture. Without this the speaker's music drowns the wake
+    // word in the capture, and the VAD gate below cannot tell speech from
+    // music. Runs on the media output thread; the queue is mutex-guarded.
+    // Gated on AEC3 being active: FeedAecRender drains the queue only when the
+    // echo canceller is enabled, so pushing otherwise would grow it unboundedly.
+    media_player_->SetRenderReferenceCallback([this](const int16_t* data, size_t samples) {
+        if (!aec_ || !aec_->echo_cancellation_enabled()) {
+            return;
+        }
+        if (data == nullptr || samples == 0) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(render_mutex_);
+        render_queue_.insert(render_queue_.end(), data, data + samples);
     });
 
     // Register music tools.
@@ -679,7 +742,9 @@ void App::CloseWavDump() {
 }
 
 void App::FeedAecRender() {
-    if (!aec_) {
+    // NS-only mode has no echo canceller, so there is no render reference to
+    // feed (and the render_queue would otherwise just grow and get dropped).
+    if (!aec_ || !aec_->echo_cancellation_enabled()) {
         return;
     }
     const size_t fs = aec_->frame_samples();
@@ -773,13 +838,31 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         dump_wav_samples_ += buf.size();
     }
 
+    // kPrompting: the device-side wake prompt is playing on the speaker. The
+    // mic is not streamed yet (the session starts when the prompt finishes) and
+    // there is no point running the VAD/KWS; keep the AEC render drain above
+    // alive so the prompt echo is cancelled and the render queue stays bounded.
+    if (State() == DeviceState::kPrompting) {
+        return;
+    }
+
     // Continuous session (kListening): the mic goes straight to the server
     // (which does its own VAD/ASR), so skip the local VAD decision entirely and
     // only keep the level meter live. Real-time audio never blocks the capture
     // path - if the network stalls, drop the OLDEST samples (whole frames only,
     // to keep Opus frame alignment intact).
     if (State() == DeviceState::kListening) {
-        vad_.UpdateLevel(buf.data(), buf.size());
+        if (music_suspended_) {
+            // Wake-over-music session: the music is paused, so the mic is clean
+            // (AEC or not). Keep the local VAD running so the event loop can
+            // enforce the "no speech for 5 s -> resume music" rule.
+            vad_.Process(buf.data(), buf.size());
+            if (vad_.speaking()) {
+                last_speech_ms_.store(NowMs());
+            }
+        } else {
+            vad_.UpdateLevel(buf.data(), buf.size());
+        }
         // Drive the LED level with the mic level while listening (kListening).
         if (led_) {
             led_->SetLevel(vad_.level() / 100.0f);
@@ -799,17 +882,37 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // Local VAD + mic level meter, driven from the (echo-cancelled) PCM. Only
     // runs in idle/music where it gates the wake-word KWS.
     vad_.Process(buf.data(), buf.size());
+    if (vad_.speaking()) {
+        // Feed the wake-over-music silence clock: while the assistant speaks
+        // (TTS echo in the mic) or the user talks over music, the clock keeps
+        // resetting so the 5 s rule only fires on genuine silence.
+        last_speech_ms_.store(NowMs());
+    }
 
-    // Idle / music: wake-word only, gated by the VAD. The neural KWS is only fed
-    // while speech is present, which is where almost all of its CPU cost goes;
-    // during silence we skip it entirely. We do NOT manually Reset() the KWS on
-    // silence: the sherpa-onnx keyword spotter re-arms itself automatically
-    // after ~1.5s of silence following a detection (it tracks trailing blanks).
-    // A manual reset here would break the re-arm and the device could only ever
-    // wake once (the second wake word is never detected).
-    if (wake_word_enabled_ && (State() == DeviceState::kIdle ||
-                               State() == DeviceState::kMusic)) {
-        if (vad_.speaking()) {
+    // Idle / music / speaking: wake-word only, gated by the VAD. The neural KWS
+    // is only fed while speech is present, which is where almost all of its CPU
+    // cost goes; during silence we skip it entirely. We do NOT manually Reset()
+    // the KWS on silence: the sherpa-onnx keyword spotter re-arms itself
+    // automatically after ~1.5s of silence following a detection (it tracks
+    // trailing blanks). A manual reset here would break the re-arm and the
+    // device could only ever wake once (the second wake word is never detected).
+    if (wake_word_enabled_ &&
+        (State() == DeviceState::kIdle || State() == DeviceState::kMusic ||
+         State() == DeviceState::kSpeaking)) {
+        // Speaking feeds the KWS unconditionally: the assistant's TTS keeps the
+        // speaker busy and the user may say the wake word at any moment to
+        // interrupt, so the VAD gate would risk missing it (wake priority first).
+        // Music without AEC is the same (its echo fools the VAD into "no
+        // speech", so a gate would starve the detector). With AEC on, the music
+        // echo is cancelled, so the VAD gate below is reliable and the KWS only
+        // runs on real speech (CPU-friendly).
+        const bool kws_unconditional =
+            State() == DeviceState::kSpeaking ||
+            (State() == DeviceState::kMusic && !config_.use_aec);
+        if (kws_unconditional) {
+            wake_word_->Feed(buf.data(), buf.size());
+            idle_silent_frames_ = 0;
+        } else if (vad_.speaking()) {
             wake_word_->Feed(buf.data(), buf.size());
             idle_silent_frames_ = 0;
         } else if (++idle_silent_frames_ > kKwsResetAfterSilentFrames) {
@@ -865,17 +968,23 @@ void App::StartListening(ListeningMode mode) {
     }
 }
 
-// Event-loop thread: enter the continuous session. Only valid from
-// kIdle/kSpeaking/kMusic (a wake over idle or playing music, or interrupting
-// the assistant).
+// Event-loop thread: enter the continuous session. Valid from kIdle/kSpeaking/
+// kMusic (a wake over idle or playing music, or interrupting the assistant) and
+// from kPrompting (the wake prompt finished; the session setup is deferred here).
 void App::HandleStartListening(ListeningMode mode) {
     if (State() != DeviceState::kIdle && State() != DeviceState::kSpeaking &&
-        State() != DeviceState::kMusic) {
+        State() != DeviceState::kMusic && State() != DeviceState::kPrompting) {
         return;
     }
     if (protocol_ == nullptr || !protocol_->IsConnected()) {
         fprintf(stderr, "[app] not connected to server\n");
         return;
+    }
+    // Entering from a wake prompt (kPrompting): stop any prompt still feeding so
+    // its tail does not bleed into the session (FlushPlayback below clears the
+    // already-queued audio). No-op in the normal prompt-done flow.
+    if (State() == DeviceState::kPrompting && prompt_) {
+        prompt_->Cancel();
     }
     // The session clock starts now: if no server data arrives within 120s the
     // session ends.
@@ -890,6 +999,9 @@ void App::HandleStartListening(ListeningMode mode) {
         media_player_->State() == IMediaPlayer::PlayerState::kPlaying) {
         media_player_->Pause();
         music_suspended_ = true;
+        // Start the wake-over-music silence clock now: the user gets a full
+        // kMusicInterruptSilenceMs to speak before the track resumes.
+        last_speech_ms_.store(NowMs());
     }
     // A wake from idle starts a fresh session; a wake over music continues the
     // existing one (the music play was part of the same session).
@@ -922,11 +1034,85 @@ void App::HandleStopListening() {
 }
 
 void App::HandleWakeWord() {
-    // Preserves the previous behavior: the wake word starts a session only
-    // from idle or while music is playing (wake over speech is ignored).
+    // The wake word interrupts the current task everywhere except an active
+    // listening session (there the mic bypasses the local VAD). Idle/music wakes
+    // play a device-side prompt ("在的") first while in kPrompting, a connecting
+    // wake plays "网络正在连接" and defers the session until connected, and a
+    // speaking wake cancels the rest of the TTS and re-opens listening directly
+    // (continuous conversation, no local prompt).
     const DeviceState st = State();
-    if (st == DeviceState::kIdle || st == DeviceState::kMusic) {
-        HandleStartListening(kListeningModeRealtime);
+    const bool prompt_on = prompt_ != nullptr && !config_.prompt_dir.empty();
+    switch (st) {
+        case DeviceState::kIdle:
+            if (!prompt_on) {
+                HandleStartListening(DefaultListeningMode());
+            } else {
+                SetState(DeviceState::kPrompting);
+                if (prompt_->Play(config_.prompt_dir + "/wake.wav", "wake")) {
+                    wake_prompt_pending_ = true;
+                } else {
+                    // No usable prompt audio: start the session directly.
+                    HandleStartListening(DefaultListeningMode());
+                }
+            }
+            break;
+        case DeviceState::kMusic:
+            // Enter kPrompting BEFORE pausing the player: its kPaused observer
+            // (which moves kMusic -> kListening and clears music_suspended_)
+            // would otherwise clobber our pending wake.
+            SetState(DeviceState::kPrompting);
+            if (media_player_ &&
+                media_player_->State() == IMediaPlayer::PlayerState::kPlaying) {
+                media_player_->Pause();
+            }
+            music_suspended_ = true;
+            last_speech_ms_.store(NowMs());
+            if (!prompt_on) {
+                HandleStartListening(DefaultListeningMode());
+            } else if (prompt_->Play(config_.prompt_dir + "/wake.wav", "wake")) {
+                wake_prompt_pending_ = true;
+            } else {
+                HandleStartListening(DefaultListeningMode());
+            }
+            break;
+        case DeviceState::kConnecting:
+            // No session can start yet; acknowledge and start once connected.
+            wake_pending_connect_ = true;
+            if (prompt_on) {
+                prompt_->Play(config_.prompt_dir + "/connecting.wav", "connecting");
+            }
+            break;
+        case DeviceState::kSpeaking:
+            // Continuous conversation: cancel the rest of the TTS and re-open
+            // listening without a local prompt (the wake word is its own ack).
+            HandleStartListening(DefaultListeningMode());
+            break;
+        case DeviceState::kListening:
+        default:
+            break;
+    }
+}
+
+void App::HandlePromptDone() {
+    if (wake_prompt_pending_) {
+        // Idle/music wake: the "在的" prompt finished, so the session can now
+        // start. If the connection dropped meanwhile, fall back to idle (the
+        // music the wake had suspended stays paused).
+        wake_prompt_pending_ = false;
+        if (protocol_ == nullptr || !protocol_->IsConnected()) {
+            music_suspended_ = false;
+            SetState(IdleOrMusic());
+        } else {
+            HandleStartListening(DefaultListeningMode());
+        }
+    } else if (wake_pending_connect_) {
+        // Connecting wake: the "网络正在连接" prompt finished. Start the
+        // deferred session as soon as the connection is up (if the connection
+        // landed after the prompt, the reconnect path starts it instead).
+        if (protocol_ != nullptr && protocol_->IsConnected()) {
+            wake_pending_connect_ = false;
+            HandleStartListening(DefaultListeningMode());
+        }
     }
 }
 
@@ -935,7 +1121,7 @@ void App::HandleToggleChat() {
     if (State() == DeviceState::kListening) {
         HandleStopListening();
     } else {
-        HandleStartListening(kListeningModeRealtime);
+        HandleStartListening(DefaultListeningMode());
     }
 }
 
@@ -961,6 +1147,9 @@ void App::HandleEvent(const AppEvent& ev) {
             break;
         case AppEvent::kTrackEnded:
             OnTrackEnded();
+            break;
+        case AppEvent::kPromptDone:
+            HandlePromptDone();
             break;
     }
 }
@@ -1075,6 +1264,27 @@ void App::EventLoop() {
                             (long long)(kSessionTimeoutMs / 1000));
                     EndSession(true);
                 }
+                // Wake-over-music rule: the device was woken over a playing
+                // track; if the user then said nothing for 5 s, end the session
+                // and resume the interrupted music.
+                if (running_ && music_suspended_ &&
+                    State() == DeviceState::kListening &&
+                    NowMs() - last_speech_ms_.load() > kMusicInterruptSilenceMs) {
+                    fprintf(stderr, "\n[app] no speech for %d s; resuming music\n",
+                            (int)(kMusicInterruptSilenceMs / 1000));
+                    EndSession(true, /*force_resume_music=*/true);
+                }
+                // Speaking stall: the server sent tts:start but then went quiet
+                // (a hang mid-reply). End the session instead of waiting for the
+                // 120 s timeout; music the wake suspended resumes too (the
+                // interrupt served no purpose if the assistant never answered).
+                if (running_ && State() == DeviceState::kSpeaking &&
+                    NowMs() - last_server_activity_ms_.load() > kSpeakingStallMs) {
+                    fprintf(stderr,
+                            "\n[app] speaking stalled (%lld s no server data); ending session\n",
+                            (long long)(kSpeakingStallMs / 1000));
+                    EndSession(true, music_suspended_);
+                }
                 // Keep the R1's flaky OpenSL player pulling while music plays
                 // (re-assert PLAYING every ~2 s; no-op elsewhere).
                 if (State() == DeviceState::kMusic && audio_ &&
@@ -1103,6 +1313,14 @@ void App::EventLoop() {
                 fprintf(stderr, "[app] reconnected\n");
                 TouchServerActivity();
                 SetState(IdleOrMusic());
+                // A wake that fired while connecting is resolved now: the
+                // "网络正在连接" prompt has finished (or was skipped), so start
+                // the deferred session. If the prompt is still playing, the
+                // kPromptDone handler starts it when it finishes.
+                if (wake_pending_connect_ && !(prompt_ && prompt_->Playing())) {
+                    wake_pending_connect_ = false;
+                    HandleStartListening(DefaultListeningMode());
+                }
             }
         }
     }
@@ -1136,10 +1354,12 @@ void App::KeyboardLoop() {
 }
 
 int App::Run() {
+    // Expose this instance so the JNI bridge can forward key events to the
+    // running engine (the app's foreground activity reports them).
+    SetCurrent(this);
     // Apply the configured verbosity before any engine log lines. Clamp so a
     // bad config value can't index out of range in the logger.
-    int level = config_.log_level;
-    if (level < static_cast<int>(LogLevel::kError)) {
+    int level = config_.log_level;    if (level < static_cast<int>(LogLevel::kError)) {
         level = static_cast<int>(LogLevel::kError);
     }
     if (level > static_cast<int>(LogLevel::kDebug)) {
@@ -1190,6 +1410,7 @@ int App::Run() {
                 case DeviceState::kListening: detail = "聆听中"; break;
                 case DeviceState::kSpeaking: detail = "播报中"; break;
                 case DeviceState::kMusic: detail = "音乐播放中"; break;
+                case DeviceState::kPrompting: detail = "唤醒提示中"; break;
             }
         });
         config_server_->SetChatSender([this](const std::string& text) {
@@ -1221,12 +1442,20 @@ int App::Run() {
             // don't report "someone is speaking": the local VAD decision is
             // meaningless there (in listening the mic bypasses the VAD and goes
             // straight to the server, which does its own ASR). The VAD only
-            // runs for the wake-word gate in idle/music.
+            // runs for the wake-word gate in idle/music. Exception: a listening
+            // session started over music keeps the VAD running (the 5 s
+            // no-speech -> resume rule), so it is meaningful there.
             DeviceState st = State();
-            vad = (st == DeviceState::kSpeaking || st == DeviceState::kListening)
-                      ? false
-                      : vad_.speaking();
+            const bool show_vad = (st == DeviceState::kIdle ||
+                                   st == DeviceState::kMusic ||
+                                   (st == DeviceState::kListening && music_suspended_));
+            vad = show_vad ? vad_.speaking() : false;
             level = vad_.level();
+        });
+        // Key monitor: recent physical key events reported from the foreground
+        // activity (framework KeyEvent path, no root).
+        config_server_->SetKeyMonitorProvider([this]() {
+            return key_monitor_.StatusJson();
         });
         // Volume control: the web UI slider drives the software playback volume.
         config_server_->SetVolumeGetter([this]() {
@@ -1274,9 +1503,26 @@ int App::Run() {
 
     InitAudio();
     OpenWavDump();
+    // Device-side wake prompts ("在的" / "网络正在连接"). Plays on the app
+    // audio path like TTS; the PCM is also fed to the AEC render reference so
+    // the prompt echo is cancelled from the mic.
+    prompt_ = std::make_unique<PromptPlayer>(audio_.get());
+    prompt_->SetDoneCallback([this](const std::string& slot) {
+        // Runs on the prompt thread: queue the event so the state transition
+        // happens on the event-loop thread (single state owner).
+        PostEvent({AppEvent::kPromptDone, kListeningModeAutoStop,
+                   IMediaPlayer::PlayerState::kIdle, slot});
+    });
+    prompt_->SetAecRenderCallback([this](const int16_t* data, size_t samples) {
+        if (aec_ && aec_->echo_cancellation_enabled()) {
+            std::lock_guard<std::mutex> lock(render_mutex_);
+            render_queue_.insert(render_queue_.end(), data, data + samples);
+        }
+    });
     InitProtocol();
     InitMcp();
     last_server_activity_ms_.store(NowMs());
+    last_speech_ms_.store(NowMs());
     if (!config_.wake_word_model.empty()) {
         wake_word_ = WakeWordEngine::Create();
         std::vector<std::string> keywords;
@@ -1316,6 +1562,7 @@ int App::Run() {
     while (running_) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
+    SetCurrent(nullptr);
     return 0;
 }
 

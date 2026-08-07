@@ -114,6 +114,33 @@ void MediaPlayer::SetPlayerState(IMediaPlayer::PlayerState s) {
     }
 }
 
+// Downsample one output frame (device rate) to 16 kHz and forward it to the
+// AEC render reference callback. The reference is fed here - after the ring
+// buffer, right before the PCM reaches the audio device - so its echo-path
+// delay is dominated by the fixed OpenSL queue + HAL latency (like the TTS
+// reference, which is fed right before Play()), NOT the variable 0-4 s ring
+// buffer. No-op when no callback is registered (AEC off / headless).
+void MediaPlayer::FeedAecReference(const int16_t* data, size_t samples) {
+    if (!render_ref_cb_ || data == nullptr || samples == 0) {
+        return;
+    }
+    constexpr int kAecRefRate = 16000;
+    const int out_rate = OutputRate();
+    if (out_rate == kAecRefRate) {
+        render_ref_cb_(data, samples);
+        return;
+    }
+    if (!aec_ref_resampler_.configured() || aec_ref_resample_from_rate_ != out_rate) {
+        aec_ref_resampler_.Configure(out_rate, kAecRefRate);
+        aec_ref_resample_from_rate_ = out_rate;
+    }
+    aec_ref_out_.clear();
+    aec_ref_resampler_.Process(data, samples, aec_ref_out_);
+    if (!aec_ref_out_.empty()) {
+        render_ref_cb_(aec_ref_out_.data(), aec_ref_out_.size());
+    }
+}
+
 bool MediaPlayer::Play(const std::string& url) {
     Stop();
     current_url_ = url;
@@ -189,6 +216,9 @@ void MediaPlayer::OutputLoop() {
             // Headless: pace to real time so decode stays in sync.
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
+        // Feed the AEC render reference (16 kHz) for the frame about to be
+        // played, so the AEC can cancel the music echo from the mic.
+        FeedAecReference(pcm.data(), frame);
         // 5 s heartbeat: the output thread is alive and draining the ring.
         beat_bytes += frame;
         const auto now = std::chrono::steady_clock::now();
@@ -204,6 +234,7 @@ void MediaPlayer::OutputLoop() {
         if (audio_ != nullptr) {
             PlayToDevice(pcm.data(), frame);
         }
+        FeedAecReference(pcm.data(), frame);
     }
 }
 

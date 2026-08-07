@@ -71,6 +71,25 @@ public class MainActivity extends Activity {
         btnStop.setEnabled(running);
     }
 
+    /**
+     * Report physical key events to the engine's key monitor. The window must
+     * have focus (this activity is the launcher/front activity) for the
+     * framework to dispatch KeyEvents here; that is the only no-root path on
+     * the R1 (untrusted_app cannot read /dev/input directly under SELinux).
+     * Report before dispatching to the view hierarchy so keys consumed by the
+     * WebView are still captured.
+     */
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        try {
+            XzNative.reportKeyEvent(event.getKeyCode(), event.getScanCode(),
+                    event.getAction(), event.getEventTime());
+        } catch (Throwable t) {
+            // Engine not loaded yet / JNI not ready: ignore.
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();

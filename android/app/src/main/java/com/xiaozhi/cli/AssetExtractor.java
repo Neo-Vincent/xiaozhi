@@ -19,10 +19,12 @@ public class AssetExtractor {
 
     private AssetExtractor() {}
 
-    /** Copy assets/models/* -> files/models/* and, if absent, config.json. */
+    /** Copy assets/models/* -> files/models/*, assets/prompts/* -> files/prompts/* and,
+     *  if absent, config.json. */
     public static void extract(Context ctx) {
         File filesDir = ctx.getFilesDir();
         copyTree(ctx.getAssets(), "models", new File(filesDir, "models"));
+        copyTree(ctx.getAssets(), "prompts", new File(filesDir, "prompts"));
         File cfg = new File(filesDir, "config.json");
         if (!cfg.exists()) {
             copyFile(ctx.getAssets(), "config.json", cfg);

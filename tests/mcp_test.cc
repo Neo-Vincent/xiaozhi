@@ -28,6 +28,8 @@ public:
     bool Active() const override { return state_ != PlayerState::kIdle; }
     void SetStateObserver(StateObserver) override {}
     void SetTrackEndedCallback(TrackEndedCallback cb) override { ended_cb = std::move(cb); }
+    void SetLevelObserver(LevelObserver) override {}
+    void SetRenderReferenceCallback(RenderReferenceCallback) override {}
     PlayerState state_ = PlayerState::kIdle;
     int volume = 70;
     std::string played_url;

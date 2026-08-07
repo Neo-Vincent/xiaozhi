@@ -111,14 +111,14 @@ cp "$ROOT/third_party/sherpa-android/$ABI/libonnxruntime.so" "$LIB_OUT/"
 cp "$TOOLCHAIN/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so" "$LIB_OUT/"
 
 # ---------------------------------------------------------------------------
-# 1b. Package bundled assets: wake-word model + VAD model + default config.
-#     The app extracts these into its data dir on first run, so no manual copy
-#     is needed after install.
+# 1b. Package bundled assets: wake-word model + VAD model + wake prompts +
+#     default config. The app extracts these into its data dir on first run, so
+#     no manual copy is needed after install.
 # ---------------------------------------------------------------------------
-echo "[apk] packaging assets (models + config)..."
+echo "[apk] packaging assets (models + prompts + config)..."
 ASSETS="$APP/src/main/assets"
 rm -rf "$ASSETS"
-mkdir -p "$ASSETS/models"
+mkdir -p "$ASSETS/models" "$ASSETS/prompts"
 if [ ! -d "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" ] \
     || [ ! -f "$ROOT/models/silero_vad.onnx" ]; then
     echo "ERROR: models missing; run scripts/fetch_models.sh first"
@@ -128,6 +128,8 @@ cp -r "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" "$ASS
 # test_wavs are not needed at runtime; drop them to keep the APK small.
 rm -rf "$ASSETS/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/test_wavs"
 cp "$ROOT/models/silero_vad.onnx" "$ASSETS/models/"
+# Device-side wake prompts ("在的" / "网络正在连接"), 16k mono WAV.
+cp "$ROOT"/prompts/*.wav "$ASSETS/prompts/"
 cat > "$ASSETS/config.json" << 'EOF'
 {
   "server_url": "ws://192.168.9.100:8001/xiaozhi/v1/",
@@ -140,8 +142,9 @@ cat > "$ASSETS/config.json" << 'EOF'
   "playback_rate": 44100,
   "frame_duration_ms": 60,
   "use_aec": false,
+  "use_ns": true,
   "use_audio": true,
-  "mic_gain": 10,
+  "mic_gain": 18,
   "aec_render_delay_ms": 670
 }
 EOF

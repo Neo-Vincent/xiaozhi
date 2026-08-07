@@ -43,10 +43,16 @@ public:
     void SetLevelObserver(IMediaPlayer::LevelObserver cb) override {
         level_observer_ = std::move(cb);
     }
+    void SetRenderReferenceCallback(IMediaPlayer::RenderReferenceCallback cb) override {
+        render_ref_cb_ = std::move(cb);
+    }
 
 private:
     // Set the playback state, notifying the observer on change.
     void SetPlayerState(IMediaPlayer::PlayerState s);
+    // Downsample one output frame to 16 kHz and forward it to the AEC render
+    // reference callback (see the interface doc).
+    void FeedAecReference(const int16_t* data, size_t samples);
     // Decode loop: read from http stream, feed mad, call back for PCM.
     void DecodeLoop();
     // Output loop: drain PCM ring buffer to audio device.
@@ -74,6 +80,7 @@ private:
     IMediaPlayer::StateObserver state_observer_;
     IMediaPlayer::TrackEndedCallback track_ended_cb_;
     IMediaPlayer::LevelObserver level_observer_;
+    IMediaPlayer::RenderReferenceCallback render_ref_cb_;
 
     bool abort_ = false;
 
@@ -93,6 +100,11 @@ private:
     // rate (e.g. a 48 kHz file on the R1's 44.1 kHz OpenSL device).
     Resampler player_resampler_;
     int resample_from_rate_ = 0;
+
+    // Resampler + scratch for the AEC render reference (output rate -> 16 kHz).
+    Resampler aec_ref_resampler_;
+    int aec_ref_resample_from_rate_ = 0;
+    std::vector<int16_t> aec_ref_out_;
 };
 
 }  // namespace xzcli

@@ -82,6 +82,10 @@ void ConfigServer::Attach(HttpServer& server) {
         if (music_status_provider_) {
             music_status = music_status_provider_();
         }
+        std::string key_status;
+        if (key_monitor_provider_) {
+            key_status = key_monitor_provider_();
+        }
         cJSON* root = cJSON_CreateObject();
         cJSON_AddStringToObject(root, "server_url", cfg_.server_url.c_str());
         cJSON_AddStringToObject(root, "connection", conn_state.c_str());
@@ -101,6 +105,12 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddNumberToObject(root, "volume", CurrentVolume());
         cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg_.aec_render_delay_ms);
         cJSON_AddStringToObject(root, "model", sys.model.c_str());
+        if (!key_status.empty()) {
+            cJSON* keys = cJSON_Parse(key_status.c_str());
+            if (keys) {
+                cJSON_AddItemToObject(root, "keys", keys);
+            }
+        }
         char* str = cJSON_Print(root);
         res.content_type = "application/json";
         res.body = str ? str : "{}";
@@ -161,6 +171,8 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
     field("device_id", "设备 ID", cfg_.device_id, "服务器用于标识设备（如 MAC）");
     field("client_id", "客户端 ID (UUID)", cfg_.client_id, "绑定激活用的客户端标识");
     field("wake_word", "唤醒词", cfg_.wake_word, "如：你好小智");
+    field("prompt_dir", "提示音目录（可选）", cfg_.prompt_dir,
+          "含 wake.wav（在的）/ connecting.wav（网络正在连接），留空禁用");
 
     html << "<div class=\"row\">"
          << "<div>";
@@ -178,7 +190,11 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
     html << "<div class=\"row\"><div>";
     html << "<label><input type=\"checkbox\" name=\"use_aec\""
          << (cfg_.use_aec ? " checked" : "") << "> 启用回声抑制 (AEC)</label>";
+    html << "<br><small class=\"hint\">音乐播放时唤醒需开启（音乐回声被 AEC 消除，唤醒词门控省 CPU）；关闭则音乐期唤醒词常开、占用更高 CPU</small>";
     html << "</div><div>";
+    html << "<label><input type=\"checkbox\" name=\"use_ns\""
+         << (cfg_.use_ns ? " checked" : "") << "> 启用噪声抑制 (NS，不开AEC)</label>";
+    html << "</div></div><div class=\"row\"><div>";
     html << "<label><input type=\"checkbox\" name=\"use_audio\""
          << (cfg_.use_audio ? " checked" : "") << "> 启用音频</label>";
     html << "</div></div>";
@@ -206,10 +222,12 @@ void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
     cJSON_AddStringToObject(root, "device_id", cfg_.device_id.c_str());
     cJSON_AddStringToObject(root, "client_id", cfg_.client_id.c_str());
     cJSON_AddStringToObject(root, "wake_word", cfg_.wake_word.c_str());
+    cJSON_AddStringToObject(root, "prompt_dir", cfg_.prompt_dir.c_str());
     cJSON_AddNumberToObject(root, "protocol_version", cfg_.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg_.sample_rate);
     cJSON_AddNumberToObject(root, "frame_duration_ms", cfg_.frame_duration_ms);
     cJSON_AddBoolToObject(root, "use_aec", cfg_.use_aec);
+    cJSON_AddBoolToObject(root, "use_ns", cfg_.use_ns);
     cJSON_AddBoolToObject(root, "use_audio", cfg_.use_audio);
     char* str = cJSON_Print(root);
     res.content_type = "application/json";
@@ -246,6 +264,9 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
     if (!client_id.empty()) cfg_.client_id = client_id;
     std::string ww = set_str("wake_word");
     if (!ww.empty()) cfg_.wake_word = ww;
+    if (req.form.count("prompt_dir")) {
+        cfg_.prompt_dir = set_str("prompt_dir");
+    }
 
     if (req.form.count("protocol_version")) {
         cfg_.protocol_version = std::atoi(set_str("protocol_version").c_str());
@@ -254,6 +275,7 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
         cfg_.frame_duration_ms = std::atoi(set_str("frame_duration_ms").c_str());
     }
     cfg_.use_aec = req.form.count("use_aec") > 0;
+    cfg_.use_ns = req.form.count("use_ns") > 0;
     cfg_.use_audio = req.form.count("use_audio") > 0;
 
     bool ok = SaveConfigFile(config_path_, cfg_);
@@ -403,7 +425,7 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             ".ok{color:#0a0;font-weight:bold}.bad{color:#c00;font-weight:bold}"
             ".meter{background:#eee;border-radius:4px;height:14px;overflow:hidden;width:100%}"
             ".meter>span{display:block;height:100%;width:0%}"
-            "input[type=range]{width:60%}</style></head><body>"
+             "input[type=range]{width:60%}</style></head><body>"
          << "<h2>设备状态</h2><table>"
          << "<tr><th>服务器连接</th><td id=\"conn\">-</td></tr>"
          << "<tr><th>服务器</th><td id=\"server\">-</td></tr>"
@@ -413,6 +435,10 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
          << "<tr><th>唤醒词</th><td id=\"wake\">-</td></tr>"
          << "<tr><th>协议版本</th><td id=\"proto\">-</td></tr>"
          << "<tr><th>音乐</th><td id=\"music\">-</td></tr>"
+         << "<tr><th>按键监控</th><td>"
+            "<div id=\"keyinfo\" style=\"font-size:12px\">未上报</div>"
+            "<div id=\"keyrecent\" style=\"font-size:11px;color:#555;font-family:monospace;"
+            "max-height:120px;overflow:auto;margin-top:4px\"></div></td></tr>"
          << "<tr><th>VAD 检测</th><td id=\"vad\">-</td></tr>"
          << "<tr><th>Mic 电平</th><td><div class=\"meter\"><span id=\"micbar\" "
             "style=\"background:#1E88E5\"></span></div><span id=\"micv\">0%</span></td></tr>"
@@ -491,6 +517,14 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "if(document.activeElement!==v){const vol=j.volume||0;"
             "v.value=vol;vv.textContent=vol+'%';}"
             "setText('aecdelay',j.aec_render_delay_ms!=null?j.aec_render_delay_ms:'-');"
+            "if(j.keys){const k=j.keys;"
+            "document.getElementById('keyinfo').innerHTML='OK 按下 <b>'+k.ok_down+'</b> 次 · 唤醒 <b>'"
+            "+k.wake_down+'</b> 次 · 总计 <b>'+k.total+'</b>';"
+            "const rec=(k.recent||[]);let rows='';"
+            "for(const e of rec){rows+=esc((e.name?e.name+'('+e.scan_code+')':'scan='+e.scan_code"
+            "+' key='+e.key_code)+' '+e.action)+'<br>';}"
+            "document.getElementById('keyrecent').innerHTML=rows||'暂无按键事件';"
+            "}else{document.getElementById('keyinfo').textContent='未上报';}"
             "setText('model',j.model);"
             "const cpu=(j.cpu_percent||0);setText('cpu',cpu.toFixed(2)+' %');"
             "const used=(j.mem_used_mb||0),total=(j.mem_total_mb||0);"

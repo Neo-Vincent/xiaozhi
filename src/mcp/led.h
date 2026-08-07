@@ -21,6 +21,7 @@ enum class LedScene : uint8_t {
     kListening,  // wake word heard, mic streaming: breathing driven by mic level
     kSpeaking,   // assistant speaking (TTS): breathing driven by TTS audio level
     kMusic,      // music playback: breathing driven by music level
+    kPrompting,  // device-side wake prompt playing ("在的" / "网络正在连接")
 };
 
 const char* LedSceneName(LedScene s);

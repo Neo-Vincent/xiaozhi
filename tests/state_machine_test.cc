@@ -23,6 +23,7 @@ static void TestStateNames() {
     CHECK(std::string(StateName(DeviceState::kListening)) == "listening");
     CHECK(std::string(StateName(DeviceState::kSpeaking)) == "speaking");
     CHECK(std::string(StateName(DeviceState::kMusic)) == "music");
+    CHECK(std::string(StateName(DeviceState::kPrompting)) == "prompting");
     CHECK(std::string(StateName(static_cast<DeviceState>(99))) == "invalid_state");
 }
 
@@ -50,7 +51,8 @@ static void TestSameStateNoop() {
 static void TestTransitionTable() {
     // from -> allowed-to sets (the same-state case is checked separately).
     const DeviceState kIdleTo[] = {DeviceState::kConnecting, DeviceState::kListening,
-                                   DeviceState::kSpeaking, DeviceState::kMusic};
+                                   DeviceState::kSpeaking, DeviceState::kMusic,
+                                   DeviceState::kPrompting};
     const DeviceState kConnectingTo[] = {DeviceState::kIdle, DeviceState::kListening,
                                          DeviceState::kMusic};
     const DeviceState kListeningTo[] = {DeviceState::kSpeaking, DeviceState::kMusic,
@@ -58,16 +60,20 @@ static void TestTransitionTable() {
     const DeviceState kSpeakingTo[] = {DeviceState::kListening, DeviceState::kMusic,
                                        DeviceState::kIdle};
     const DeviceState kMusicTo[] = {DeviceState::kConnecting, DeviceState::kListening,
-                                    DeviceState::kSpeaking, DeviceState::kIdle};
-    const DeviceState* kAll[] = {kIdleTo, kConnectingTo, kListeningTo, kSpeakingTo, kMusicTo};
-    const int kAllSizes[] = {4, 3, 3, 3, 4};
+                                    DeviceState::kSpeaking, DeviceState::kIdle,
+                                    DeviceState::kPrompting};
+    const DeviceState kPromptingTo[] = {DeviceState::kListening, DeviceState::kIdle,
+                                        DeviceState::kConnecting};
+    const DeviceState* kAll[] = {kIdleTo, kConnectingTo, kListeningTo, kSpeakingTo,
+                                 kMusicTo, kPromptingTo};
+    const int kAllSizes[] = {5, 3, 3, 3, 5, 3};
     const DeviceState kStates[] = {DeviceState::kIdle, DeviceState::kConnecting,
                                    DeviceState::kListening, DeviceState::kSpeaking,
-                                   DeviceState::kMusic};
+                                   DeviceState::kMusic, DeviceState::kPrompting};
 
-    for (int fi = 0; fi < 5; fi++) {
+    for (int fi = 0; fi < 6; fi++) {
         DeviceState from = kStates[fi];
-        for (int ti = 0; ti < 5; ti++) {
+        for (int ti = 0; ti < 6; ti++) {
             DeviceState to = kStates[ti];
             // Same-state is always a valid no-op; otherwise consult the table.
             bool allowed = (from == to);

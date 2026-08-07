@@ -22,7 +22,7 @@ Aec::~Aec() {
     }
 }
 
-bool Aec::Init(int sample_rate, int frame_duration_ms) {
+bool Aec::Init(int sample_rate, int frame_duration_ms, bool enable_aec) {
     if (apm_ != nullptr) {
         delete static_cast<AudioProcessing*>(apm_);
         apm_ = nullptr;
@@ -30,7 +30,13 @@ bool Aec::Init(int sample_rate, int frame_duration_ms) {
 
     sample_rate_ = sample_rate;
     frame_duration_ms_ = frame_duration_ms;
-    frame_samples_ = sample_rate * frame_duration_ms / 1000;
+    // WebRTC APM processes audio in fixed 10 ms internal blocks. Feeding it
+    // larger frames (e.g. the 60 ms app frame) makes the AEC/NS modules a
+    // no-op (measured on the R1 capture: noise floor unchanged), so the
+    // processing frame is always 10 ms = sample_rate/100 samples regardless of
+    // the app frame duration. Callers must slice their buffers accordingly.
+    frame_samples_ = sample_rate / 100;  // 10 ms
+    aec_enabled_ = enable_aec;
 
     AudioProcessingBuilder builder;
     auto* apm = builder.Create();
@@ -40,7 +46,7 @@ bool Aec::Init(int sample_rate, int frame_duration_ms) {
 
     AudioProcessing::Config config = apm->GetConfig();
     config.pipeline.maximum_internal_processing_rate = 48000;
-    config.echo_canceller.enabled = true;          // AEC3
+    config.echo_canceller.enabled = enable_aec;    // AEC3 (or off: NS-only)
     config.echo_canceller.mobile_mode = false;     // full AEC3 (not AECM)
     config.echo_canceller.export_linear_aec_output = false;
     config.high_pass_filter.enabled = true;

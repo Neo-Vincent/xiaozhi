@@ -19,8 +19,10 @@
 #include "vad.h"
 #include "config_server.h"
 #include "http_server.h"
+#include "key_monitor.h"
 #include "log_store.h"
 #include "opus_codec.h"
+#include "prompt.h"
 #include "protocol.h"
 #include "state_machine.h"
 #include "wake_word.h"
@@ -44,11 +46,13 @@ struct AppEvent {
         kEndConversation,// server session.end MCP tool
         kMediaState,     // media player observer (decode thread on natural end)
         kTrackEnded,     // natural track end (decode thread)
+        kPromptDone,     // a device-side wake prompt finished playing (prompt thread)
     };
 
     Type type;
-    ListeningMode mode = kListeningModeRealtime;         // for kStartListening
+    ListeningMode mode = kListeningModeAutoStop;         // for kStartListening
     IMediaPlayer::PlayerState media_state = IMediaPlayer::PlayerState::kIdle;  // kMediaState
+    std::string prompt_slot;                            // for kPromptDone
 };
 
 // Top-level application: wires protocol, audio, AEC, wake word together.
@@ -83,6 +87,17 @@ public:
     // Send a text message to the server (chat). Returns false if not connected.
     bool SendChatText(const std::string& text);
 
+    // Record a physical key event reported from the app's foreground activity
+    // (framework KeyEvent path). Thread-safe; feeds the /status key monitor.
+    void ReportKeyEvent(int key_code, int scan_code, int action, int64_t time_ms) {
+        key_monitor_.Report(key_code, scan_code, action, time_ms);
+    }
+
+    // The currently running App instance (owned by the JNI engine thread), used
+    // by the JNI bridge to forward key events. Null when not running.
+    static App* Current();
+    static void SetCurrent(App* app);
+
     // Run an AEC echo-path calibration (plays a test burst, measures the mic
     // echo delay, updates aec_render_delay_ms and persists it). Blocks up to
     // ~8 s. Returns the measured delay in ms (>= 0), or -1 with *error set.
@@ -114,6 +129,9 @@ private:
     void RunEncoderLoop();
     void KeyboardLoop();
     void OnMediaState(IMediaPlayer::PlayerState ps);
+    // A device-side wake prompt finished playing (or was skipped). Starts the
+    // deferred session start (idle/music wake) or resolves the connecting wake.
+    void HandlePromptDone();
     // Fired on natural track end (decode thread): notify the server
     // (music.finished) so it can decide the next track / continue talking.
     void OnTrackEnded();
@@ -122,8 +140,9 @@ private:
     // (which would otherwise interrupt the track).
     void SendMusicPlayingHeartbeat();
     // End the session: resume the old music only when the session produced no
-    // TTS; otherwise it stays paused ("有 TTS 则停止播放").
-    void EndSession(bool send_listen_stop);
+    // TTS (unless force_resume_music, the wake-over-music 5 s no-speech rule,
+    // in which case the interrupted track always resumes).
+    void EndSession(bool send_listen_stop, bool force_resume_music = false);
     void TouchServerActivity();
 
     // True when running on the event-loop thread. Media / protocol callbacks
@@ -137,9 +156,18 @@ private:
 
     DeviceState State() const { return state_machine_.GetState(); }
 
+    // Default listen mode, aligned with xiaozhi-esp32's
+    // Application::GetDefaultListeningMode(): realtime (full-duplex, mic keeps
+    // streaming while the assistant speaks) is only valid when client-side AEC
+    // is on; without AEC the device stops sending during kSpeaking, so it must
+    // advertise auto.
+    ListeningMode DefaultListeningMode() const {
+        return config_.use_aec ? kListeningModeRealtime : kListeningModeAutoStop;
+    }
+
     // Map a device state onto the LED scene (mcp/led.h). The LED is a visual
     // mirror of the device state: idle (dim), connecting, listening/speaking
-    // (level-driven brightness), music.
+    // (level-driven brightness), music, prompting (wake prompt).
     LedScene LedSceneOf(DeviceState s) const {
         switch (s) {
             case DeviceState::kIdle: return LedScene::kIdle;
@@ -147,6 +175,7 @@ private:
             case DeviceState::kListening: return LedScene::kListening;
             case DeviceState::kSpeaking: return LedScene::kSpeaking;
             case DeviceState::kMusic: return LedScene::kMusic;
+            case DeviceState::kPrompting: return LedScene::kPrompting;
         }
         return LedScene::kIdle;
     }
@@ -165,6 +194,7 @@ private:
     std::unique_ptr<OpusCodec> decoder_;
     std::unique_ptr<Protocol> protocol_;
     std::unique_ptr<WakeWordEngine> wake_word_;
+    std::unique_ptr<PromptPlayer> prompt_;
     std::unique_ptr<HttpServer> http_server_;
     std::unique_ptr<ConfigServer> config_server_;
     std::unique_ptr<McpServer> mcp_server_;
@@ -174,6 +204,9 @@ private:
     // Rolling log fed by state transitions + protocol traffic, served by the
     // web UI at /log (see log_store.h).
     std::unique_ptr<LogStore> log_store_;
+    // Recent physical key events (reported from the foreground activity via the
+    // framework KeyEvent path); rendered by the /status web page.
+    KeyMonitor key_monitor_;
 
     // Validated device state machine. Only the event-loop thread transitions
     // it; foreign threads read it (atomic) for audio gating.
@@ -199,12 +232,30 @@ private:
     bool session_had_tts_ = false;
 
     // Music that was playing when the session started and we paused it: only
-    // resumed at session end when the session produced no TTS.
-    bool music_suspended_ = false;
+    // resumed at session end when the session produced no TTS (or after the 5 s
+    // no-speech rule). Atomic because the audio-capture thread reads it (to run
+    // the local VAD during the wake-over-music listening session); written on
+    // the event-loop thread.
+    std::atomic<bool> music_suspended_{false};
     // Music that was playing when tts:start arrived and we paused it for the
     // assistant's speech; resumed on tts:stop (it is the session's own music,
     // e.g. the server speaks over a track that was playing).
     bool music_paused_by_tts_ = false;
+
+    // Wake prompt sequencing. Both are event-loop owned:
+    //  - wake_prompt_pending_: the wake fired in kIdle/kMusic and the prompt
+    //    ("在的") is playing in kPrompting; HandleStartListening runs when it
+    //    finishes (kPromptDone).
+    //  - wake_pending_connect_: the wake fired while (re)connecting; the prompt
+    //    ("网络正在连接") plays in place and the session starts once connected.
+    bool wake_prompt_pending_ = false;
+    bool wake_pending_connect_ = false;
+
+    // Steady-clock ms of the last local VAD "speaking" detection (written on
+    // the audio-capture thread). The event loop uses it to end a wake-over-
+    // music session and resume the track after kMusicInterruptSilenceMs of no
+    // speech.
+    std::atomic<int64_t> last_speech_ms_{0};
 
     // Steady-clock ms of the last incoming server message (audio or JSON). The
     // event loop ends a session after 120 s without server data (ESP32 aligned).

@@ -4,12 +4,14 @@
   "device_id": "00:11:22:33:44:55",
   "client_id": "00000000-0000-0000-0000-000000000000",
   "wake_word": "你好小智",
+  "prompt_dir": "prompts",
   "protocol_version": 2,
   "sample_rate": 16000,
   "playback_rate": 44100,
   "frame_duration_ms": 60,
   "use_aec": false,
+  "use_ns": true,
   "use_audio": true,
-  "mic_gain": 10,
+  "mic_gain": 18,
   "aec_render_delay_ms": 670
 }

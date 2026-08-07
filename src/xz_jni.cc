@@ -19,6 +19,7 @@
 #include "app.h"
 #include "config.h"
 #include "http_server.h"
+#include "key_monitor.h"
 
 namespace {
 
@@ -27,6 +28,10 @@ std::thread g_thread;
 std::mutex g_mutex;
 xzcli::App* g_app = nullptr;
 std::string g_config_path;
+
+// Standalone key-event sink: the app's foreground activity reports framework
+// KeyEvents here (JNI), and the running engine's HTTP status page reads them.
+xzcli::KeyMonitor g_key_monitor;
 
 void EngineMain(std::string config_path, int http_port) {
     xzcli::Config cfg;
@@ -66,7 +71,8 @@ void EngineMain(std::string config_path, int http_port) {
     }
     // The neural VAD model and wake-word KWS model ship inside the app's data
     // directory (not user-configurable). The config file is <files>/config.json,
-    // so they live next to it under models/.
+    // so they live next to it under models/. The device-side wake prompts
+    // ("在的" / "网络正在连接") are packaged under <files>/prompts/.
     {
         std::string dir = config_path;
         size_t slash = dir.find_last_of('/');
@@ -75,6 +81,7 @@ void EngineMain(std::string config_path, int http_port) {
         }
         cfg.vad_model = dir + "/models/silero_vad.onnx";
         cfg.wake_word_model = dir + "/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01";
+        cfg.prompt_dir = dir + "/prompts";
     }
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -120,6 +127,18 @@ Java_com_xiaozhi_cli_XzNative_stop(JNIEnv*, jclass) {
 JNIEXPORT jboolean JNICALL
 Java_com_xiaozhi_cli_XzNative_isRunning(JNIEnv*, jclass) {
     return g_running ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_xiaozhi_cli_XzNative_reportKeyEvent(JNIEnv*, jclass, jint key_code,
+                                             jint scan_code, jint action,
+                                             jlong time_ms) {
+    // Forward to the running engine so the /status page can show it. If the
+    // engine is not running, drop it (the standalone monitor keeps nothing).
+    xzcli::App* app = xzcli::App::Current();
+    if (app != nullptr) {
+        app->ReportKeyEvent(key_code, scan_code, action, static_cast<int64_t>(time_ms));
+    }
 }
 
 }  // extern "C"

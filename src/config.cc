@@ -47,6 +47,8 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsString(v)) cfg.client_id = v->valuestring;
     v = cJSON_GetObjectItem(root, "wake_word");
     if (cJSON_IsString(v)) cfg.wake_word = v->valuestring;
+    v = cJSON_GetObjectItem(root, "prompt_dir");
+    if (cJSON_IsString(v)) cfg.prompt_dir = v->valuestring;
     v = cJSON_GetObjectItem(root, "protocol_version");
     if (cJSON_IsNumber(v)) cfg.protocol_version = v->valueint;
     v = cJSON_GetObjectItem(root, "sample_rate");
@@ -57,6 +59,8 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsNumber(v)) cfg.frame_duration_ms = v->valueint;
     v = cJSON_GetObjectItem(root, "use_aec");
     if (cJSON_IsBool(v)) cfg.use_aec = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "use_ns");
+    if (cJSON_IsBool(v)) cfg.use_ns = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "use_audio");
     if (cJSON_IsBool(v)) cfg.use_audio = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "mic_gain");
@@ -84,11 +88,13 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddStringToObject(root, "device_id", cfg.device_id.c_str());
     cJSON_AddStringToObject(root, "client_id", cfg.client_id.c_str());
     cJSON_AddStringToObject(root, "wake_word", cfg.wake_word.c_str());
+    cJSON_AddStringToObject(root, "prompt_dir", cfg.prompt_dir.c_str());
     cJSON_AddNumberToObject(root, "protocol_version", cfg.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg.sample_rate);
     cJSON_AddNumberToObject(root, "playback_rate", cfg.playback_rate);
     cJSON_AddNumberToObject(root, "frame_duration_ms", cfg.frame_duration_ms);
     cJSON_AddBoolToObject(root, "use_aec", cfg.use_aec);
+    cJSON_AddBoolToObject(root, "use_ns", cfg.use_ns);
     cJSON_AddBoolToObject(root, "use_audio", cfg.use_audio);
     cJSON_AddNumberToObject(root, "mic_gain", cfg.mic_gain_db);
     cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg.aec_render_delay_ms);
@@ -124,11 +130,14 @@ void PrintUsage(const char* prog) {
             "  -m, --wake-model <dir>   sherpa-onnx KWS model directory\n"
             "  -w, --wake-word <word>   wake word text (default 你好小智)\n"
             "      --vad-model <file>   silero_vad.onnx neural VAD model\n"
+            "      --prompt-dir <dir>   dir with wake prompt WAVs (wake.wav /\n"
+            "                           connecting.wav, 16k mono; empty=off)\n"
             "  -p, --protocol <1|2|3>   binary protocol version (default 1)\n"
             "  -r, --rate <hz>          sample rate (default 16000)\n"
             "  -P, --playback-rate <hz> playback sample rate (R1: use 44100; 0=rate)\n"
             "  -f, --frame <ms>         frame duration (default 60)\n"
             "      --no-aec             disable echo cancellation\n"
+            "      --use-ns             enable WebRTC noise suppression only (no AEC3)\n"
             "      --no-audio           run without audio devices (protocol test)\n"
             "      --mic-gain <db>      extra fixed digital mic gain (dB, 0=none)\n"
             "                           for a quiet capture device\n"
@@ -201,6 +210,8 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.wake_word = next(arg.c_str());
         } else if (arg == "--vad-model") {
             cfg.vad_model = next(arg.c_str());
+        } else if (arg == "--prompt-dir") {
+            cfg.prompt_dir = next(arg.c_str());
         } else if (arg == "-p" || arg == "--protocol") {
             cfg.protocol_version = std::atoi(next(arg.c_str()));
         } else if (arg == "-r" || arg == "--rate") {
@@ -211,6 +222,8 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.frame_duration_ms = std::atoi(next(arg.c_str()));
         } else if (arg == "--no-aec") {
             cfg.use_aec = false;
+        } else if (arg == "--use-ns") {
+            cfg.use_ns = true;
         } else if (arg == "--mic-gain") {
             cfg.mic_gain_db = std::atoi(next(arg.c_str()));
         } else if (arg == "--aec-delay") {

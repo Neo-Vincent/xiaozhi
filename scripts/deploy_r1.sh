@@ -32,6 +32,10 @@ echo "== pushing wake word model =="
 "$ADB" -s "$R1_IP" push "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" "$DEST/models/"
 "$ADB" -s "$R1_IP" push "$ROOT/models/silero_vad.onnx" "$DEST/models/"
 
+echo "== pushing wake prompts (wake.wav / connecting.wav) =="
+"$ADB" -s "$R1_IP" shell "mkdir -p $DEST/prompts"
+"$ADB" -s "$R1_IP" push "$ROOT"/prompts/*.wav "$DEST/prompts/"
+
 echo "== setting perms =="
 "$ADB" -s "$R1_IP" shell "chmod 755 $DEST/xiaozhi_cli"
 
@@ -48,7 +52,7 @@ if [ "${1:-}" = "run" ]; then
     else
         RUN_ARGS="-m $DEST/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
     fi
-    "$ADB" -s "$R1_IP" shell "cd $DEST && LD_LIBRARY_PATH=$DEST ./xiaozhi_cli $RUN_ARGS --vad-model $DEST/models/silero_vad.onnx --playback-rate 44100 -u ${XIAOZHI_SERVER:-ws://192.168.9.100:8001/xiaozhi/v1}"
+    "$ADB" -s "$R1_IP" shell "cd $DEST && LD_LIBRARY_PATH=$DEST ./xiaozhi_cli $RUN_ARGS --vad-model $DEST/models/silero_vad.onnx --playback-rate 44100 --prompt-dir $DEST/prompts -u ${XIAOZHI_SERVER:-ws://192.168.9.100:8001/xiaozhi/v1}"
 fi
 
 echo "deploy done: $DEST"

@@ -38,6 +38,16 @@ public:
     using LevelObserver = std::function<void(float)>;
     virtual void SetLevelObserver(LevelObserver cb) = 0;
 
+    // Far-end (AEC render reference) PCM, 16 kHz mono int16, fed once per
+    // output frame right before the PCM is pushed to the audio device. The app
+    // uses it as the AEC3 render reference for music (the TTS reference is fed
+    // separately in the protocol path), so the AEC can cancel the music echo
+    // from the mic capture. Invoked from the output thread. The samples are the
+    // UNSCALED playback PCM (the software volume is applied in the audio
+    // backend, matching the TTS reference which the app also stores unscaled).
+    using RenderReferenceCallback = std::function<void(const int16_t* data, size_t samples)>;
+    virtual void SetRenderReferenceCallback(RenderReferenceCallback cb) = 0;
+
     // Start streaming + decoding `url`. Opens the stream synchronously (bounded
     // by the HTTP timeout) and returns false on immediate failure, so the MCP
     // music.play tool can report the failure back to the server.

@@ -55,6 +55,7 @@ if(MINIMP3_TEST_INCLUDE_DIR)
     add_executable(music_player_test music_player_test.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/media_player_impl.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/http_stream.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/led.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/resampler.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.cc)
     target_include_directories(music_player_test PRIVATE

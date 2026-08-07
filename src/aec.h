@@ -6,18 +6,21 @@
 
 namespace xzcli {
 
-// WebRTC AEC3 (acoustic echo cancellation) wrapper.
+// WebRTC AudioProcessing wrapper. By default runs full AEC3 (acoustic echo
+// cancellation) plus noise suppression / high-pass / transient suppression on
+// the capture stream. Pass enable_aec=false to run ONLY the noise-suppression
+// chain (no echo canceller): a device with a poor-SNR far-field mic (e.g. the
+// R1) can then clean the near-end signal before upload without the AEC3
+// over-suppression risk. In that mode no render reference is needed.
 //
 // Use:
 //   Aec aec;
-//   aec.Init(16000, 10);       // 16 kHz, 10 ms frames
-//   // For each 10ms of speaker playback:
+//   aec.Init(16000, 60);               // 16 kHz, 60 ms frames, AEC3 on
+//   aec.Init(16000, 60, false);        // same, but noise-suppression only
+//   // For each block of mic capture:
+//   aec.ProcessCapture(mic_pcm, samples);   // echo-suppressed / denoised
+//   // Only when AEC3 is enabled, for each block of speaker playback:
 //   aec.ProcessRender(speaker_pcm, samples);   // reference (far-end) signal
-//   // For each 10ms of mic capture:
-//   aec.ProcessCapture(mic_pcm, samples);      // returns echo-suppressed signal
-//
-// Render and capture frames are processed in blocks of `frame_samples` samples
-// (10 ms). Callers must buffer appropriately.
 class Aec {
 public:
     Aec();
@@ -26,9 +29,12 @@ public:
     Aec(const Aec&) = delete;
     Aec& operator=(const Aec&) = delete;
 
-    // Initialize APM with AEC3 at given sample rate (Hz) and frame duration (ms).
+    // Initialize APM at given sample rate (Hz) and frame duration (ms). With
+    // enable_aec=true the full AEC3 echo canceller runs (callers must feed the
+    // speaker reference via ProcessRender); with false only the noise-suppression
+    // chain (HPF + NS + transient suppression) runs, which needs no reference.
     // Returns false on failure.
-    bool Init(int sample_rate, int frame_duration_ms);
+    bool Init(int sample_rate, int frame_duration_ms, bool enable_aec = true);
 
     // Feed the far-end (speaker) reference signal. data length in samples.
     void ProcessRender(const int16_t* data, size_t samples);
@@ -39,6 +45,9 @@ public:
 
     bool initialized() const { return initialized_; }
     int frame_samples() const { return frame_samples_; }
+    // True when the full AEC3 echo canceller is active (vs noise-suppression
+    // only). When false, do not feed the render reference.
+    bool echo_cancellation_enabled() const { return aec_enabled_; }
 
     // Access the underlying webrtc::AudioProcessing (test tools only).
     void* RawApm() const { return apm_; }
@@ -46,6 +55,7 @@ public:
 private:
     void* apm_ = nullptr;  // webrtc::AudioProcessing*
     bool initialized_ = false;
+    bool aec_enabled_ = false;
     int sample_rate_ = 0;
     int frame_duration_ms_ = 0;
     int frame_samples_ = 0;

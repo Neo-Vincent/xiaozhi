@@ -11,13 +11,16 @@ namespace xzcli {
 
 // Device states, aligned with xiaozhi-esp32's device_state.h plus kMusic
 // (music playback is a first-class state on the R1's single speaker; it is
-// part of a conversation session, see App::EndSession for the rules).
+// part of a conversation session, see App::EndSession for the rules) and
+// kPrompting (a device-side wake prompt like "在的" is playing on the speaker
+// before the session actually starts; the mic is not streamed yet).
 enum class DeviceState : uint8_t {
     kIdle,
     kConnecting,
     kListening,
     kSpeaking,
     kMusic,
+    kPrompting,
 };
 
 // Stable state name for logging / the web status page.

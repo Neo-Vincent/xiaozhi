@@ -26,12 +26,17 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
 - **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
   模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
-  **VAD 只服务于唤醒词**：进入 `kListening` 会话后，麦克风直接上传服务器（由服务器做 ASR/VAD），
-  本地不再跑 VAD 判决（仅保留电平表），省去整段对话期间的 Silero 推理开销。
+  **KWS 覆盖 idle/music/speaking**（speaking 播报中可随时唤醒打断），唯独 `kListening`
+  不跑：进入会话后麦克风直接上传服务器（由服务器做 ASR/VAD），本地不再跑 VAD 判决
+  （仅保留电平表），省去整段对话期间的 Silero 推理开销。
 - **灯光（呼吸灯状态指示）**: 用 R1 的 `multi_leds0` 多色 LED 直观展示小智状态——**软件驱动呼吸**，
   亮度跟随实时音频电平（聆听=mic 电平、播报/音乐=播放电平），idle 用低亮度暖色避免蓝色光污染。
   详见「灯光（呼吸灯）」。网页和 MCP 提供总开关与手动测试。
-- **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。
+- **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。**唤醒优先级最高**：除
+  `kListening`（麦克风已直连服务器）外，其余状态都可唤醒并打断当前任务——`kSpeaking`
+  播报中唤醒直接取消后续 TTS（发 `abort_speaking` + 清播放缓冲）；`kMusic` 播放中唤醒
+  暂停音乐。空闲/音乐/连接中唤醒时设备端会先播放**本地提示音**（`prompts/` 下的
+  `wake.wav`「在的」、`connecting.wav`「网络正在连接」，见「唤醒提示音」），播完才进入聆听。
 
 ## 目录结构
 
@@ -48,9 +53,11 @@ src/                 CLI 源码
   vad.*              VAD（能量预门控 + Silero 神经 VAD；电平表 + 唤醒词门控）
   wake_word.*        唤醒词接口
   wake_word_sherpa.* sherpa-onnx 唤醒词实现
+  prompt.*           设备端唤醒提示音播放（"在的"/"网络正在连接"，WAV 解析 + 播放 + AEC 参考）
   app.*              CLI 主循环与状态机
   config.*           配置解析
   log_store.*        设备日志环形缓冲（状态转移 + 收发消息，供 /log 网页查看）
+prompts/             唤醒提示音 WAV（wake.wav="在的"、connecting.wav="网络正在连接"，16k mono）
 tools/
   i2creg.c           i2c 寄存器读取小工具（调试 ES7243/AK7755 用，需 root）
   led_driver/        呼吸灯 root 守护进程（SELinux 拦截 app 域写 sysfs，见「灯光」）
@@ -260,11 +267,21 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 1. **VAD 门控**：空闲态仅在 `vad_.speaking()` 为真（由能量预门控 + Silero 神经 VAD 联合判定，
    见「VAD（对齐 ESP32）」）时才喂 sherpa KWS；静音帧直接跳过（不 `AcceptWaveform`、
    不 `DecodeKeywordStream`），省掉全部神经推理。
-2. **静音重置**：连续静音超过 `kKwsResetAfterSilentFrames = 15` 帧（60ms/帧 ≈ 0.9s）调用
-   `wake_word_->Reset()`（`SherpaOnnxResetKeywordStream`），清掉陈旧解码状态（防误触发），也
-   防止跳过喂帧后特征积压、恢复说话时突发计算。
+2. **静音计数器**：连续静音超过 `kKwsResetAfterSilentFrames = 15` 帧（60ms/帧 ≈ 0.9s）重置静音
+   计数。**不手动 `Reset()` KWS**：sherpa zipformer 检测到关键词后靠内部 trailing-blanks 在
+   静音中自动重武装（约 1.5s），手动 Reset 会破坏它，导致只能唤醒一次。
 3. **聆听态不跑 KWS**：已唤醒进入对话后不再喂 KWS（删除原 listening+AEC 分支里
    `wake_word_->Feed(AEC输出)` 的调用，那是多余的重复检测）。
+4. **播报态喂 KWS**：`kSpeaking` 播报中也喂 KWS（**无条件喂帧**），保证「你好小智」能随时打断
+   正在进行的 TTS。会话期 CPU 略增，但唤醒优先级优先；TTS 回声由 AEC/服务器 AEC 处理。
+
+**音乐期（`kMusic`）门控**：音乐播放时扬声器声音灌进麦克风，Silero（按干净人声训练）常判
+「无人说话」，若沿用上面的 VAD 门控，唤醒词 KWS 会被饿死、音乐期永远无法唤醒。处理分两种：
+
+- **`use_aec:true`（推荐）**：音乐回声被 AEC 消掉，麦克风≈静音，VAD 门控照常工作（KWS 只在
+  有人说话时跑，音乐期 CPU 低）。
+- **`use_aec:false`（默认）**：无 AEC 时对音乐期 KWS **无条件喂帧**（跳过 VAD 门控），保证
+  「你好小智」能打断音乐，代价是音乐期 CPU 明显升高。
 
 **真机效果**（同一安静房间，`mic_level=0`，`vad_speaking=false`）：
 
@@ -283,6 +300,39 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 - `src/vad.cc` 的 `kNeuralResetNoSpeechFrames`（50，约 3s）：有能量但 Silero 一直不判为语音时
   重置神经 VAD 的帧数（防止连续噪声/音乐让内部缓冲无界增长）。
 - `src/app.cc:29` 的 `kKwsResetAfterSilentFrames = 15`：静音多久重置 KWS（60ms/帧）。
+
+## 唤醒提示音（设备端本地提示）
+
+除连续对话（`kSpeaking` 中唤醒直接打断）外，其他场景唤醒时设备会先播放一段**预制的本地
+提示音**，提醒用户状态已切换，播完才进入聆听（避免服务器把提示音当用户语音）：
+
+| 场景 | 提示音 | 文件 |
+|------|--------|------|
+| 空闲唤醒 `kIdle` | 「在的」 | `prompts/wake.wav` |
+| 音乐中唤醒 `kMusic` | 「在的」（先暂停音乐） | `prompts/wake.wav` |
+| 连接中唤醒 `kConnecting` | 「网络正在连接」 | `prompts/connecting.wav` |
+| 播报中唤醒 `kSpeaking` | 无（连续对话，直接取消 TTS） | — |
+
+实现（`src/prompt.*`）：
+
+- 提示音为 **16 kHz mono 16-bit WAV**，通过 `audio_->Play()` 播放（与 TTS 同一通路，后端自动
+  重采样到 44.1k）；PCM 同时喂 AEC render 参考，回声被本地 AEC 消掉。
+- 播放由一个专用线程按帧喂入——`AudioIO::Play` 在缓冲满时阻塞、由设备时钟驱动节奏，所以无需
+  软件定时；播完（含尾部 `kPromptTailMs` 收尾）通过 `kPromptDone` 事件通知事件循环，再发
+  `listen:start`。**播放期间（`kPrompting`）麦克风不上传**。
+- 缺文件 / 无音频后端 / headless 时**自动跳过并立即进入聆听**，行为与未启用提示音完全一致。
+- 播放期间新增状态 **`kPrompting`**：LED 白色快呼吸，状态页显示「唤醒提示中」。
+
+配置：
+
+- CLI：`--prompt-dir <dir>`（或 `config.json` 的 `prompt_dir`），目录下放 `wake.wav` 与
+  `connecting.wav`；**留空 = 禁用提示音**（唤醒直接开始会话，老配置不受影响）。
+- APK：提示音打进 `assets/prompts/`，首次运行解压到 `<files>/prompts/`，路径由 `xz_jni.cc`
+  固定设置，不可在网页修改。
+- `deploy_r1.sh run` 自动推送 `prompts/` 并带 `--prompt-dir`。
+
+提示音文件用 edge-tts 生成（`zh-CN-XiaoxiaoNeural`），已裁剪前后静音；如不满意发音可自行替换
+同名 WAV（保持 16k mono）。
 
 ## VAD（对齐 ESP32）
 
@@ -351,6 +401,13 @@ src/mcp/
   TTS 先于 MCP 音乐指令，故 `music.play` 到达时通常已回 `kListening`，不会与播报重叠
 - **音乐是会话内状态**：`music.play` 结束当前聆听进入 `kMusic`；歌曲自然播完发 `music.finished`
   并回到 `kListening` 等待服务器；`music.stop/pause` 同样回 `kListening`
+- **音乐期唤醒（临时打断）**：音乐播放时说「你好小智」→ 暂停当前歌进入聆听（记 `music_suspended_`）；
+  若 **5s 无说话**（本地 Silero VAD 判决，见下）则自动结束会话、**无条件恢复被打断的歌**
+  （`kMusicInterruptSilenceMs`，不依赖服务器 TTS 规则）；若 5s 内说话则走正常连续会话流程。
+  **前置条件 `use_aec:true`**：AEC 把音乐回声从麦克风消掉，唤醒词 KWS 才能保持 VAD 门控
+  （音乐期低 CPU）。AEC 关闭时设备在音乐期对 KWS **无条件喂帧**保证能唤醒，代价是音乐期
+  CPU 明显升高（见「唤醒词 KWS CPU 优化」）。5s 静音检测在聆听态运行本地 VAD（音乐已暂停，
+  麦克风干净，与 AEC 无关）。
 - **音量统一控制**：播放器不做内部音量缩放，音量统一由 `volume.*` 工具（AudioIO 软件音量）控制，
   作用于 TTS/音乐等所有播放通路
 - **依赖注入**：MCP 工具通过 `IMediaPlayer` 接口访问播放器，MCP 模块不触碰核心实现
@@ -371,14 +428,23 @@ src/mcp/
 ```
 kIdle ⇄ kListening ⇄ kSpeaking   （唤醒 → 连续会话，多轮对话）
                 ⇄ kMusic          （音乐是会话内的一个状态）
+         → kPrompting → kListening（唤醒提示音播放中，播完才发 listen:start）
 ```
 
 - **事件驱动（对齐 xiaozhi-esp32）**：状态转移由**带合法性校验的状态机**（`src/state_machine.*`，
   非法转移打警告并拒绝，不静默改状态）管理，且**全部发生在事件循环线程**上。跨线程来源
-  （唤醒词/采集线程、媒体 decode 线程自然播完、键盘空格）只往事件队列 Post 事件，回调绝不直接
-  改状态；MCP/协议回调本来就在事件循环线程，内联处理（保持 TTS/音乐互斥的同步顺序）。
-  音乐/会话标志（`session_active_`/`session_had_tts_`/`music_suspended_`/`music_paused_by_tts_`）
-  因此归事件循环线程独占，无需原子。采集线程仍可原子读当前状态做上传/唤醒词门控。
+  （唤醒词/采集线程、媒体 decode 线程自然播完、键盘空格、提示音线程播完）只往事件队列 Post
+  事件，回调绝不直接改状态；MCP/协议回调本来就在事件循环线程，内联处理（保持 TTS/音乐互斥的
+  同步顺序）。音乐/会话标志（`session_active_`/`session_had_tts_`/`music_suspended_`/
+  `music_paused_by_tts_`）因此归事件循环线程独占，无需原子。采集线程仍可原子读当前状态做
+  上传/唤醒词门控。
+
+- **唤醒（打断）规则**：唤醒词在除 `kListening` 外的所有状态生效，按状态分派——
+  - `kIdle`/`kMusic`：进入 `kPrompting` 播「在的」提示音（音乐先暂停并记
+    `music_suspended_`），播完发 `listen:start`；
+  - `kSpeaking`：连续对话场景，直接 `abort_speaking` + 清播放缓冲重新聆听，**无本地提示音**；
+  - `kConnecting`：播「网络正在连接」，置 `wake_pending_connect_`，连接建立后自动开始聆听。
+  提示音播放期间（`kPrompting`）麦克风不上传，避免服务器把提示音当用户语音。
 
 - **会话**：唤醒（或空格）→ `listen:start realtime` 连续流式会话。`tts:stop` **回到 kListening
   继续对话**，不结束会话。会话结束只由三件事决定：
@@ -386,6 +452,9 @@ kIdle ⇄ kListening ⇄ kSpeaking   （唤醒 → 连续会话，多轮对话�
   2. **120 s 无服务器数据**（对齐 ESP32 `Protocol::IsTimeout`；仅 kListening/kSpeaking 生效，
      kMusic 播放中不触发）；
   3. 断线。
+- **播报停滞保护**：服务器发 `tts:start` 后若 **20 s 无任何服务器数据**（TTS 音频/消息），判定
+  服务器挂死（如音乐搜索流程卡住），直接结束会话回 idle（唤醒打断的音乐一并恢复），不再死等
+  120 s 超时。正常 TTS 音频连续下发，不会触发。
 - **音乐规则**：唤醒打断正在播的音乐（暂停并记 `music_suspended_`）；会话结束时若**没有 TTS**
   （假唤醒/静默）则恢复音乐，否则保持暂停（"有 TTS 则停止播放"）。会话中 `music.play` 播放的新歌
   由服务器 MCP 管理。
@@ -539,6 +608,7 @@ android/app/src/main/java/com/xiaozhi/cli/BluetoothBridge.java
 | 聆听 `kListening` | 绿 `00FF66` | **跟随 mic 电平** | 呼吸 |
 | 播报 `kSpeaking` | 青 `00D5FF` | **跟随 TTS 播放电平** | 呼吸 |
 | 音乐 `kMusic` | 紫 `B24BFF` | **跟随音乐播放电平** | 呼吸 |
+| 唤醒提示 `kPrompting` | 白 `FFFFFF` | 固定中亮（70% 峰值） | 快呼吸 |
 
 - **呼吸实现**：`src/mcp/led.*` 的 `SysfsLedController` 用一个专用线程按 30fps 写
   `7fff RRGGBB`（RGB 数值即亮度，实测平滑渐变）。电平做**攻击快/释放慢**平滑，静音时保持
@@ -671,6 +741,10 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
 1. **本地 AEC**: 播放 PCM 喂给 AEC3 的 render 通道（远场参考），麦克风信号先经
    `ProcessCapture` 去回声，**再喂给 VAD / 唤醒词 KWS**（与 ESP32 AFE 的 AEC→VAD 顺序一致），
    最后在聆听态编码上传（`use_aec`）。因此 TTS 播放时 VAD/电平反映的是消回声后的输入。
+   除 TTS 外，**音乐播放也喂 AEC render 参考**（`MediaPlayer` 在输出点把 44.1k PCM 重采样到
+   16k 后送进 render 队列，避开 media player 环形缓冲的可变延迟）——这样音乐回声被消掉，
+   音乐期唤醒词检测才能工作，同时唤醒词 KWS 保持 VAD 门控省 CPU。注意：音乐的 render 参考
+   走同一 `aec_render_delay_ms` 对齐，若真机对齐不佳（唤醒仍失败）可退化为无条件喂 KWS。
 2. **自播抑制**: 设备自己播放 TTS（`kSpeaking`）时，状态页不上报 `vad_speaking`（设备知道自己
    在说话，麦克风听到的是自己）；麦克风电平表仍显示真实输入。
 3. **服务端 AEC**: `protocol_version=2` 时每个上行音频帧携带毫秒级时间戳，xiaozhi 服务器可据此做

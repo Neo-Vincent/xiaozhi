@@ -15,13 +15,30 @@ struct Config {
     std::string wake_word;       // e.g. "你好小智"
     std::string vad_model;       // silero_vad.onnx (CLI --vad-model only;
                                  // APK uses its packaged path, not configurable)
+    std::string prompt_dir;      // directory with device-side wake prompt WAVs
+                                 // (16k mono; "wake.wav" = "在的", played on an
+                                 // idle/music wake; "connecting.wav" =
+                                 // "网络正在连接", played on a connecting wake).
+                                 // Empty = prompts disabled (wake starts the
+                                 // session directly, as before).
     int protocol_version = 1;    // 1, 2, or 3
     int sample_rate = 16000;
     int playback_rate = 0;       // playback sample rate; 0 = use sample_rate.
                                  // R1 (OpenSL ES) uses 44100 for native MP3.
     int frame_duration_ms = 60;
     bool use_aec = false;      // off by default: local AEC3 can over-suppress the
-                               // near-end speech on some devices; enable explicitly
+                               // near-end speech on some devices; enable explicitly.
+                               // REQUIRED for efficient music-wake: with AEC on, the
+                               // music echo is cancelled from the mic (music PCM is
+                               // fed as the AEC render reference) and the wake-word
+                               // KWS stays VAD-gated (low CPU). With AEC off the KWS
+                               // is fed continuously during music so the wake word
+                               // still works, at higher CPU cost.
+    bool use_ns = false;       // WebRTC noise suppression ONLY (no AEC3): cleans a
+                               // low-SNR far-field mic before upload. Same APM as
+                               // use_aec but echo canceller disabled, so no render
+                               // reference is fed. Helps quiet/short consonants
+                               // survive the server ASR.
     bool use_audio = true;     // set false for headless protocol testing
     int mic_gain_db = 10;      // extra fixed digital gain (dB) for a quiet mic,
                                // applied on the RAW capture BEFORE AEC/VAD/encode

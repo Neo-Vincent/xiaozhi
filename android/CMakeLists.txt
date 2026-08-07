@@ -26,6 +26,8 @@ set(SOURCES
     ${XZ_SRC_DIR}/aec_calib.cc
     ${XZ_SRC_DIR}/resampler.cc
     ${XZ_SRC_DIR}/vad.cc
+    ${XZ_SRC_DIR}/prompt.cc
+    ${XZ_SRC_DIR}/key_monitor.cc
     ${XZ_SRC_DIR}/audio_io.cc
     ${XZ_SRC_DIR}/audio_io_opensl.cc
     ${XZ_SRC_DIR}/mcp/mcp_server.cc
