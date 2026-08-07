@@ -889,16 +889,18 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         last_speech_ms_.store(NowMs());
     }
 
-    // Idle / music / speaking: wake-word only, gated by the VAD. The neural KWS
-    // is only fed while speech is present, which is where almost all of its CPU
-    // cost goes; during silence we skip it entirely. We do NOT manually Reset()
-    // the KWS on silence: the sherpa-onnx keyword spotter re-arms itself
-    // automatically after ~1.5s of silence following a detection (it tracks
-    // trailing blanks). A manual reset here would break the re-arm and the
-    // device could only ever wake once (the second wake word is never detected).
+    // Idle / connecting / music / speaking: wake-word only, gated by the VAD.
+    // The neural KWS is only fed while speech is present, which is where almost
+    // all of its CPU cost goes; during silence we skip it entirely. We do NOT
+    // manually Reset() the KWS on silence: the sherpa-onnx keyword spotter
+    // re-arms itself automatically after ~1.5s of silence following a detection
+    // (it tracks trailing blanks). A manual reset here would break the re-arm
+    // and the device could only ever wake once (the second wake word is never
+    // detected). kConnecting is included so a wake word said while the server
+    // is unreachable still plays the "网络正在连接" prompt (see HandleWakeWord).
     if (wake_word_enabled_ &&
-        (State() == DeviceState::kIdle || State() == DeviceState::kMusic ||
-         State() == DeviceState::kSpeaking)) {
+        (State() == DeviceState::kIdle || State() == DeviceState::kConnecting ||
+         State() == DeviceState::kMusic || State() == DeviceState::kSpeaking)) {
         // Speaking feeds the KWS unconditionally: the assistant's TTS keeps the
         // speaker busy and the user may say the wake word at any moment to
         // interrupt, so the VAD gate would risk missing it (wake priority first).
