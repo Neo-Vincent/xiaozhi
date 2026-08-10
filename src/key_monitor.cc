@@ -17,6 +17,8 @@ static const char* ScanCodeName(int scan) {
         case 116: return "POWER";
         case 139: return "MENU";
         case 158: return "BACK";
+        case 114: return "VOLUME_DOWN";
+        case 115: return "VOLUME_UP";
         default: return "";
     }
 }

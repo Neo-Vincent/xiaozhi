@@ -14,9 +14,11 @@ namespace xzcli {
 // part of a conversation session, see App::EndSession for the rules) and
 // kPrompting (a device-side wake prompt like "在的" is playing on the speaker
 // before the session actually starts; the mic is not streamed yet).
+// kIdle means CONNECTED and not woken; the device is in kNotConnected whenever
+// it has not (yet) established the server link (boot, reconnect).
 enum class DeviceState : uint8_t {
     kIdle,
-    kConnecting,
+    kNotConnected,
     kListening,
     kSpeaking,
     kMusic,
@@ -54,7 +56,7 @@ public:
 private:
     void NotifyStateChange(DeviceState old_state, DeviceState new_state);
 
-    std::atomic<DeviceState> state_{DeviceState::kIdle};
+    std::atomic<DeviceState> state_{DeviceState::kNotConnected};
     std::mutex mutex_;
     std::vector<StateListener> listeners_;
 };

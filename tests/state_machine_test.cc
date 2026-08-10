@@ -19,7 +19,7 @@ static int g_failures = 0;
 
 static void TestStateNames() {
     CHECK(std::string(StateName(DeviceState::kIdle)) == "idle");
-    CHECK(std::string(StateName(DeviceState::kConnecting)) == "connecting");
+    CHECK(std::string(StateName(DeviceState::kNotConnected)) == "not_connected");
     CHECK(std::string(StateName(DeviceState::kListening)) == "listening");
     CHECK(std::string(StateName(DeviceState::kSpeaking)) == "speaking");
     CHECK(std::string(StateName(DeviceState::kMusic)) == "music");
@@ -29,16 +29,21 @@ static void TestStateNames() {
 
 static void TestInitialState() {
     DeviceStateMachine sm;
-    CHECK(sm.GetState() == DeviceState::kIdle);
+    // The device boots without a server link, so the initial state is
+    // kNotConnected; kIdle is only reached once the connection is up.
+    CHECK(sm.GetState() == DeviceState::kNotConnected);
 }
 
 // Every state -> same state is a valid no-op and leaves the state unchanged.
 static void TestSameStateNoop() {
     DeviceStateMachine sm;
+    CHECK(sm.TransitionTo(DeviceState::kNotConnected));
+    CHECK(sm.GetState() == DeviceState::kNotConnected);
+
+    // Move to kListening via a legal path (connect, then start), then request
+    // it again.
     CHECK(sm.TransitionTo(DeviceState::kIdle));
     CHECK(sm.GetState() == DeviceState::kIdle);
-
-    // Move to kListening via a legal path, then request it again.
     CHECK(sm.TransitionTo(DeviceState::kListening));
     CHECK(sm.GetState() == DeviceState::kListening);
     CHECK(sm.TransitionTo(DeviceState::kListening));
@@ -50,24 +55,23 @@ static void TestSameStateNoop() {
 // disallowed ones are rejected and leave the state unchanged.
 static void TestTransitionTable() {
     // from -> allowed-to sets (the same-state case is checked separately).
-    const DeviceState kIdleTo[] = {DeviceState::kConnecting, DeviceState::kListening,
+    const DeviceState kNotConnectedTo[] = {DeviceState::kIdle, DeviceState::kMusic};
+    const DeviceState kIdleTo[] = {DeviceState::kNotConnected, DeviceState::kListening,
                                    DeviceState::kSpeaking, DeviceState::kMusic,
                                    DeviceState::kPrompting};
-    const DeviceState kConnectingTo[] = {DeviceState::kIdle, DeviceState::kListening,
-                                         DeviceState::kMusic};
     const DeviceState kListeningTo[] = {DeviceState::kSpeaking, DeviceState::kMusic,
-                                        DeviceState::kIdle};
+                                        DeviceState::kIdle, DeviceState::kNotConnected};
     const DeviceState kSpeakingTo[] = {DeviceState::kListening, DeviceState::kMusic,
-                                       DeviceState::kIdle};
-    const DeviceState kMusicTo[] = {DeviceState::kConnecting, DeviceState::kListening,
+                                       DeviceState::kIdle, DeviceState::kNotConnected};
+    const DeviceState kMusicTo[] = {DeviceState::kNotConnected, DeviceState::kListening,
                                     DeviceState::kSpeaking, DeviceState::kIdle,
                                     DeviceState::kPrompting};
     const DeviceState kPromptingTo[] = {DeviceState::kListening, DeviceState::kIdle,
-                                        DeviceState::kConnecting};
-    const DeviceState* kAll[] = {kIdleTo, kConnectingTo, kListeningTo, kSpeakingTo,
+                                        DeviceState::kNotConnected};
+    const DeviceState* kAll[] = {kNotConnectedTo, kIdleTo, kListeningTo, kSpeakingTo,
                                  kMusicTo, kPromptingTo};
-    const int kAllSizes[] = {5, 3, 3, 3, 5, 3};
-    const DeviceState kStates[] = {DeviceState::kIdle, DeviceState::kConnecting,
+    const int kAllSizes[] = {2, 5, 4, 4, 5, 3};
+    const DeviceState kStates[] = {DeviceState::kNotConnected, DeviceState::kIdle,
                                    DeviceState::kListening, DeviceState::kSpeaking,
                                    DeviceState::kMusic, DeviceState::kPrompting};
 
@@ -81,10 +85,14 @@ static void TestTransitionTable() {
                 if (kAll[fi][a] == to) allowed = true;
             }
             DeviceStateMachine sm;
-            if (from != DeviceState::kIdle) {
-                // Move to `from` first via a legal chain so the table check is
-                // meaningful (idle is the machine's initial state).
-                CHECK(sm.TransitionTo(from));
+            if (from != DeviceState::kNotConnected) {
+                // The machine starts in kNotConnected, so build a legal path to
+                // `from` first (kNotConnected -> kIdle is the connect edge, and
+                // kIdle -> anything is legal) so the table check is meaningful.
+                CHECK(sm.TransitionTo(DeviceState::kIdle));
+                if (from != DeviceState::kIdle) {
+                    CHECK(sm.TransitionTo(from));
+                }
             }
             CHECK(sm.IsValidTransition(from, to) == allowed);
             bool ok = sm.TransitionTo(to);
@@ -99,14 +107,15 @@ static void TestTransitionTable() {
     }
 }
 
-// The kMusic -> kConnecting edge must exist (reconnect while a track is
-// playing), the case a first-draft table missed.
+// The kMusic -> kNotConnected edge must exist (connection drops while a track
+// is playing); kNotConnected -> kMusic is the reconnect landing back on the
+// still-playing track. This is the case a first-draft table missed.
 static void TestMusicReconnectEdge() {
     DeviceStateMachine sm;
     CHECK(sm.TransitionTo(DeviceState::kMusic));
-    CHECK(sm.CanTransitionTo(DeviceState::kConnecting));
-    CHECK(sm.TransitionTo(DeviceState::kConnecting));
-    CHECK(sm.GetState() == DeviceState::kConnecting);
+    CHECK(sm.CanTransitionTo(DeviceState::kNotConnected));
+    CHECK(sm.TransitionTo(DeviceState::kNotConnected));
+    CHECK(sm.GetState() == DeviceState::kNotConnected);
     CHECK(sm.TransitionTo(DeviceState::kMusic));
     CHECK(sm.GetState() == DeviceState::kMusic);
 }
@@ -114,24 +123,29 @@ static void TestMusicReconnectEdge() {
 static void TestListener() {
     DeviceStateMachine sm;
     int calls = 0;
-    DeviceState seen_old = DeviceState::kIdle;
-    DeviceState seen_new = DeviceState::kIdle;
+    DeviceState seen_old = DeviceState::kNotConnected;
+    DeviceState seen_new = DeviceState::kNotConnected;
     sm.AddStateChangeListener([&](DeviceState old_state, DeviceState new_state) {
         calls++;
         seen_old = old_state;
         seen_new = new_state;
     });
-    CHECK(sm.TransitionTo(DeviceState::kListening));
+    CHECK(sm.TransitionTo(DeviceState::kIdle));
     CHECK(calls == 1);
+    CHECK(seen_old == DeviceState::kNotConnected);
+    CHECK(seen_new == DeviceState::kIdle);
+    CHECK(sm.TransitionTo(DeviceState::kListening));
+    CHECK(calls == 2);
     CHECK(seen_old == DeviceState::kIdle);
     CHECK(seen_new == DeviceState::kListening);
     // Same-state no-op must not notify.
     CHECK(sm.TransitionTo(DeviceState::kListening));
-    CHECK(calls == 1);
-    // Rejected transition must not notify (kListening -> kConnecting is
-    // invalid; kListening -> kMusic is legal, so that would be a poor choice).
-    CHECK(!sm.TransitionTo(DeviceState::kConnecting));
-    CHECK(calls == 1);
+    CHECK(calls == 2);
+    // Rejected transition must not notify (kListening -> kPrompting is
+    // invalid; kListening -> kNotConnected is legal now, so that would be a
+    // poor choice).
+    CHECK(!sm.TransitionTo(DeviceState::kPrompting));
+    CHECK(calls == 2);
 }
 
 int main() {

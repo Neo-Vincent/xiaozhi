@@ -131,7 +131,7 @@ void PrintUsage(const char* prog) {
             "  -w, --wake-word <word>   wake word text (default 你好小智)\n"
             "      --vad-model <file>   silero_vad.onnx neural VAD model\n"
             "      --prompt-dir <dir>   dir with wake prompt WAVs (wake.wav /\n"
-            "                           connecting.wav, 16k mono; empty=off)\n"
+            "                           network.wav, 16k mono; empty=off)\n"
             "  -p, --protocol <1|2|3>   binary protocol version (default 1)\n"
             "  -r, --rate <hz>          sample rate (default 16000)\n"
             "  -P, --playback-rate <hz> playback sample rate (R1: use 44100; 0=rate)\n"

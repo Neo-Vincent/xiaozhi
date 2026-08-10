@@ -172,7 +172,7 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
     field("client_id", "客户端 ID (UUID)", cfg_.client_id, "绑定激活用的客户端标识");
     field("wake_word", "唤醒词", cfg_.wake_word, "如：你好小智");
     field("prompt_dir", "提示音目录（可选）", cfg_.prompt_dir,
-          "含 wake.wav（在的）/ connecting.wav（网络正在连接），留空禁用");
+          "含 wake.wav（在的）/ network.wav（网络未连接），留空禁用");
 
     html << "<div class=\"row\">"
          << "<div>";

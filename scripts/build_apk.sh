@@ -128,7 +128,7 @@ cp -r "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" "$ASS
 # test_wavs are not needed at runtime; drop them to keep the APK small.
 rm -rf "$ASSETS/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/test_wavs"
 cp "$ROOT/models/silero_vad.onnx" "$ASSETS/models/"
-# Device-side wake prompts ("在的" / "网络正在连接"), 16k mono WAV.
+# Device-side wake prompts ("在的" / "网络未连接"), 16k mono WAV.
 cp "$ROOT"/prompts/*.wav "$ASSETS/prompts/"
 cat > "$ASSETS/config.json" << 'EOF'
 {

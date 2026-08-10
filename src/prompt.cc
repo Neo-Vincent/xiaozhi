@@ -58,6 +58,15 @@ bool PromptPlayer::Play(const std::string& file, const std::string& slot) {
         XZ_LOGW("[prompt] no audio device; skipping prompt %s", file.c_str());
         return false;
     }
+    // Join a previous prompt thread before starting a new one: std::thread's
+    // move-assignment aborts (std::terminate) when the target is still
+    // joinable, so playing over a finished-but-unjoined prompt would crash the
+    // device on the second wake. Prompts are short (< 1 s) and Play() is only
+    // called from the event-loop thread, so the join is brief and simply
+    // serializes back-to-back prompts (e.g. repeated wakes while disconnected).
+    if (thread_.joinable()) {
+        thread_.join();
+    }
     cancel_.store(false);
     playing_.store(true);
     thread_ = std::thread(&PromptPlayer::Run, this, file, slot);

@@ -16,12 +16,12 @@ namespace xzcli {
 // by writing a smooth sequence of values from a dedicated thread.
 enum class LedScene : uint8_t {
     kOff,        // LED off (0x000000)
-    kIdle,       // standby: very dim breathing (night-friendly, no blue)
-    kConnecting, // connecting to the server: medium breathing
+    kIdle,       // connected, standby: very dim breathing (night-friendly, no blue)
+    kNotConnected, // not connected to the server: medium red breathing
     kListening,  // wake word heard, mic streaming: breathing driven by mic level
     kSpeaking,   // assistant speaking (TTS): breathing driven by TTS audio level
     kMusic,      // music playback: breathing driven by music level
-    kPrompting,  // device-side wake prompt playing ("在的" / "网络正在连接")
+    kPrompting,  // device-side wake prompt playing ("在的")
 };
 
 const char* LedSceneName(LedScene s);

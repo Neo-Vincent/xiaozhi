@@ -26,17 +26,23 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
 - **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
   模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
-  **KWS 覆盖 idle/music/speaking**（speaking 播报中可随时唤醒打断），唯独 `kListening`
-  不跑：进入会话后麦克风直接上传服务器（由服务器做 ASR/VAD），本地不再跑 VAD 判决
+  **KWS 覆盖 idle/not_connected/music/speaking**（speaking 播报中可随时唤醒打断；not_connected
+  未连接时唤醒会播「网络未连接」反馈提示音，见「唤醒提示音」），唯独 `kListening` 不跑：
+  进入会话后麦克风直接上传服务器（由服务器做 ASR/VAD），本地不再跑 VAD 判决
   （仅保留电平表），省去整段对话期间的 Silero 推理开销。
 - **灯光（呼吸灯状态指示）**: 用 R1 的 `multi_leds0` 多色 LED 直观展示小智状态——**软件驱动呼吸**，
   亮度跟随实时音频电平（聆听=mic 电平、播报/音乐=播放电平），idle 用低亮度暖色避免蓝色光污染。
   详见「灯光（呼吸灯）」。网页和 MCP 提供总开关与手动测试。
-- **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。**唤醒优先级最高**：除
+- **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。**R1 的 OK 键也是唤醒键**
+  （App 前台焦点时按下 OK = 一次唤醒，与唤醒词走同一分派：未连接播「网络未连接」反馈、已连接
+  idle/music 播「在的」后进会话、播报中直接打断）。**音量键控制播放音量**：音量加减键每按
+  一次调整 **5%**（按住连续调整，范围 0-100，与网页滑块 / `volume.*` MCP 工具是同一份软件
+  音量）。**唤醒优先级最高**：除
   `kListening`（麦克风已直连服务器）外，其余状态都可唤醒并打断当前任务——`kSpeaking`
   播报中唤醒直接取消后续 TTS（发 `abort_speaking` + 清播放缓冲）；`kMusic` 播放中唤醒
-  暂停音乐。空闲/音乐/连接中唤醒时设备端会先播放**本地提示音**（`prompts/` 下的
-  `wake.wav`「在的」、`connecting.wav`「网络正在连接」，见「唤醒提示音」），播完才进入聆听。
+  暂停音乐；`kNotConnected` 未连接时唤醒播「网络未连接」提示音作反馈（不开始会话）。
+  空闲/音乐中唤醒时设备端会先播放**本地提示音**（`prompts/` 下的 `wake.wav`「在的」，
+  见「唤醒提示音」），播完才进入聆听。
 
 ## 目录结构
 
@@ -53,11 +59,11 @@ src/                 CLI 源码
   vad.*              VAD（能量预门控 + Silero 神经 VAD；电平表 + 唤醒词门控）
   wake_word.*        唤醒词接口
   wake_word_sherpa.* sherpa-onnx 唤醒词实现
-  prompt.*           设备端唤醒提示音播放（"在的"/"网络正在连接"，WAV 解析 + 播放 + AEC 参考）
+  prompt.*           设备端唤醒提示音播放（"在的"/"网络未连接"，WAV 解析 + 播放 + AEC 参考）
   app.*              CLI 主循环与状态机
   config.*           配置解析
   log_store.*        设备日志环形缓冲（状态转移 + 收发消息，供 /log 网页查看）
-prompts/             唤醒提示音 WAV（wake.wav="在的"、connecting.wav="网络正在连接"，16k mono）
+prompts/             唤醒提示音 WAV（wake.wav="在的"、network.wav="网络未连接"，16k mono）
 tools/
   i2creg.c           i2c 寄存器读取小工具（调试 ES7243/AK7755 用，需 root）
   led_driver/        呼吸灯 root 守护进程（SELinux 拦截 app 域写 sysfs，见「灯光」）
@@ -304,13 +310,14 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 ## 唤醒提示音（设备端本地提示）
 
 除连续对话（`kSpeaking` 中唤醒直接打断）外，其他场景唤醒时设备会先播放一段**预制的本地
-提示音**，提醒用户状态已切换，播完才进入聆听（避免服务器把提示音当用户语音）：
+提示音**：空闲/音乐唤醒播「在的」，提醒用户状态已切换，播完才进入聆听（避免服务器把提示音
+当用户语音）；未连接唤醒播「网络未连接」，仅作反馈、不开始会话（联网后需再次唤醒）：
 
 | 场景 | 提示音 | 文件 |
 |------|--------|------|
 | 空闲唤醒 `kIdle` | 「在的」 | `prompts/wake.wav` |
 | 音乐中唤醒 `kMusic` | 「在的」（先暂停音乐） | `prompts/wake.wav` |
-| 连接中唤醒 `kConnecting` | 「网络正在连接」 | `prompts/connecting.wav` |
+| 未连接唤醒 `kNotConnected` | 「网络未连接」（仅反馈，不开始会话） | `prompts/network.wav` |
 | 播报中唤醒 `kSpeaking` | 无（连续对话，直接取消 TTS） | — |
 
 实现（`src/prompt.*`）：
@@ -326,7 +333,7 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 配置：
 
 - CLI：`--prompt-dir <dir>`（或 `config.json` 的 `prompt_dir`），目录下放 `wake.wav` 与
-  `connecting.wav`；**留空 = 禁用提示音**（唤醒直接开始会话，老配置不受影响）。
+  `network.wav`；**留空 = 禁用提示音**（唤醒直接开始会话，老配置不受影响）。
 - APK：提示音打进 `assets/prompts/`，首次运行解压到 `<files>/prompts/`，路径由 `xz_jni.cc`
   固定设置，不可在网页修改。
 - `deploy_r1.sh run` 自动推送 `prompts/` 并带 `--prompt-dir`。
@@ -423,12 +430,14 @@ src/mcp/
 
 ### 状态机与连续会话
 
-`src/app.*` 状态机（对齐 xiaozhi-esp32 + 服务器驱动）：
+`src/app.*` 状态机（对齐 xiaozhi-esp32 + 服务器驱动）。**`kIdle` 表示「已连接、未唤醒」**；
+设备未连上服务器（启动、断线重连中）时处于 **`kNotConnected`**（无独立的「连接中」瞬时状态）：
 
 ```
-kIdle ⇄ kListening ⇄ kSpeaking   （唤醒 → 连续会话，多轮对话）
-                ⇄ kMusic          （音乐是会话内的一个状态）
-         → kPrompting → kListening（唤醒提示音播放中，播完才发 listen:start）
+kNotConnected ⇄ kIdle              （连接建立 → 已连接空闲；断线 → 未连接）
+kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话）
+               ⇄ kMusic             （音乐是会话内的一个状态）
+        → kPrompting → kListening   （唤醒提示音播放中，播完才发 listen:start）
 ```
 
 - **事件驱动（对齐 xiaozhi-esp32）**：状态转移由**带合法性校验的状态机**（`src/state_machine.*`，
@@ -439,11 +448,13 @@ kIdle ⇄ kListening ⇄ kSpeaking   （唤醒 → 连续会话，多轮对话�
   `music_paused_by_tts_`）因此归事件循环线程独占，无需原子。采集线程仍可原子读当前状态做
   上传/唤醒词门控。
 
-- **唤醒（打断）规则**：唤醒词在除 `kListening` 外的所有状态生效，按状态分派——
+- **唤醒（打断）规则**：唤醒词在 `kIdle`/`kSpeaking`/`kMusic` 生效（`kListening` 麦克风已直连
+  服务器），按状态分派——
   - `kIdle`/`kMusic`：进入 `kPrompting` 播「在的」提示音（音乐先暂停并记
     `music_suspended_`），播完发 `listen:start`；
-  - `kSpeaking`：连续对话场景，直接 `abort_speaking` + 清播放缓冲重新聆听，**无本地提示音**；
-  - `kConnecting`：播「网络正在连接」，置 `wake_pending_connect_`，连接建立后自动开始聆听。
+  - `kSpeaking`：连续对话场景，直接 `abort_speaking` + 清播放缓冲重新聆听，**无本地提示音**。
+  - `kNotConnected`：播「网络未连接」提示音作**反馈**，唤醒词被消耗、不开始会话（没有服务器
+    连接无从开始；联网后需再次唤醒）。
   提示音播放期间（`kPrompting`）麦克风不上传，避免服务器把提示音当用户语音。
 
 - **会话**：唤醒（或空格）→ `listen:start realtime` 连续流式会话。`tts:stop` **回到 kListening
@@ -603,8 +614,8 @@ android/app/src/main/java/com/xiaozhi/cli/BluetoothBridge.java
 
 | 场景 | 颜色 | 亮度 | 呼吸 |
 |------|------|------|------|
+| 未连接 `kNotConnected` | 红 `FF4D4D` | 固定 40% | 呼吸 |
 | 待机 `kIdle` | 暖橙 `FFB878` | 固定 **5%**（夜间友好，避免蓝色光污染） | 慢呼吸 |
-| 连接中 `kConnecting` | 橙 `FF8C00` | 固定 50% | 呼吸 |
 | 聆听 `kListening` | 绿 `00FF66` | **跟随 mic 电平** | 呼吸 |
 | 播报 `kSpeaking` | 青 `00D5FF` | **跟随 TTS 播放电平** | 呼吸 |
 | 音乐 `kMusic` | 紫 `B24BFF` | **跟随音乐播放电平** | 呼吸 |

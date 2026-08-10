@@ -22,7 +22,7 @@ const char* LedSceneName(LedScene s) {
     switch (s) {
         case LedScene::kOff: return "off";
         case LedScene::kIdle: return "idle";
-        case LedScene::kConnecting: return "connecting";
+        case LedScene::kNotConnected: return "not_connected";
         case LedScene::kListening: return "listening";
         case LedScene::kSpeaking: return "speaking";
         case LedScene::kMusic: return "music";
@@ -72,14 +72,14 @@ const SceneParams& ParamsFor(LedScene s) {
     // Colors chosen to be night-friendly (no bright blue on standby) and to
     // read clearly as the assistant's status.
     static const SceneParams kIdle = {0xFF, 0xB8, 0x78, 3, 5, false, 3000};
-    static const SceneParams kConnecting = {0xFF, 0x8C, 0x00, 10, 50, false, 3000};
+    static const SceneParams kNotConnected = {0xFF, 0x4D, 0x4D, 8, 40, false, 3000};
     static const SceneParams kListening = {0x00, 0xFF, 0x66, 5, 100, true, 2500};
     static const SceneParams kSpeaking = {0x00, 0xD5, 0xFF, 8, 100, true, 2500};
     static const SceneParams kMusic = {0xB2, 0x4B, 0xFF, 8, 100, true, 3000};
     static const SceneParams kPrompting = {0xFF, 0xFF, 0xFF, 15, 70, false, 1800};
     switch (s) {
         case LedScene::kIdle: return kIdle;
-        case LedScene::kConnecting: return kConnecting;
+        case LedScene::kNotConnected: return kNotConnected;
         case LedScene::kListening: return kListening;
         case LedScene::kSpeaking: return kSpeaking;
         case LedScene::kMusic: return kMusic;

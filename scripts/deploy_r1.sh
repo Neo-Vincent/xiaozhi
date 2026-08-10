@@ -32,7 +32,7 @@ echo "== pushing wake word model =="
 "$ADB" -s "$R1_IP" push "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" "$DEST/models/"
 "$ADB" -s "$R1_IP" push "$ROOT/models/silero_vad.onnx" "$DEST/models/"
 
-echo "== pushing wake prompts (wake.wav / connecting.wav) =="
+echo "== pushing wake prompts (wake.wav / network.wav) =="
 "$ADB" -s "$R1_IP" shell "mkdir -p $DEST/prompts"
 "$ADB" -s "$R1_IP" push "$ROOT"/prompts/*.wav "$DEST/prompts/"
 

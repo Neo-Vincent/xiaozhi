@@ -17,8 +17,9 @@ struct Config {
                                  // APK uses its packaged path, not configurable)
     std::string prompt_dir;      // directory with device-side wake prompt WAVs
                                  // (16k mono; "wake.wav" = "在的", played on an
-                                 // idle/music wake; "connecting.wav" =
-                                 // "网络正在连接", played on a connecting wake).
+                                 // idle/music wake before the session starts;
+                                 // "network.wav" = "网络未连接", played as
+                                 // feedback when waking while disconnected).
                                  // Empty = prompts disabled (wake starts the
                                  // session directly, as before).
     int protocol_version = 1;    // 1, 2, or 3

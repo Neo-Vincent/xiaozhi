@@ -12,8 +12,8 @@
 
 namespace xzcli {
 
-// Plays short device-side audio prompts ("在的", "网络正在连接") on the app
-// audio path when the device wakes outside a continuous conversation. One-shot:
+// Plays short device-side audio prompts ("在的", "网络未连接") on the app audio
+// path when the device wakes outside a continuous conversation. One-shot:
 // loads a 16 kHz mono 16-bit WAV, streams it to the output device (device-paced
 // through AudioIO::Play, which blocks while its buffer is full), forwards the
 // PCM to the AEC render reference so the prompt echo is cancelled from the mic,

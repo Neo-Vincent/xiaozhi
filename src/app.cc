@@ -435,7 +435,6 @@ void App::HandleDisconnected() {
     // pending wake prompt is abandoned too (its done callback finds no pending
     // start below).
     wake_prompt_pending_ = false;
-    wake_pending_connect_ = false;
     if (prompt_) {
         prompt_->Cancel();
     }
@@ -452,7 +451,10 @@ void App::HandleDisconnected() {
         std::lock_guard<std::mutex> lock(pcm_mutex_);
         pcm_queue_.clear();
     }
-    SetState(IdleOrMusic());
+    // Back to the "not connected" state (idle means CONNECTED and not woken).
+    // Music that is playing is local playback and keeps running through the
+    // reconnect below.
+    SetState(DeviceState::kNotConnected);
     {
         std::lock_guard<std::mutex> lock(render_mutex_);
         render_queue_.clear();
@@ -889,17 +891,18 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         last_speech_ms_.store(NowMs());
     }
 
-    // Idle / connecting / music / speaking: wake-word only, gated by the VAD.
-    // The neural KWS is only fed while speech is present, which is where almost
-    // all of its CPU cost goes; during silence we skip it entirely. We do NOT
-    // manually Reset() the KWS on silence: the sherpa-onnx keyword spotter
-    // re-arms itself automatically after ~1.5s of silence following a detection
-    // (it tracks trailing blanks). A manual reset here would break the re-arm
-    // and the device could only ever wake once (the second wake word is never
-    // detected). kConnecting is included so a wake word said while the server
-    // is unreachable still plays the "网络正在连接" prompt (see HandleWakeWord).
+    // Idle / not_connected / music / speaking: wake-word only, gated by the
+    // VAD. The neural KWS is only fed while speech is present, which is where
+    // almost all of its CPU cost goes; during silence we skip it entirely. We
+    // do NOT manually Reset() the KWS on silence: the sherpa-onnx keyword
+    // spotter re-arms itself automatically after ~1.5s of silence following a
+    // detection (it tracks trailing blanks). A manual reset here would break
+    // the re-arm and the device could only ever wake once (the second wake word
+    // is never detected). kNotConnected is included so a wake word said while
+    // the server is unreachable still plays the "网络未连接" feedback prompt
+    // (the session cannot start, but the device acknowledges).
     if (wake_word_enabled_ &&
-        (State() == DeviceState::kIdle || State() == DeviceState::kConnecting ||
+        (State() == DeviceState::kIdle || State() == DeviceState::kNotConnected ||
          State() == DeviceState::kMusic || State() == DeviceState::kSpeaking)) {
         // Speaking feeds the KWS unconditionally: the assistant's TTS keeps the
         // speaker busy and the user may say the wake word at any moment to
@@ -1038,10 +1041,12 @@ void App::HandleStopListening() {
 void App::HandleWakeWord() {
     // The wake word interrupts the current task everywhere except an active
     // listening session (there the mic bypasses the local VAD). Idle/music wakes
-    // play a device-side prompt ("在的") first while in kPrompting, a connecting
-    // wake plays "网络正在连接" and defers the session until connected, and a
-    // speaking wake cancels the rest of the TTS and re-opens listening directly
-    // (continuous conversation, no local prompt).
+    // play a device-side prompt ("在的") first while in kPrompting, a speaking
+    // wake cancels the rest of the TTS and re-opens listening directly
+    // (continuous conversation, no local prompt). A wake in kNotConnected only
+    // plays a feedback prompt ("网络未连接") and consumes the wake: there is no
+    // server link to start a session with, and once connected the user must
+    // wake again.
     const DeviceState st = State();
     const bool prompt_on = prompt_ != nullptr && !config_.prompt_dir.empty();
     switch (st) {
@@ -1077,20 +1082,24 @@ void App::HandleWakeWord() {
                 HandleStartListening(DefaultListeningMode());
             }
             break;
-        case DeviceState::kConnecting:
-            // No session can start yet; acknowledge and start once connected.
-            wake_pending_connect_ = true;
-            if (prompt_on) {
-                prompt_->Play(config_.prompt_dir + "/connecting.wav", "connecting");
-            }
-            break;
         case DeviceState::kSpeaking:
             // Continuous conversation: cancel the rest of the TTS and re-open
             // listening without a local prompt (the wake word is its own ack).
             HandleStartListening(DefaultListeningMode());
             break;
+        case DeviceState::kNotConnected:
+            // No session can start without a server link: play a feedback
+            // prompt ("网络未连接") so the user knows the device heard them.
+            // The wake is consumed (wake_prompt_pending_ stays false, so the
+            // kPromptDone callback is a no-op); the user must wake again once
+            // the connection is up.
+            if (prompt_on) {
+                prompt_->Play(config_.prompt_dir + "/network.wav", "network");
+            }
+            break;
         case DeviceState::kListening:
         default:
+            // Listening: mic already bypasses the local VAD to the server.
             break;
     }
 }
@@ -1098,21 +1107,13 @@ void App::HandleWakeWord() {
 void App::HandlePromptDone() {
     if (wake_prompt_pending_) {
         // Idle/music wake: the "在的" prompt finished, so the session can now
-        // start. If the connection dropped meanwhile, fall back to idle (the
-        // music the wake had suspended stays paused).
+        // start. If the connection dropped meanwhile, fall back to not connected
+        // (the music the wake had suspended stays paused).
         wake_prompt_pending_ = false;
         if (protocol_ == nullptr || !protocol_->IsConnected()) {
             music_suspended_ = false;
-            SetState(IdleOrMusic());
+            SetState(DeviceState::kNotConnected);
         } else {
-            HandleStartListening(DefaultListeningMode());
-        }
-    } else if (wake_pending_connect_) {
-        // Connecting wake: the "网络正在连接" prompt finished. Start the
-        // deferred session as soon as the connection is up (if the connection
-        // landed after the prompt, the reconnect path starts it instead).
-        if (protocol_ != nullptr && protocol_->IsConnected()) {
-            wake_pending_connect_ = false;
             HandleStartListening(DefaultListeningMode());
         }
     }
@@ -1130,6 +1131,7 @@ void App::HandleToggleChat() {
 void App::HandleEvent(const AppEvent& ev) {
     switch (ev.type) {
         case AppEvent::kWakeWord:
+        case AppEvent::kOkKey:
             HandleWakeWord();
             break;
         case AppEvent::kToggleChat:
@@ -1250,9 +1252,9 @@ void App::EventLoop() {
                 fprintf(stderr, "\n[app] connection lost\n");
                 // HandleDisconnected() (via the protocol OnDisconnected
                 // callback, inside Poll) already cleared the session and went
-                // to idle/music; the defensive call keeps a sane state for the
-                // reconnect path below if that callback did not fire.
-                SetState(IdleOrMusic());
+                // to not_connected; the defensive call keeps a sane state for
+                // the reconnect path below if that callback did not fire.
+                SetState(DeviceState::kNotConnected);
                 // Fall through to reconnect below.
             } else {
                 // 120 s no server data while in a session (ESP32 aligned):
@@ -1307,22 +1309,15 @@ void App::EventLoop() {
         // Not connected (initial connect failed, or was dropped): retry.
         if (running_) {
             fprintf(stderr, "[app] reconnecting to %s...\n", config_.server_url.c_str());
-            SetState(DeviceState::kConnecting);
+            SetState(DeviceState::kNotConnected);
             std::this_thread::sleep_for(std::chrono::seconds(3));
             if (running_ && protocol_->Connect(config_.server_url, config_.token,
                                                config_.device_id, config_.client_id,
                                                config_.protocol_version)) {
                 fprintf(stderr, "[app] reconnected\n");
                 TouchServerActivity();
+                // Connected: kIdle (or kMusic if a track is still playing).
                 SetState(IdleOrMusic());
-                // A wake that fired while connecting is resolved now: the
-                // "网络正在连接" prompt has finished (or was skipped), so start
-                // the deferred session. If the prompt is still playing, the
-                // kPromptDone handler starts it when it finishes.
-                if (wake_pending_connect_ && !(prompt_ && prompt_->Playing())) {
-                    wake_pending_connect_ = false;
-                    HandleStartListening(DefaultListeningMode());
-                }
             }
         }
     }
@@ -1377,7 +1372,7 @@ int App::Run() {
     // without the sysfs node.
     led_ = CreateLedController();
     if (led_ && led_->Available()) {
-        led_->ApplyScene(LedScene::kIdle);
+        led_->ApplyScene(LedScene::kNotConnected);
         XZ_LOGI("[led] controller ready (breathing light)");
     } else {
         XZ_LOGI("[led] controller not available (no sysfs LED)");
@@ -1408,7 +1403,7 @@ int App::Run() {
             }
             switch (State()) {
                 case DeviceState::kIdle: detail = "空闲"; break;
-                case DeviceState::kConnecting: detail = "连接中"; break;
+                case DeviceState::kNotConnected: detail = "未连接"; break;
                 case DeviceState::kListening: detail = "聆听中"; break;
                 case DeviceState::kSpeaking: detail = "播报中"; break;
                 case DeviceState::kMusic: detail = "音乐播放中"; break;
@@ -1505,9 +1500,9 @@ int App::Run() {
 
     InitAudio();
     OpenWavDump();
-    // Device-side wake prompts ("在的" / "网络正在连接"). Plays on the app
-    // audio path like TTS; the PCM is also fed to the AEC render reference so
-    // the prompt echo is cancelled from the mic.
+    // Device-side wake prompt ("在的"). Plays on the app audio path like TTS;
+    // the PCM is also fed to the AEC render reference so the prompt echo is
+    // cancelled from the mic.
     prompt_ = std::make_unique<PromptPlayer>(audio_.get());
     prompt_->SetDoneCallback([this](const std::string& slot) {
         // Runs on the prompt thread: queue the event so the state transition

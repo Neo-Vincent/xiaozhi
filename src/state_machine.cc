@@ -6,7 +6,7 @@
 namespace xzcli {
 
 static const char* const STATE_NAMES[] = {
-    "idle", "connecting", "listening", "speaking", "music", "prompting",
+    "idle", "not_connected", "listening", "speaking", "music", "prompting",
     "invalid_state",
 };
 
@@ -19,46 +19,45 @@ const char* StateName(DeviceState s) {
 }
 
 // Legal transitions, derived from the real App::SetState() call sites:
-//   kIdle       -> connecting (reconnect) / listening (wake/space/chat) /
-//                  speaking (proactive TTS) / music (track playing on connect
-//                  or session-end music resume) / prompting (wake prompt plays)
-//   kConnecting -> idle (connect/open fail) / music (reconnect while a track
-//                  is playing) / listening
+//   kIdle        -> not_connected (disconnect) / listening (wake/space/chat) /
+//                   speaking (proactive TTS) / music (track playing on connect
+//                   or session-end music resume) / prompting (wake prompt plays)
+//   kNotConnected -> idle (connected, no track) / music (connected while a
+//                   track is still playing)
 //   kListening  -> speaking (tts:start) / music (music.play) / idle (session
-//                  end, manual stop, disconnect)
+//                   end, manual stop) / not_connected (disconnect)
 //   kSpeaking   -> listening (tts:stop) / music (music.play during TTS, or
-//                  tts:stop resuming the session's music) / idle
-//   kMusic      -> connecting (reconnect while music plays) / listening (track
-//                  end, music.stop, wake over music) / speaking (tts:start
-//                  over music) / idle (session end / disconnect) / prompting
-//                  (wake over music: paused, prompt plays before listening)
+//                   tts:stop resuming the session's music) / idle / not_connected
+//   kMusic      -> not_connected (disconnect while music plays) / listening
+//                   (track end, music.stop, wake over music) / speaking
+//                   (tts:start over music) / idle (session end) / prompting
+//                   (wake over music: paused, prompt plays before listening)
 //   kPrompting  -> listening (prompt finished -> start the session) / idle
-//                  (aborted) / connecting (connection dropped mid-prompt)
+//                   (aborted) / not_connected (connection dropped mid-prompt)
 bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) const {
     if (from == to) {
         return true;
     }
     switch (from) {
         case DeviceState::kIdle:
-            return to == DeviceState::kConnecting || to == DeviceState::kListening ||
-                   to == DeviceState::kSpeaking || to == DeviceState::kMusic ||
-                   to == DeviceState::kPrompting;
-        case DeviceState::kConnecting:
-            return to == DeviceState::kIdle || to == DeviceState::kListening ||
-                   to == DeviceState::kMusic;
+            return to == DeviceState::kNotConnected ||
+                   to == DeviceState::kListening || to == DeviceState::kSpeaking ||
+                   to == DeviceState::kMusic || to == DeviceState::kPrompting;
+        case DeviceState::kNotConnected:
+            return to == DeviceState::kIdle || to == DeviceState::kMusic;
         case DeviceState::kListening:
             return to == DeviceState::kSpeaking || to == DeviceState::kMusic ||
-                   to == DeviceState::kIdle;
+                   to == DeviceState::kIdle || to == DeviceState::kNotConnected;
         case DeviceState::kSpeaking:
             return to == DeviceState::kListening || to == DeviceState::kMusic ||
-                   to == DeviceState::kIdle;
+                   to == DeviceState::kIdle || to == DeviceState::kNotConnected;
         case DeviceState::kMusic:
-            return to == DeviceState::kConnecting || to == DeviceState::kListening ||
-                   to == DeviceState::kSpeaking || to == DeviceState::kIdle ||
-                   to == DeviceState::kPrompting;
+            return to == DeviceState::kNotConnected ||
+                   to == DeviceState::kListening || to == DeviceState::kSpeaking ||
+                   to == DeviceState::kIdle || to == DeviceState::kPrompting;
         case DeviceState::kPrompting:
             return to == DeviceState::kListening || to == DeviceState::kIdle ||
-                   to == DeviceState::kConnecting;
+                   to == DeviceState::kNotConnected;
     }
     return false;
 }

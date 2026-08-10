@@ -33,6 +33,21 @@
 
 namespace xzcli {
 
+// OK button on the R1's rk29-keypad (Generic.kl layout). Acts as a wake key:
+// a press is treated like the wake word (see App::ReportKeyEvent).
+constexpr int kOkKeyScanCode = 195;
+
+// Volume buttons on the R1's rk29-keypad: scan codes follow the standard Linux
+// key layout (KEY_VOLUMEDOWN=114 / KEY_VOLUMEUP=115); the framework key codes
+// (KEYCODE_VOLUME_DOWN=25 / KEYCODE_VOLUME_UP=24) are matched as a fallback.
+constexpr int kVolDownScanCode = 114;
+constexpr int kVolUpScanCode = 115;
+constexpr int kVolDownKeyCode = 25;
+constexpr int kVolUpKeyCode = 24;
+
+// Playback-volume step per physical volume-key press (0-100).
+constexpr int kVolumeKeyStep = 5;
+
 // Events posted by foreign threads (audio capture, media decode, keyboard) and
 // handled serially on the event-loop thread, where ALL state transitions
 // happen. This is the xiaozhi-esp32 event-bits model: callbacks only post
@@ -40,6 +55,7 @@ namespace xzcli {
 struct AppEvent {
     enum Type {
         kWakeWord,       // wake word detected (audio capture thread)
+        kOkKey,          // OK button pressed as a wake key (JNI/UI thread)
         kToggleChat,     // space bar (keyboard thread)
         kStartListening, // wake/keyboard start
         kStopListening,  // keyboard stop
@@ -89,8 +105,36 @@ public:
 
     // Record a physical key event reported from the app's foreground activity
     // (framework KeyEvent path). Thread-safe; feeds the /status key monitor.
+    // The OK button (R1 rk29-keypad scan 195) doubles as a wake key: a press is
+    // treated exactly like the wake word (HandleWakeWord dispatches by state:
+    // 未连接 → "网络未连接" feedback, 已连接 idle/music → "在的" prompt then
+    // listen, 播报 → abort and re-listen). Only ACTION_DOWN (1) triggers; repeat
+    // (2)/up (0) are ignored so one press = one wake. Runs on the JNI/UI thread,
+    // so the wake is posted to the event-loop thread (single state owner).
+    //
+    // The volume buttons drive the software playback volume (0-100, same value
+    // as the web slider / volume.* MCP tools). Both ACTION_DOWN (1) and
+    // ACTION_REPEAT (2) step it, so holding a key ramps the volume continuously.
+    // SetVolume is already called from several threads (HTTP, MCP, AEC calib),
+    // so calling it here from the UI thread is consistent.
     void ReportKeyEvent(int key_code, int scan_code, int action, int64_t time_ms) {
         key_monitor_.Report(key_code, scan_code, action, time_ms);
+        if (action == 1 && scan_code == kOkKeyScanCode) {
+            PostEvent({AppEvent::kOkKey});
+        }
+        if (action == 1 || action == 2) {
+            const bool vol_up = scan_code == kVolUpScanCode || key_code == kVolUpKeyCode;
+            const bool vol_down = scan_code == kVolDownScanCode || key_code == kVolDownKeyCode;
+            if (vol_up || vol_down) {
+                int vol = audio_ ? audio_->Volume() : 50;
+                vol += vol_up ? kVolumeKeyStep : -kVolumeKeyStep;
+                if (vol < 0) vol = 0;
+                if (vol > 100) vol = 100;
+                if (audio_) {
+                    audio_->SetVolume(vol);
+                }
+            }
+        }
     }
 
     // The currently running App instance (owned by the JNI engine thread), used
@@ -130,7 +174,7 @@ private:
     void KeyboardLoop();
     void OnMediaState(IMediaPlayer::PlayerState ps);
     // A device-side wake prompt finished playing (or was skipped). Starts the
-    // deferred session start (idle/music wake) or resolves the connecting wake.
+    // deferred session start (idle/music wake).
     void HandlePromptDone();
     // Fired on natural track end (decode thread): notify the server
     // (music.finished) so it can decide the next track / continue talking.
@@ -166,12 +210,12 @@ private:
     }
 
     // Map a device state onto the LED scene (mcp/led.h). The LED is a visual
-    // mirror of the device state: idle (dim), connecting, listening/speaking
+    // mirror of the device state: not_connected, idle (dim), listening/speaking
     // (level-driven brightness), music, prompting (wake prompt).
     LedScene LedSceneOf(DeviceState s) const {
         switch (s) {
             case DeviceState::kIdle: return LedScene::kIdle;
-            case DeviceState::kConnecting: return LedScene::kConnecting;
+            case DeviceState::kNotConnected: return LedScene::kNotConnected;
             case DeviceState::kListening: return LedScene::kListening;
             case DeviceState::kSpeaking: return LedScene::kSpeaking;
             case DeviceState::kMusic: return LedScene::kMusic;
@@ -242,14 +286,13 @@ private:
     // e.g. the server speaks over a track that was playing).
     bool music_paused_by_tts_ = false;
 
-    // Wake prompt sequencing. Both are event-loop owned:
+    // Wake prompt sequencing (event-loop owned):
     //  - wake_prompt_pending_: the wake fired in kIdle/kMusic and the prompt
     //    ("在的") is playing in kPrompting; HandleStartListening runs when it
-    //    finishes (kPromptDone).
-    //  - wake_pending_connect_: the wake fired while (re)connecting; the prompt
-    //    ("网络正在连接") plays in place and the session starts once connected.
+    //    finishes (kPromptDone). A wake in kNotConnected plays the "网络未连接"
+    //    feedback prompt WITHOUT setting this flag (no session follows), so its
+    //    kPromptDone callback is a no-op.
     bool wake_prompt_pending_ = false;
-    bool wake_pending_connect_ = false;
 
     // Steady-clock ms of the last local VAD "speaking" detection (written on
     // the audio-capture thread). The event loop uses it to end a wake-over-
