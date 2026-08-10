@@ -36,9 +36,10 @@ third_party/local-prefix/
 third_party/alsa-prefix/
 
 # Model files are large; download via scripts/fetch_models.sh
-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/*.onnx
-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/tokens.txt
-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/test_wavs/
+models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/*.onnx
+models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/tokens.txt
+models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/test_wavs/
+models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/en.phone
 models/silero_vad.onnx
 third_party/libmad-src/
 third_party/mad-android/

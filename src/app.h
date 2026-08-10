@@ -308,11 +308,6 @@ private:
     // Steady-clock ms of the last music.playing heartbeat sent to the server.
     int64_t last_music_beat_ms_ = 0;
 
-    // Audio-thread-only: consecutive silent idle frames since the last speech
-    // burst; used to decide when to reset the wake-word detector (see
-    // AudioCaptureHandler).
-    int idle_silent_frames_ = 0;
-
     // Debug mic PCM dump (16k mono WAV). Written from the audio capture thread
     // only; header is patched with the real data size on close. The raw dump
     // holds the pre-AEC capture for comparison against the processed signal.

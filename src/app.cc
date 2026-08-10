@@ -22,12 +22,6 @@
 namespace xzcli {
 
 namespace {
-// After this many consecutive silent frames in the idle state (60 ms each)
-// we reset the wake-word detector. While the neural KWS is gated by the VAD we
-// don't feed silence to it, so resetting here both clears stale decoder state
-// (avoiding false triggers) and prevents any feature backlog from building up.
-constexpr int kKwsResetAfterSilentFrames = 15;  // ~0.9 s
-
 // Max mic PCM buffered for upload (whole frames only). Real-time audio is
 // dropped oldest-first instead of blocking the capture path (ESP32 behaviour).
 constexpr size_t kMaxPcmQueueSamples = 16000 * 10;  // ~10 s of backlog
@@ -601,6 +595,24 @@ void App::HandleServerJson(const cJSON* root) {
                 // were actually speaking - a music.play during TTS already moved
                 // us to kMusic, so a late tts:stop must not disturb the music.
                 if (State() == DeviceState::kSpeaking) {
+                    // The speaker is no longer playing TTS, so the AEC render
+                    // reference must be dropped too. If it lingered (up to the
+                    // aec_render_delay_ms reserve), FeedAecRender would keep
+                    // feeding "ghost" far-end samples that the echo canceller
+                    // thinks are still playing, and it would suppress the
+                    // near-end speech that follows (measured on the R1: the ~1.5
+                    // s after TTS ended showed the mic output collapsed to
+                    // -75 dB). Flush the playback queue to match.
+                    {
+                        std::lock_guard<std::mutex> lock(render_mutex_);
+                        render_queue_.clear();
+                    }
+                    if (aec_) {
+                        aec_->Reset();
+                    }
+                    if (audio_) {
+                        audio_->FlushPlayback();
+                    }
                     if (music_paused_by_tts_) {
                         // The track the TTS interrupted resumes.
                         music_paused_by_tts_ = false;
@@ -800,11 +812,6 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         return;
     }
 
-    // Feed the delayed AEC render reference first (aligned with the speaker echo),
-    // then process the capture. Both run on this capture thread, serializing the
-    // non-thread-safe WebRTC APM (the old cross-thread calls caused chopping).
-    FeedAecRender();
-
     // Debug: append the (echo-cancelled) mic PCM to the WAV dump, and the raw
     // pre-AEC capture to the raw dump for comparison.
     if (dump_raw_wav_ != nullptr) {
@@ -828,9 +835,18 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     }
 
     if (aec_) {
-        for (size_t off = 0; off + aec_->frame_samples() <= buf.size();
-             off += aec_->frame_samples()) {
-            aec_->ProcessCapture(buf.data() + off, aec_->frame_samples());
+        // WebRTC APM (AEC3/NS) processes 10 ms blocks. The capture callback
+        // delivers one 60 ms frame = 6 internal blocks; feed the delayed render
+        // reference once per internal block (1:1 with ProcessCapture) so the
+        // echo canceller sees a render frame for every capture frame. Feeding
+        // render once per 60 ms callback (1 render : 6 capture) misaligns the
+        // AEC3 adaptive filter and it suppresses the near-end speech (the user
+        // becomes inaudible / choppy). Both run on this capture thread,
+        // serializing the non-thread-safe APM.
+        const size_t fs = aec_->frame_samples();
+        for (size_t off = 0; off + fs <= buf.size(); off += fs) {
+            FeedAecRender();
+            aec_->ProcessCapture(buf.data() + off, fs);
         }
     }
 
@@ -891,40 +907,19 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         last_speech_ms_.store(NowMs());
     }
 
-    // Idle / not_connected / music / speaking: wake-word only, gated by the
-    // VAD. The neural KWS is only fed while speech is present, which is where
-    // almost all of its CPU cost goes; during silence we skip it entirely. We
-    // do NOT manually Reset() the KWS on silence: the sherpa-onnx keyword
-    // spotter re-arms itself automatically after ~1.5s of silence following a
-    // detection (it tracks trailing blanks). A manual reset here would break
-    // the re-arm and the device could only ever wake once (the second wake word
-    // is never detected). kNotConnected is included so a wake word said while
-    // the server is unreachable still plays the "网络未连接" feedback prompt
-    // (the session cannot start, but the device acknowledges).
+    // Idle / not_connected / music / speaking: wake-word detection. The KWS is
+    // fed UNCONDITIONALLY on every capture frame (no VAD gate): gating on the
+    // local VAD delayed the feed until VAD "speaking" was true, which cut off
+    // the first ~100-200 ms of the wake word and made detection unreliable.
+    // With the gate removed the spotter sees the whole utterance. We do NOT
+    // manually Reset() the KWS: the sherpa-onnx keyword spotter re-arms itself
+    // automatically after ~1.5s of silence following a detection (it tracks
+    // trailing blanks), so a manual reset would break the re-arm and the device
+    // could only ever wake once.
     if (wake_word_enabled_ &&
         (State() == DeviceState::kIdle || State() == DeviceState::kNotConnected ||
          State() == DeviceState::kMusic || State() == DeviceState::kSpeaking)) {
-        // Speaking feeds the KWS unconditionally: the assistant's TTS keeps the
-        // speaker busy and the user may say the wake word at any moment to
-        // interrupt, so the VAD gate would risk missing it (wake priority first).
-        // Music without AEC is the same (its echo fools the VAD into "no
-        // speech", so a gate would starve the detector). With AEC on, the music
-        // echo is cancelled, so the VAD gate below is reliable and the KWS only
-        // runs on real speech (CPU-friendly).
-        const bool kws_unconditional =
-            State() == DeviceState::kSpeaking ||
-            (State() == DeviceState::kMusic && !config_.use_aec);
-        if (kws_unconditional) {
-            wake_word_->Feed(buf.data(), buf.size());
-            idle_silent_frames_ = 0;
-        } else if (vad_.speaking()) {
-            wake_word_->Feed(buf.data(), buf.size());
-            idle_silent_frames_ = 0;
-        } else if (++idle_silent_frames_ > kKwsResetAfterSilentFrames) {
-            // Reset the VAD-side silence counter only; the KWS stream is left
-            // alone so its internal trailing-blank re-arm can fire naturally.
-            idle_silent_frames_ = 0;
-        }
+        wake_word_->Feed(buf.data(), buf.size());
     }
 }
 

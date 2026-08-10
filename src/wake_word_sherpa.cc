@@ -3,10 +3,32 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "sherpa-onnx/c-api/c-api.h"
 
 namespace xzcli {
+
+namespace {
+
+// Resolve the model file name to use for this KWS model. The 2024 wenetspeech
+// model ships `*-epoch-12-avg-2-chunk-16-left-64{,.int8}.onnx`; the 2025
+// zh-en model ships `*-epoch-13-avg-2-chunk-{8,16}-left-64{,.int8}.onnx`.
+// Probe candidates in order and return the first existing file.
+std::string PickModelFile(const std::string& model_dir,
+                          const std::vector<std::string>& candidates) {
+    for (const auto& name : candidates) {
+        const std::string path = model_dir + "/" + name;
+        FILE* f = std::fopen(path.c_str(), "rb");
+        if (f != nullptr) {
+            std::fclose(f);
+            return path;
+        }
+    }
+    return model_dir + "/" + candidates.front();
+}
+
+}  // namespace
 
 // Convert a Chinese (or plain-text) wake word to the pinyin token format used
 // by the wenetspeech zipformer KWS model: space-separated pinyin phones plus
@@ -68,9 +90,26 @@ public:
     bool Init(const std::string& model_path, int sample_rate,
               const std::vector<std::string>& keywords = {"你好小智"}) override {
         sample_rate_ = sample_rate;
-        std::string enc = model_path + "/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx";
-        std::string dec = model_path + "/decoder-epoch-12-avg-2-chunk-16-left-64.onnx";
-        std::string join = model_path + "/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx";
+        // Probe for the newest model layout first (2025 zh-en: epoch-13).
+        // Prefer chunk-16 (320 ms latency, higher accuracy) over chunk-8
+        // (160 ms), then fall back to the 2024 wenetspeech (epoch-12,
+        // chunk-16). The int8 encoder/joiner + fp32 decoder combo is used when
+        // available (sherpa's recommended mix for KWS).
+        const std::string enc = PickModelFile(
+            model_path,
+            {"encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+             "encoder-epoch-13-avg-2-chunk-8-left-64.int8.onnx",
+             "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"});
+        const std::string dec = PickModelFile(
+            model_path,
+            {"decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+             "decoder-epoch-13-avg-2-chunk-8-left-64.onnx",
+             "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"});
+        const std::string join = PickModelFile(
+            model_path,
+            {"joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+             "joiner-epoch-13-avg-2-chunk-8-left-64.int8.onnx",
+             "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"});
         std::string tokens = model_path + "/tokens.txt";
 
         SherpaOnnxKeywordSpotterConfig config;

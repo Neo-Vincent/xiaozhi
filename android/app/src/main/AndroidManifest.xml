@@ -4,10 +4,14 @@
     android:versionCode="1"
     android:versionName="1.0">
 
+    <uses-sdk android:minSdkVersion="22" android:targetSdkVersion="36" />
+
     <!-- Network access for WebSocket to the xiaozhi server -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Microphone for capture -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Foreground service (Android 8+/14+ requirement) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Bluetooth control (bt.* MCP tools: pairing / scan / discoverable) -->
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
@@ -38,7 +42,8 @@
         <service
             android:name=".XzService"
             android:exported="false"
-            android:stopWithTask="false" />
+            android:stopWithTask="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- Auto-start after boot and after an app upgrade (replace). -->
         <receiver

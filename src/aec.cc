@@ -47,7 +47,14 @@ bool Aec::Init(int sample_rate, int frame_duration_ms, bool enable_aec) {
     AudioProcessing::Config config = apm->GetConfig();
     config.pipeline.maximum_internal_processing_rate = 48000;
     config.echo_canceller.enabled = enable_aec;    // AEC3 (or off: NS-only)
-    config.echo_canceller.mobile_mode = false;     // full AEC3 (not AECM)
+    // mobile_mode = AECM instead of full AEC3. AECM is tuned for mobile/speaker
+    // devices and is far more conservative about suppressing the near-end speech
+    // during double-talk (speaker playing + user talking simultaneously).
+    // Measured on the R1: with full AEC3, loud near-end frames lost ~3.5 dB on
+    // average (and occasional -15..-46 dB transient collapses); with AECM the
+    // same frames are preserved with 0.0 dB average loss. R1's echo path delay
+    // (~670 ms) also exceeds AEC3's comfort zone; AECM tracks it better.
+    config.echo_canceller.mobile_mode = true;      // AECM (not full AEC3)
     config.echo_canceller.export_linear_aec_output = false;
     config.high_pass_filter.enabled = true;
     // NOTE: gain_controller1 (AGC) is DISABLED. Its kFixedDigital mode applies a
@@ -58,10 +65,17 @@ bool Aec::Init(int sample_rate, int frame_duration_ms, bool enable_aec) {
     // (and hence the KWS input) acoustically intact.
     config.gain_controller1.enabled = false;
     config.noise_suppression.enabled = true;
+    // kLow (not kModerate): the R1's far-field mic has low SNR, and WebRTC's
+    // moderate NS measurably suppressed near-end speech by ~15 dB (WAV dump
+    // comparison: raw+18 dB gain was -26 dB but the NS output was -42 dB).
+    // kLow cleans the noise floor without eating the speaker's voice.
     config.noise_suppression.level =
-        AudioProcessing::Config::NoiseSuppression::kModerate;
+        AudioProcessing::Config::NoiseSuppression::kLow;
     config.voice_detection.enabled = false;
-    config.transient_suppression.enabled = true;
+    // Transient suppression off: it targets keyboard-tap / click-like bursts
+    // (none on the R1), and with the weak far-field mic it can mis-process the
+    // onset of near-end speech. AEC3's own echo path does not need it.
+    config.transient_suppression.enabled = false;
     apm->ApplyConfig(config);
 
     StreamConfig input(sample_rate_, 1);
@@ -97,6 +111,14 @@ void Aec::ProcessCapture(int16_t* data, size_t samples) {
     auto* apm = static_cast<AudioProcessing*>(apm_);
     StreamConfig sc(sample_rate_, 1);
     apm->ProcessStream(data, sc, sc, data);
+}
+
+void Aec::Reset() {
+    if (apm_ == nullptr) {
+        return;
+    }
+    auto* apm = static_cast<AudioProcessing*>(apm_);
+    apm->Initialize();
 }
 
 }  // namespace xzcli

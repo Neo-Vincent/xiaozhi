@@ -108,5 +108,5 @@ if(SHERPA_LIBRARY AND SHERPA_INCLUDE_DIR)
         ${SHERPA_INCLUDE_DIR})
     target_link_libraries(wake_word_test PRIVATE ${SHERPA_LIBRARY})
     add_test(NAME wake_word_test COMMAND wake_word_test
-        ${CMAKE_CURRENT_SOURCE_DIR}/../models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20)
 endif()

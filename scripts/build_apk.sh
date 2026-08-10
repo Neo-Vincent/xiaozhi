@@ -17,8 +17,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NDK="${ANDROID_NDK:-${ANDROID_NDK_HOME:-}}"
 BT="${ANDROID_BUILD_TOOLS:-/home/neo/android-14}"
 ANDROID_JAR="${ANDROID_PLATFORM_JAR:-/home/neo/android-5.1.1/android.jar}"
-ABI=armeabi-v7a
-API=22
+ABI="${XZ_ABI:-armeabi-v7a}"     # override with XZ_ABI=arm64-v8a
+API="${XZ_API:-22}"              # override with XZ_API=22..36 (d8 --min-api)
 
 APP="$ROOT/android/app"
 OUT="$ROOT/android/out"
@@ -73,6 +73,24 @@ MINIMP3_INC="$ROOT/third_party/minimp3"
 
 # minimp3 is a single header (third_party/minimp3/minimp3.h) - no build needed.
 
+# Toolchain file matching the requested ABI.
+case "$ABI" in
+    armeabi-v7a) TOOLCHAIN_FILE="$ROOT/cmake/android-armv7.toolchain.cmake" ;;
+    arm64-v8a)   TOOLCHAIN_FILE="$ROOT/cmake/android-arm64.toolchain.cmake" ;;
+    *) echo "ERROR: unsupported ABI $ABI"; exit 1 ;;
+esac
+
+# foregroundServiceType (API 29+) is required on targetSdk 34+, but the API-22
+# android.jar (R1) does not know the attribute. Keep it in the committed
+# manifest for arm64/API>=29 builds; strip it when compiling against an old jar.
+MF="$APP/src/main/AndroidManifest.xml"
+MF_TMP="$APP/src/main/AndroidManifest.xml.gen"
+cp "$MF" "$MF_TMP"
+if [ "$API" -lt 29 ]; then
+    sed -i 's/android:foregroundServiceType="[^"]*"//' "$MF_TMP"
+fi
+trap 'rm -f "$MF_TMP"' EXIT
+
 rm -rf "$OUT"
 mkdir -p "$LIB_OUT" "$OUT/dex" "$OUT/classes" "$OUT/res"
 CMAKE_OUT="$ROOT/android/build-cmake"
@@ -83,7 +101,7 @@ CMAKE_OUT="$ROOT/android/build-cmake"
 echo "[apk] building libxiaozhi.so ($ABI)..."
 rm -rf "$CMAKE_OUT"
 cmake -S "$ROOT/android" -B "$CMAKE_OUT" \
-    -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/android-armv7.toolchain.cmake" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
     -DANDROID_NDK="$NDK" \
     -DANDROID_ABI="$ABI" \
     -DANDROID_PLATFORM="android-$API" \
@@ -108,7 +126,10 @@ cp "$CMAKE_OUT/libxiaozhi.so" "$LIB_OUT/"
 cp "$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-c-api.so" "$LIB_OUT/"
 cp "$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-cxx-api.so" "$LIB_OUT/"
 cp "$ROOT/third_party/sherpa-android/$ABI/libonnxruntime.so" "$LIB_OUT/"
-cp "$TOOLCHAIN/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so" "$LIB_OUT/"
+# libc++_shared: aarch64 keeps the arm64 tripled lib path; armv7 the old one.
+CXX_TRIPLET="arm-linux-androideabi"
+[ "$ABI" = "arm64-v8a" ] && CXX_TRIPLET="aarch64-linux-android"
+cp "$TOOLCHAIN/sysroot/usr/lib/$CXX_TRIPLET/libc++_shared.so" "$LIB_OUT/"
 
 # ---------------------------------------------------------------------------
 # 1b. Package bundled assets: wake-word model + VAD model + wake prompts +
@@ -119,14 +140,14 @@ echo "[apk] packaging assets (models + prompts + config)..."
 ASSETS="$APP/src/main/assets"
 rm -rf "$ASSETS"
 mkdir -p "$ASSETS/models" "$ASSETS/prompts"
-if [ ! -d "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" ] \
+if [ ! -d "$ROOT/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20" ] \
     || [ ! -f "$ROOT/models/silero_vad.onnx" ]; then
     echo "ERROR: models missing; run scripts/fetch_models.sh first"
     exit 1
 fi
-cp -r "$ROOT/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01" "$ASSETS/models/"
+cp -r "$ROOT/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20" "$ASSETS/models/"
 # test_wavs are not needed at runtime; drop them to keep the APK small.
-rm -rf "$ASSETS/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/test_wavs"
+rm -rf "$ASSETS/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/test_wavs"
 cp "$ROOT/models/silero_vad.onnx" "$ASSETS/models/"
 # Device-side wake prompts ("在的" / "网络未连接"), 16k mono WAV.
 cp "$ROOT"/prompts/*.wav "$ASSETS/prompts/"
@@ -156,7 +177,7 @@ echo "[apk] compiling resources..."
 aapt2 compile --dir "$APP/src/main/res" -o "$OUT/res/"
 aapt2 link -o "$OUT/base.apk" \
     -I "$ANDROID_JAR" \
-    --manifest "$APP/src/main/AndroidManifest.xml" \
+    --manifest "$MF_TMP" \
     -A "$ASSETS" \
     "$OUT/res/"*.flat \
     --java "$OUT/classes" \
@@ -173,7 +194,7 @@ javac -source 7 -target 7 -bootclasspath "$ANDROID_JAR" \
     $(find "$APP/src/main/java" -name "*.java")
 
 echo "[apk] dexing..."
-d8 --release --min-api 22 --lib "$ANDROID_JAR" \
+d8 --release --min-api $API --lib "$ANDROID_JAR" \
     --output "$OUT/dex" \
     $(find "$OUT/classes" -name "*.class")
 

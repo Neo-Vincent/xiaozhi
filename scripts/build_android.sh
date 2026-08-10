@@ -17,8 +17,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ABI="armeabi-v7a"
-API=22
+ABI="${XZ_ABI:-armeabi-v7a}"     # override with XZ_ABI=arm64-v8a
+API="${XZ_API:-22}"              # override with XZ_API=22..35
 NDK="${ANDROID_NDK:-${ANDROID_NDK_HOME:-}}"
 ADB="${ADB:-adb}"
 R1_IP="${R1_IP:-192.168.9.237:5555}"
@@ -28,6 +28,10 @@ usage() {
     echo "  -a <ndk>   Android NDK path (default: \$ANDROID_NDK)"
     echo "  -d <dev>   adb device (default: 192.168.9.237:5555)"
     echo "  -h         help"
+    echo
+    echo "Environment overrides:"
+    echo "  XZ_ABI     target ABI (armeabi-v7a | arm64-v8a), default armeabi-v7a"
+    echo "  XZ_API     Android API level, default 22"
     exit 0
 }
 
@@ -52,8 +56,30 @@ if [ ! -d "$TOOLCHAIN" ]; then
     exit 1
 fi
 export PATH="$TOOLCHAIN/bin:$PATH"
-CC="$TOOLCHAIN/bin/armv7a-linux-androideabi${API}-clang"
-CXX="$TOOLCHAIN/bin/armv7a-linux-androideabi${API}-clang++"
+
+# Map ABI -> compiler triplet / host string / toolchain file.
+case "$ABI" in
+    armeabi-v7a)
+        TRIPLET="armv7a-linux-androideabi"
+        CONFIG_HOST="armv7a-linux-androideabi"
+        MESON_CPU="armv7"
+        MESON_CPU_FAMILY="arm"
+        TOOLCHAIN_FILE="$ROOT/cmake/android-armv7.toolchain.cmake"
+        ;;
+    arm64-v8a)
+        TRIPLET="aarch64-linux-android"
+        CONFIG_HOST="aarch64-linux-android"
+        MESON_CPU="aarch64"
+        MESON_CPU_FAMILY="aarch64"
+        TOOLCHAIN_FILE="$ROOT/cmake/android-arm64.toolchain.cmake"
+        ;;
+    *)
+        echo "ERROR: unsupported ABI $ABI (use armeabi-v7a or arm64-v8a)"
+        exit 1
+        ;;
+esac
+CC="$TOOLCHAIN/bin/${TRIPLET}${API}-clang"
+CXX="$TOOLCHAIN/bin/${TRIPLET}${API}-clang++"
 
 mkdir -p "$ROOT/third_party"
 
@@ -92,10 +118,14 @@ if [ ! -f "$OPUS_PREFIX/lib/libopus.a" ]; then
     fi
     cd "$OPUS_SRC"
     make distclean >/dev/null 2>&1 || true
-    ./configure --host=armv7a-linux-androideabi \
+    CFLAGS="-O2"
+    if [ "$ABI" = "armeabi-v7a" ]; then
+        CFLAGS="-O2 -mfpu=neon -mfloat-abi=softfp"
+    fi
+    ./configure --host="$CONFIG_HOST" \
         --prefix="$OPUS_PREFIX" --disable-shared --enable-static \
         CC="$CC" CXX="$CXX" \
-        CFLAGS="-O2 -mfpu=neon -mfloat-abi=softfp" \
+        CFLAGS="$CFLAGS" \
         LDFLAGS="-static-libstdc++"
     make -j"$(nproc)" && make install
 fi
@@ -114,6 +144,13 @@ if [ ! -f "$WAP_PREFIX/lib/libwebrtc-audio-processing-1.a" ]; then
     fi
     WAP_BUILD="$ROOT/third_party/webrtc-apm-android-build"
     rm -rf "$WAP_BUILD" && mkdir -p "$WAP_BUILD"
+    # NDK r27c bionic headers already declare fseeko/ftello even for API<24,
+    # so the compat shim conflicts on aarch64 (and is unnecessary there).
+    # armv7 keeps it for API<24 builds on older bionic.
+    WAP_ARGS="-D_FILE_OFFSET_BITS=64 -D_LARGEFILE64_SOURCE -D_GNU_SOURCE"
+    if [ "$ABI" = "armeabi-v7a" ]; then
+        WAP_ARGS="$WAP_ARGS -include ${ROOT}/cmake/compat_fseeko.h"
+    fi
     cat > /tmp/wap-cross.ini <<EOF
 [binaries]
 c = '${CC}'
@@ -123,13 +160,13 @@ strip = '${TOOLCHAIN}/bin/llvm-strip'
 llvm-config = '${TOOLCHAIN}/bin/llvm-config'
 
 [built-in options]
-c_args = ['-D_FILE_OFFSET_BITS=64', '-D_LARGEFILE64_SOURCE', '-D_GNU_SOURCE', '-include', '${ROOT}/cmake/compat_fseeko.h']
-cpp_args = ['-D_FILE_OFFSET_BITS=64', '-D_LARGEFILE64_SOURCE', '-D_GNU_SOURCE', '-include', '${ROOT}/cmake/compat_fseeko.h']
+c_args = ['${WAP_ARGS// /', '}']
+cpp_args = ['${WAP_ARGS// /', '}']
 
 [host_machine]
 system = 'android'
-cpu_family = 'arm'
-cpu = 'armv7'
+cpu_family = '${MESON_CPU_FAMILY}'
+cpu = '${MESON_CPU}'
 endian = 'little'
 EOF
     meson setup "$WAP_BUILD" "$WAP_SRC" \
@@ -149,23 +186,28 @@ fi
 #    - C API from v1.12.21 (has SherpaOnnxCreateKeywordSpotter)
 # ---------------------------------------------------------------------------
 SHERPA_LIBDIR="$ROOT/third_party/sherpa-android/$ABI"
-SHERPA_LIBDIR_EXPECTED="10739204"   # v1.9.15 libonnxruntime.so size
+# armv7 targets Android 5.1: needs onnxruntime v1.9.15 (legacy DT_HASH for the
+# old linker) + c-api v1.12.21. arm64 runs modern Android: plain v1.12.21.
 if [ ! -f "$SHERPA_LIBDIR/libsherpa-onnx-c-api.so" ] || \
-   [ "$(stat -c%s "$SHERPA_LIBDIR/libonnxruntime.so" 2>/dev/null)" != "$SHERPA_LIBDIR_EXPECTED" ]; then
-    echo "[android] fetching sherpa-onnx libs (onnx v1.9.15 + c-api v1.12.21)..."
+   [ ! -f "$SHERPA_LIBDIR/libonnxruntime.so" ]; then
+    echo "[android] fetching sherpa-onnx v1.12.21 android libs ($ABI)..."
     mkdir -p "$SHERPA_LIBDIR"
-    curl -L -o /tmp/sherpa-old.tar.bz2 \
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.9.15/sherpa-onnx-v1.9.15-android.tar.bz2"
-    rm -rf /tmp/sherpa-old && mkdir -p /tmp/sherpa-old
-    tar xjf /tmp/sherpa-old.tar.bz2 -C /tmp/sherpa-old
-    cp /tmp/sherpa-old/jniLibs/$ABI/libonnxruntime.so "$SHERPA_LIBDIR/"
-
     curl -L -o /tmp/sherpa-112.tar.bz2 \
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.21/sherpa-onnx-v1.12.21-android.tar.bz2"
     rm -rf /tmp/sherpa-112 && mkdir -p /tmp/sherpa-112
     tar xjf /tmp/sherpa-112.tar.bz2 -C /tmp/sherpa-112
     cp /tmp/sherpa-112/jniLibs/$ABI/libsherpa-onnx-c-api.so "$SHERPA_LIBDIR/"
     cp /tmp/sherpa-112/jniLibs/$ABI/libsherpa-onnx-cxx-api.so "$SHERPA_LIBDIR/"
+    cp /tmp/sherpa-112/jniLibs/$ABI/libonnxruntime.so "$SHERPA_LIBDIR/"
+fi
+if [ "$ABI" = "armeabi-v7a" ] && \
+   [ "$(stat -c%s "$SHERPA_LIBDIR/libonnxruntime.so" 2>/dev/null)" != "10739204" ]; then
+    echo "[android] armv7: swapping onnxruntime to v1.9.15 (legacy DT_HASH)..."
+    curl -L -o /tmp/sherpa-old.tar.bz2 \
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.9.15/sherpa-onnx-v1.9.15-android.tar.bz2"
+    rm -rf /tmp/sherpa-old && mkdir -p /tmp/sherpa-old
+    tar xjf /tmp/sherpa-old.tar.bz2 -C /tmp/sherpa-old
+    cp /tmp/sherpa-old/jniLibs/$ABI/libonnxruntime.so "$SHERPA_LIBDIR/"
 fi
 
 # ---------------------------------------------------------------------------
@@ -173,7 +215,7 @@ fi
 # ---------------------------------------------------------------------------
 echo "[android] configuring xiaozhi_cli..."
 cmake -B "$ROOT/build-android" \
-    -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/android-armv7.toolchain.cmake" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
     -DANDROID_NDK="$NDK" \
     -DANDROID_ABI="$ABI" \
     -DANDROID_PLATFORM="android-$API" \

@@ -80,7 +80,7 @@ void EngineMain(std::string config_path, int http_port) {
             dir = dir.substr(0, slash);
         }
         cfg.vad_model = dir + "/models/silero_vad.onnx";
-        cfg.wake_word_model = dir + "/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01";
+        cfg.wake_word_model = dir + "/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20";
         cfg.prompt_dir = dir + "/prompts";
     }
     {

@@ -43,6 +43,12 @@ public:
     // an output frame is ready.
     void ProcessCapture(int16_t* data, size_t samples);
 
+    // Reset the internal APM state (delay estimation, adaptive filter, NS
+    // buffers) while keeping the configuration. Call when the render reference
+    // is dropped (e.g. TTS ended): without it the echo canceller keeps the
+    // old far-end path and suppresses near-end speech that follows.
+    void Reset();
+
     bool initialized() const { return initialized_; }
     int frame_samples() const { return frame_samples_; }
     // True when the full AEC3 echo canceller is active (vs noise-suppression
