@@ -61,6 +61,18 @@ struct Config {
     bool use_keyboard = true;  // false when embedded (Android app, no console)
     int log_level = 2;         // 0=error 1=warn 2=info 3=debug (default info;
                                // debug emits per-frame logs, keep off on the R1)
+
+    // AP provisioning mode (open hotspot). When the engine can't reach the
+    // server and the system has no saved WiFi network, it turns the radio into
+    // an open access point (ap_ssid) so the phone can open the local HTTP
+    // config page, enter the target SSID/password and switch to STA mode.
+    bool ap_provision = true;  // enable the open-hotspot provisioning mode
+    int ap_provision_timeout = 600;  // s: keep the hotspot up before backing off
+    std::string ap_ssid = "XiaozhiR1";  // open hotspot SSID (no password)
+    // Target network entered from the config page (persisted so the engine can
+    // re-apply it / show it on the page; the system store holds the real copy).
+    std::string wifi_ssid;
+    std::string wifi_password;
 };
 
 // Loads config from a JSON config file into cfg. Returns true if a file was

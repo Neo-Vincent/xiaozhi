@@ -28,6 +28,10 @@ public class XzService extends Service {
         // receiver + resolves the JNI bridge) before the engine starts, so the
         // native bt.* MCP tools can reach BluetoothAdapter.
         BluetoothBridge.init(this);
+        // Initialise the WiFi bridge (caches WifiManager + resolves the JNI
+        // bridge) so the engine's AP provisioning mode and the config page's
+        // WiFi form can reach WifiManager.
+        WifiBridge.init(this);
         // Auto-start the engine — no manual "start" button needed.
         XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
         startForegroundCompat();
@@ -39,6 +43,7 @@ public class XzService extends Service {
         if (!XzNative.isRunning()) {
             AssetExtractor.extract(this);
             BluetoothBridge.init(this);
+            WifiBridge.init(this);
             XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
         }
         return START_STICKY;

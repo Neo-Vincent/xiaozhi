@@ -170,6 +170,56 @@ adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. \
 > 需要服务器支持该文本入口（把 `state=detect` 的 `text` 当用户语音处理）。若命中服务器
 > `wakeup_words` 且 `enable_greeting:true`，则服务器只回问候语。
 
+## AP 配网（无 WiFi 时通过开放热点配置）
+
+R1 无屏幕，首次开机（或断网）时若系统**没有任何已保存的 WiFi 网络**，引擎会自动进入
+**配网模式**：把 WiFi 射频切为**开放热点** `XiaozhiR1`（无密码），手机连上热点后浏览器打开
+`http://192.168.43.1:8080`（复用上述 HTTP 配置页），在新增的「WiFi 配网」区输入目标
+SSID/密码 →「保存并连接 WiFi」→ R1 通过 `WifiManager.addNetwork + enableNetwork`
+（**无需 root**，Android 5.1 自动持久化）切到 STA 客户端模式，热点自动关闭，引擎自动重连
+小智服务器。
+
+**触发方式**：
+
+| 方式 | 说明 |
+|------|------|
+| 自动 | 启动/断线后约 20s 仍在 `kNotConnected` 且无已保存网络 → 自动开热点；窗口期默认 600s（`ap_provision_timeout`），到期未连上自动关闭，避免反复开关 |
+| 手动 | `kNotConnected` 时按 OK 键（或唤醒词）→ 直接开热点 |
+| 网页 | 配置页「开启配网热点」按钮（需已能访问配置页时才可用） |
+
+**配置**（`config.json` / CLI 参数）：
+
+| 配置项 | CLI 参数 | 默认 | 说明 |
+|--------|---------|------|------|
+| `ap_provision` | `--no-ap-provision` 关闭 | `true` | 是否启用自动配网模式 |
+| `ap_provision_timeout` | `--ap-timeout <sec>` | `600` | 热点保持时间，超时自动关闭 |
+| `ap_ssid` | `--ap-ssid <ssid>` | `XiaozhiR1` | 开放热点名称（无密码） |
+| `wifi_ssid` / `wifi_password` | —（仅页面） | 空 | 页面保存的目标网络凭据 |
+
+**实现**（Phase A）：
+
+- **Java `WifiBridge.java`**：封装 `WifiManager`/`ConnectivityManager`，`enableAp/disableAp`
+  （反射 `setWifiApEnabled`，开放热点）、`startConnect`（`addNetwork`+`enableNetwork`，**后台线程**
+  轮询连接结果，Web 页轮询 `/api/wifi/status` 拿结果）、`hasConfiguredNetworks`、
+  `apIp()`（枚举接口，默认 `192.168.43.1`）。
+- **Native `src/wifi.{h,cc}` + `wifi_stub.cc`（host）+ `wifi_jni.cc`（Android）**：`IWifi` 接口
+  （对齐 `IBluetooth` 依赖注入），host 构建为 stub。
+- **`config_server.cc`**：配置页新增「WiFi 配网」区 + `GET /api/wifi/status`、
+  `POST /api/wifi/connect`、`POST /api/wifi/ap`。
+- **`app.cc`**：`kNotConnected` 时 `UpdateProvisioning()` 驱动自动开/关热点；连上服务器自动
+  `ExitProvisioning()`；OK 键/唤醒词在未连接态手动开热点。
+- **Manifest**：新增 `ACCESS_WIFI_STATE`、`CHANGE_WIFI_STATE`、`ACCESS_NETWORK_STATE`、
+  `CHANGE_NETWORK_STATE`。
+
+**已知限制 / 待真机验证**：
+
+- `setWifiApEnabled` 是 Android 5.1 的 @hide 反射 API，R1 的 RTL8723BS softAP 是否可用需真机
+  验证（Phase A 首要验证项）；若失败，退路是蓝牙 SPP 配网（方案 A）。
+- 热点 IP 默认 `192.168.43.1`（Android tethering 子网），运行时由 `apIp()` 枚举实际值。
+- 开放热点无密码：仅在配网临时窗口期使用，配网成功后自动关闭；介意安全性可自行改为
+  `ap_provision=false` + 手动触发。
+- 配置页的 WiFi 表单只在 `WifiBridge` 可用（Android APK）时显示；host/CLI 构建隐藏。
+
 ## 单元测试
 
 ```sh

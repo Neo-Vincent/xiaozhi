@@ -13,5 +13,10 @@
   "use_ns": true,
   "use_audio": true,
   "mic_gain": 18,
-  "aec_render_delay_ms": 670
+  "aec_render_delay_ms": 670,
+  "ap_provision": true,
+  "ap_provision_timeout": 600,
+  "ap_ssid": "XiaozhiR1",
+  "wifi_ssid": "",
+  "wifi_password": ""
 }

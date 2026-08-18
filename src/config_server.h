@@ -100,6 +100,23 @@ public:
     // caller (the App) and kept alive for the whole session.
     void SetLogStore(LogStore* store) { log_store_ = store; }
 
+    // WiFi (AP provisioning): status JSON, async connect trigger, and manual
+    // AP on/off. Wired by the application to its IWifi controller.
+    void SetWifiStatusProvider(std::function<std::string()> cb) {
+        wifi_status_provider_ = std::move(cb);
+    }
+    void SetWifiScanProvider(std::function<std::string(int)> cb) {
+        wifi_scan_provider_ = std::move(cb);
+    }
+    void SetWifiConnectCallback(std::function<std::string(const std::string&,
+                                                          const std::string&,
+                                                          bool)> cb) {
+        wifi_connect_cb_ = std::move(cb);
+    }
+    void SetWifiApCallback(std::function<bool(bool enable)> cb) {
+        wifi_ap_cb_ = std::move(cb);
+    }
+
 private:
     void HandleIndex(const HttpRequest& req, HttpResponse& res);
     void HandleGetConfig(const HttpRequest& req, HttpResponse& res);
@@ -113,6 +130,9 @@ private:
     void HandlePostAecCalib(const HttpRequest& req, HttpResponse& res);
     void HandleGetLed(const HttpRequest& req, HttpResponse& res);
     void HandlePostLed(const HttpRequest& req, HttpResponse& res);
+    void HandleWifiStatus(const HttpRequest& req, HttpResponse& res);
+    void HandlePostWifiConnect(const HttpRequest& req, HttpResponse& res);
+    void HandlePostWifiAp(const HttpRequest& req, HttpResponse& res);
     void HandleLog(const HttpRequest& req, HttpResponse& res);
     void HandleApiLog(const HttpRequest& req, HttpResponse& res);
     void HandleClearLog(const HttpRequest& req, HttpResponse& res);
@@ -133,6 +153,11 @@ private:
     std::function<int(std::string* error)> aec_calib_;
     std::function<std::string()> led_status_provider_;
     std::function<void(const LedControl&)> led_control_cb_;
+    std::function<std::string()> wifi_status_provider_;
+    std::function<std::string(int)> wifi_scan_provider_;
+    std::function<std::string(const std::string&, const std::string&, bool)>
+        wifi_connect_cb_;
+    std::function<bool(bool enable)> wifi_ap_cb_;
     LogStore* log_store_ = nullptr;
 };
 

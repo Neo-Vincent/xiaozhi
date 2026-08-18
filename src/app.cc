@@ -18,6 +18,7 @@
 #include "mcp/tools/led_tool.h"
 #include "mcp/tools/music_tool.h"
 #include "mcp/tools/volume_tool.h"
+#include "wifi.h"
 
 namespace xzcli {
 
@@ -464,6 +465,90 @@ void App::HandleDisconnected() {
     }
 }
 
+// Turns on the open-hotspot provisioning mode. Called from the event-loop
+// thread (auto trigger in UpdateProvisioning) and the HTTP thread (manual AP
+// on/off buttons on the config page), so it takes provision_mutex_.
+void App::EnterProvisioning() {
+    if (wifi_ == nullptr || !wifi_->Available()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(provision_mutex_);
+    if (ap_provision_active_) {
+        return;
+    }
+    if (!wifi_->EnableAp(config_.ap_ssid)) {
+        XZ_LOGW("[wifi] provisioning: enable AP failed");
+        return;
+    }
+    ap_provision_active_ = true;
+    ap_provision_started_ms_ = NowMs();
+    fprintf(stderr, "[wifi] provisioning hotspot \"%s\" up (open, http://%s:8080)\n",
+            config_.ap_ssid.c_str(), wifi_->ApIp().c_str());
+}
+
+// Called from the event-loop thread while not connected to drive the auto
+// provisioning window: enter it ~20 s after a fresh kNotConnected if there is
+// no saved network to connect to, and back off after ap_provision_timeout.
+void App::UpdateProvisioning() {
+    if (wifi_ == nullptr || !wifi_->Available()) {
+        return;
+    }
+    if (!config_.ap_provision) {
+        return;
+    }
+    const int64_t now = NowMs();
+    std::unique_lock<std::mutex> lock(provision_mutex_);
+    if (!ap_provision_active_) {
+        if (ap_provision_auto_blocked_) {
+            return;
+        }
+        // First consider auto-enter only after we've been in kNotConnected for
+        // a while (a reconnect to a saved network has a chance to come up).
+        if (ap_provision_consider_ms_ == 0) {
+            ap_provision_consider_ms_ = now;
+        }
+        if (now - ap_provision_consider_ms_ < 20000) {
+            return;
+        }
+        if (wifi_->HasConfiguredNetworks()) {
+            // A network is configured; the reconnect path will keep trying it.
+            return;
+        }
+        ap_provision_consider_ms_ = 0;
+        lock.unlock();
+        EnterProvisioning();
+        return;
+    }
+    // Active: back off after the configured window if nothing connected.
+    const int timeout_ms = config_.ap_provision_timeout * 1000;
+    if (timeout_ms > 0 && now - ap_provision_started_ms_ >= timeout_ms) {
+        fprintf(stderr, "[wifi] provisioning window (%d s) expired; hotspot off\n",
+                config_.ap_provision_timeout);
+        ap_provision_auto_blocked_ = true;
+        lock.unlock();
+        ExitProvisioning();
+    }
+}
+
+// Turns off the provisioning hotspot. Called when the device connects to the
+// server (a network came up) or when the user disables it via the web UI.
+void App::ExitProvisioning() {
+    if (wifi_ == nullptr || !wifi_->Available()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(provision_mutex_);
+    if (!ap_provision_active_) {
+        return;
+    }
+    if (wifi_->DisableAp()) {
+        fprintf(stderr, "[wifi] provisioning hotspot off\n");
+    } else {
+        XZ_LOGW("[wifi] provisioning: disable AP failed");
+    }
+    ap_provision_active_ = false;
+    ap_provision_started_ms_ = 0;
+}
+
 // Initializes the MCP server + media player (dependency injection).
 // Media player is constructed first, then injected into the MCP tools.
 void App::InitMcp() {
@@ -549,6 +634,15 @@ void App::InitMcp() {
         XZ_LOGI("[bt] controller ready: %s", bluetooth_->StatusJson().c_str());
     } else {
         XZ_LOGI("[bt] controller not available (stub)");
+    }
+
+    // WiFi controller: real WifiManager on the Android APK (AP provisioning
+    // mode + the config page's WiFi form); stub on the CLI.
+    wifi_ = CreateWifiController();
+    if (wifi_ && wifi_->Available()) {
+        XZ_LOGI("[wifi] controller ready: %s", wifi_->StatusJson().c_str());
+    } else {
+        XZ_LOGI("[wifi] controller not available (stub)");
     }
 
     // AEC calibration tool: lets the assistant (or web UI) re-calibrate the
@@ -1132,12 +1226,15 @@ void App::HandleWakeWord() {
             HandleStartListening(DefaultListeningMode());
             break;
         case DeviceState::kNotConnected:
-            // No session can start without a server link: play a feedback
-            // prompt ("网络未连接") so the user knows the device heard them.
-            // The wake is consumed (wake_prompt_pending_ stays false, so the
-            // kPromptDone callback is a no-op); the user must wake again once
-            // the connection is up.
-            if (prompt_on) {
+            // No session can start without a server link. If AP provisioning is
+            // available, a wake/OK-key here opens the provisioning hotspot so
+            // the phone can configure WiFi; otherwise play the "网络未连接"
+            // feedback prompt so the user knows the device heard them. The
+            // wake is consumed (wake_prompt_pending_ stays false, so the
+            // kPromptDone callback is a no-op).
+            if (wifi_ && wifi_->Available()) {
+                EnterProvisioning();
+            } else if (prompt_on) {
                 prompt_->Play(config_.prompt_dir + "/network.wav", "network");
             }
             break;
@@ -1354,12 +1451,21 @@ void App::EventLoop() {
         if (running_) {
             fprintf(stderr, "[app] reconnecting to %s...\n", config_.server_url.c_str());
             SetState(DeviceState::kNotConnected);
+            // AP provisioning auto-trigger (open hotspot when there is no
+            // server link and no saved network to connect to).
+            UpdateProvisioning();
             std::this_thread::sleep_for(std::chrono::seconds(3));
             if (running_ && protocol_->Connect(config_.server_url, config_.token,
                                                config_.device_id, config_.client_id,
                                                config_.protocol_version)) {
                 fprintf(stderr, "[app] reconnected\n");
                 TouchServerActivity();
+                // A network is up: leave provisioning mode (turn the hotspot
+                // off) and return to normal operation. The auto-trigger block
+                // clears here too, so a future disconnect can re-provision.
+                ExitProvisioning();
+                ap_provision_consider_ms_ = 0;
+                ap_provision_auto_blocked_ = false;
                 // Connected: kIdle (or kMusic if a track is still playing).
                 SetState(IdleOrMusic());
             }
@@ -1533,6 +1639,44 @@ int App::Run() {
                                     ctrl.has_brightness ? ctrl.brightness : 50);
                 }
             }
+        });
+        // WiFi (AP provisioning): the config page shows the hotspot/connection
+        // status, lets the phone enter the target SSID/password (async connect
+        // -> the page polls /api/wifi/status) and toggle the hotspot manually.
+        config_server_->SetWifiStatusProvider([this]() {
+            if (!wifi_) {
+                return std::string("{\"available\":false}");
+            }
+            return wifi_->StatusJson();
+        });
+        config_server_->SetWifiScanProvider([this](int timeout_ms) {
+            if (!wifi_) {
+                return std::string("{\"available\":false,\"networks\":[]}");
+            }
+            return wifi_->ScanJson(timeout_ms);
+        });
+        config_server_->SetWifiConnectCallback([this](const std::string& ssid,
+                                                      const std::string& password,
+                                                      bool hidden) {
+            if (wifi_ == nullptr || !wifi_->Available()) {
+                return std::string("wifi unavailable");
+            }
+            // Connecting to a real network: leave provisioning mode so the radio
+            // can join the target AP (the hotspot and STA mode are mutually
+            // exclusive on Android 5.1).
+            ExitProvisioning();
+            return wifi_->StartConnect(ssid, password, hidden);
+        });
+        config_server_->SetWifiApCallback([this](bool enable) {
+            if (wifi_ == nullptr || !wifi_->Available()) {
+                return false;
+            }
+            if (enable) {
+                EnterProvisioning();
+            } else {
+                ExitProvisioning();
+            }
+            return true;
         });
         if (http_server_->Start()) {
             fprintf(stderr, "[config] web UI: http://0.0.0.0:%d/\n", config_.http_port);

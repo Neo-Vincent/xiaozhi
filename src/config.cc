@@ -77,6 +77,16 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsString(v)) cfg.output_device = v->valuestring;
     v = cJSON_GetObjectItem(root, "log_level");
     if (cJSON_IsNumber(v)) cfg.log_level = v->valueint;
+    v = cJSON_GetObjectItem(root, "ap_provision");
+    if (cJSON_IsBool(v)) cfg.ap_provision = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "ap_provision_timeout");
+    if (cJSON_IsNumber(v)) cfg.ap_provision_timeout = v->valueint;
+    v = cJSON_GetObjectItem(root, "ap_ssid");
+    if (cJSON_IsString(v)) cfg.ap_ssid = v->valuestring;
+    v = cJSON_GetObjectItem(root, "wifi_ssid");
+    if (cJSON_IsString(v)) cfg.wifi_ssid = v->valuestring;
+    v = cJSON_GetObjectItem(root, "wifi_password");
+    if (cJSON_IsString(v)) cfg.wifi_password = v->valuestring;
     cJSON_Delete(root);
     return true;
 }
@@ -103,6 +113,11 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddStringToObject(root, "input_device", cfg.input_device.c_str());
     cJSON_AddStringToObject(root, "output_device", cfg.output_device.c_str());
     cJSON_AddNumberToObject(root, "log_level", cfg.log_level);
+    cJSON_AddBoolToObject(root, "ap_provision", cfg.ap_provision);
+    cJSON_AddNumberToObject(root, "ap_provision_timeout", cfg.ap_provision_timeout);
+    cJSON_AddStringToObject(root, "ap_ssid", cfg.ap_ssid.c_str());
+    cJSON_AddStringToObject(root, "wifi_ssid", cfg.wifi_ssid.c_str());
+    cJSON_AddStringToObject(root, "wifi_password", cfg.wifi_password.c_str());
     char* str = cJSON_Print(root);
     bool ok = false;
     if (str != nullptr) {
@@ -149,6 +164,11 @@ void PrintUsage(const char* prog) {
             "      --config-file <path> JSON config file for HTTP persistence\n"
             "      --log-level <0-3>    logging verbosity: 0=error 1=warn 2=info\n"
             "                           3=debug (default 2; debug logs every frame)\n"
+            "      --no-ap-provision     disable the AP open-hotspot provisioning\n"
+            "                           mode (engine auto-starts it when there is\n"
+            "                           no saved WiFi network and no server link)\n"
+            "      --ap-ssid <ssid>      provisioning hotspot SSID (default XiaozhiR1)\n"
+            "      --ap-timeout <sec>    keep the hotspot up (default 600)\n"
             "  -h, --help               show this help\n"
             "\n"
             "Keys (during a session):\n"
@@ -238,6 +258,12 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.config_path = next(arg.c_str());
         } else if (arg == "--log-level") {
             cfg.log_level = std::atoi(next(arg.c_str()));
+        } else if (arg == "--no-ap-provision") {
+            cfg.ap_provision = false;
+        } else if (arg == "--ap-ssid") {
+            cfg.ap_ssid = next(arg.c_str());
+        } else if (arg == "--ap-timeout") {
+            cfg.ap_provision_timeout = std::atoi(next(arg.c_str()));
         } else {
             fprintf(stderr, "unknown option: %s\n", arg.c_str());
             PrintUsage(argv[0]);

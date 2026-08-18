@@ -132,6 +132,15 @@ void ConfigServer::Attach(HttpServer& server) {
     server.OnPost("/api/led", [this](const HttpRequest& req, HttpResponse& res) {
         HandlePostLed(req, res);
     });
+    server.OnGet("/api/wifi/status", [this](const HttpRequest& req, HttpResponse& res) {
+        HandleWifiStatus(req, res);
+    });
+    server.OnPost("/api/wifi/connect", [this](const HttpRequest& req, HttpResponse& res) {
+        HandlePostWifiConnect(req, res);
+    });
+    server.OnPost("/api/wifi/ap", [this](const HttpRequest& req, HttpResponse& res) {
+        HandlePostWifiAp(req, res);
+    });
 }
 
 void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
@@ -199,6 +208,26 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
          << (cfg_.use_audio ? " checked" : "") << "> 启用音频</label>";
     html << "</div></div>";
 
+    // WiFi provisioning: AP hotspot status + target network form. Shown only
+    // when the WiFi bridge is available (Android APK). The phone reaches this
+    // page over the open hotspot, enters the target SSID/password, and the
+    // device switches to STA client mode (the hotspot turns off).
+    html << "<div id=\"wifi\" style=\"display:none;margin-top:20px;border-top:1px solid #eee;"
+            "padding-top:12px\">"
+         << "<h3 style=\"margin:0 0 8px\">WiFi 配网</h3>"
+         << "<div id=\"wifi_status\" class=\"hint\" style=\"margin-bottom:8px\"></div>"
+         << "<label for=\"wifi_ssid\">WiFi 名称 (SSID)</label>"
+         << "<input type=\"text\" id=\"wifi_ssid\" name=\"wifi_ssid\" value=\""
+         << HtmlEscape(cfg_.wifi_ssid) << "\">"
+         << "<label for=\"wifi_password\">WiFi 密码</label>"
+         << "<input type=\"password\" id=\"wifi_password\" name=\"wifi_password\" value=\"\">"
+         << "<div style=\"margin-top:10px\">"
+         << "<button type=\"button\" id=\"wifi_connect\">保存并连接 WiFi</button> "
+         << "<button type=\"button\" id=\"wifi_ap_on\" style=\"display:none\">开启配网热点</button> "
+         << "<button type=\"button\" id=\"wifi_ap_off\" style=\"display:none\">关闭热点</button>"
+         << "<span id=\"wifi_res\" style=\"color:#0a0\"></span></div>"
+         << "</div>";
+
     html << "<button type=\"submit\">保存</button>"
          << "<div id=\"saved\">已保存</div>"
          << "<div class=\"hint\" style=\"margin-top:16px\"><a href=\"/status\">状态</a> | "
@@ -208,7 +237,40 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
             "fetch('/config',{method:'POST',body:new URLSearchParams(f)}).then(r=>r.json()).then("
             "j=>{if(j.ok){const d=document.getElementById('saved');d.style.display='block';"
             "setTimeout(()=>d.style.display='none',2000);}else{alert(j.error||'保存失败');}});"
-            "return false;}</script>"
+            "return false;}"
+            // WiFi provisioning page logic (shown when the APK exposes the bridge).
+            "const wifiBox=document.getElementById('wifi');"
+            "const ws=document.getElementById('wifi_status'),"
+            "wr=document.getElementById('wifi_res');"
+            "async function wifiRefresh(){try{"
+            "const j=await (await fetch('/api/wifi/status')).json();"
+            "if(!j.available){wifiBox.style.display='none';return;}"
+            "wifiBox.style.display='block';"
+            "document.getElementById('wifi_ap_on').style.display=j.ap_enabled?'none':'inline';"
+            "document.getElementById('wifi_ap_off').style.display=j.ap_enabled?'inline':'none';"
+            "let s='';"
+            "if(j.ap_enabled){s='配网热点已开启：手机连接热点后访问 <b>http://192.168.43.1:8080</b>（本页）。';}"
+            "if(j.connecting){s+='正在连接 '+j.connect_ssid+'...';}"
+            "else if(j.connected){s+='已连接 '+j.ssid+' ('+j.ip+')';}"
+            "else if(j.connect_error){s+='<b style=\"color:#c00\">'+j.connect_error+'</b>';}"
+            "ws.innerHTML=s;"
+            "if(j.connected){document.getElementById('wifi_res').textContent='连接成功';}"
+            "}catch(e){}}setInterval(wifiRefresh,2000);wifiRefresh();"
+            "document.getElementById('wifi_connect').onclick=()=>{"
+            "const ssid=document.getElementById('wifi_ssid').value.trim();"
+            "if(!ssid){alert('请输入 WiFi 名称');return;}"
+            "const pw=document.getElementById('wifi_password').value;"
+            "wr.textContent='连接中...';wr.style.color='#0a0';"
+            "fetch('/api/wifi/connect',{method:'POST',body:new URLSearchParams("
+            "{ssid:ssid,password:pw})}).then(r=>r.json()).then(j=>{"
+            "if(j.ok){wr.textContent='已开始连接';}else{wr.textContent=j.error;wr.style.color='#c00';}});};"
+            "document.getElementById('wifi_ap_on').onclick=()=>{"
+            "fetch('/api/wifi/ap',{method:'POST',body:new URLSearchParams({enable:'1'})})"
+            ".then(r=>r.json()).then(j=>wr.textContent=j.ok?'已开启':'开启失败');};"
+            "document.getElementById('wifi_ap_off').onclick=()=>{"
+            "fetch('/api/wifi/ap',{method:'POST',body:new URLSearchParams({enable:'0'})})"
+            ".then(r=>r.json()).then(j=>wr.textContent=j.ok?'已关闭':'关闭失败');};"
+            "</script>"
          << "</body></html>";
     res.content_type = "text/html; charset=utf-8";
     res.body = html.str();
@@ -376,6 +438,61 @@ void ConfigServer::HandlePostLed(const HttpRequest& req, HttpResponse& res) {
         led_control_cb_(ctrl);
     }
     res.body = "{\"ok\":true}";
+}
+
+void ConfigServer::HandleWifiStatus(const HttpRequest& req, HttpResponse& res) {
+    (void)req;
+    res.content_type = "application/json";
+    res.body = wifi_status_provider_ ? wifi_status_provider_()
+                                     : "{\"available\":false}";
+}
+
+void ConfigServer::HandlePostWifiConnect(const HttpRequest& req, HttpResponse& res) {
+    res.content_type = "application/json";
+    auto get = [&req](const char* key) {
+        auto it = req.form.find(key);
+        return it != req.form.end() ? it->second : std::string();
+    };
+    std::string ssid = get("ssid");
+    if (ssid.empty()) {
+        res.body = "{\"ok\":false,\"error\":\"missing ssid\"}";
+        return;
+    }
+    if (!wifi_connect_cb_) {
+        res.body = "{\"ok\":false,\"error\":\"wifi unavailable\"}";
+        return;
+    }
+    // Remember the credentials in config.json so the web page can show them on
+    // the next visit (the system store owns the real network config).
+    cfg_.wifi_ssid = ssid;
+    if (req.form.count("password")) {
+        cfg_.wifi_password = get("password");
+    }
+    if (!cfg_.config_path.empty()) {
+        SaveConfigFile(cfg_.config_path, cfg_);
+    }
+    std::string err = wifi_connect_cb_(ssid, cfg_.wifi_password, false);
+    if (!err.empty()) {
+        res.body = "{\"ok\":false,\"error\":\"" + err + "\"}";
+        return;
+    }
+    res.body = "{\"ok\":true}";
+}
+
+void ConfigServer::HandlePostWifiAp(const HttpRequest& req, HttpResponse& res) {
+    res.content_type = "application/json";
+    auto it = req.form.find("enable");
+    if (it == req.form.end()) {
+        res.body = "{\"ok\":false,\"error\":\"missing enable\"}";
+        return;
+    }
+    bool enable = (it->second == "1" || it->second == "true");
+    if (!wifi_ap_cb_) {
+        res.body = "{\"ok\":false,\"error\":\"wifi unavailable\"}";
+        return;
+    }
+    bool ok = wifi_ap_cb_(enable);
+    res.body = ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"AP 操作失败\"}";
 }
 
 void ConfigServer::HandleGetVolume(const HttpRequest& req, HttpResponse& res) {

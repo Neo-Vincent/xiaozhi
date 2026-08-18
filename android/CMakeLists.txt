@@ -36,6 +36,9 @@ set(SOURCES
     ${XZ_SRC_DIR}/mcp/bluetooth.cc
     ${XZ_SRC_DIR}/mcp/bluetooth_stub.cc
     ${XZ_SRC_DIR}/mcp/bluetooth_jni.cc
+    ${XZ_SRC_DIR}/wifi.cc
+    ${XZ_SRC_DIR}/wifi_stub.cc
+    ${XZ_SRC_DIR}/wifi_jni.cc
     ${XZ_SRC_DIR}/mcp/led.cc
     ${XZ_SRC_DIR}/mcp/tools/bluetooth_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/music_tool.cc
@@ -64,6 +67,7 @@ target_include_directories(xiaozhi PRIVATE
 target_compile_definitions(xiaozhi PRIVATE
     XZ_USE_OPENSL_BACKEND
     XZ_USE_JNI_BLUETOOTH
+    XZ_USE_JNI_WIFI
     XZ_BUILD_WAKE_WORD=1
 )
 

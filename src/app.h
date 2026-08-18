@@ -30,6 +30,7 @@
 #include "mcp/media_player.h"
 #include "mcp/bluetooth.h"
 #include "mcp/led.h"
+#include "wifi.h"
 
 namespace xzcli {
 
@@ -171,6 +172,15 @@ private:
     void HandleDisconnected();
     void HandleServerJson(const cJSON* root);
     void SetState(DeviceState s);
+    // AP provisioning mode: auto-enter an open hotspot when the engine can't
+    // reach the server and the system has no saved WiFi network (first boot /
+    // no config). Runs on the event-loop thread. EnterProvisioning turns on
+    // the hotspot; UpdateProvisioning is called each loop iteration while not
+    // connected and drives enter/timeout/exit; ExitProvisioning turns it off
+    // (on connect or timeout).
+    void EnterProvisioning();
+    void UpdateProvisioning();
+    void ExitProvisioning();
     void RunEncoderLoop();
     void KeyboardLoop();
     void OnMediaState(IMediaPlayer::PlayerState ps);
@@ -245,6 +255,7 @@ private:
     std::unique_ptr<McpServer> mcp_server_;
     std::unique_ptr<IMediaPlayer> media_player_;
     std::unique_ptr<IBluetooth> bluetooth_;
+    std::unique_ptr<IWifi> wifi_;
     std::unique_ptr<ILedController> led_;
     // Rolling log fed by state transitions + protocol traffic, served by the
     // web UI at /log (see log_store.h).
@@ -327,6 +338,22 @@ private:
     size_t dump_wav_samples_ = 0;
     FILE* dump_raw_wav_ = nullptr;
     size_t dump_raw_wav_samples_ = 0;
+
+    // AP provisioning mode state. ap_provision_active_ is true while the open
+    // hotspot is up; ap_provision_started_ms_ records when it was turned on
+    // (for the ap_provision_timeout back-off). ap_provision_auto_blocked_ is
+    // set when the auto window times out without a connect (so it doesn't
+    // re-open immediately); cleared on any successful connect. Mutated from
+    // both the event-loop thread (auto trigger) and the HTTP thread (manual AP
+    // on/off via the config page), so guarded.
+    std::mutex provision_mutex_;
+    bool ap_provision_active_ = false;
+    int64_t ap_provision_started_ms_ = 0;
+    bool ap_provision_auto_blocked_ = false;
+    // Steady-clock ms of the last server connect attempt while in
+    // kNotConnected; used to wait ~20 s before auto-entering provisioning so a
+    // normal reconnect to a saved network isn't pre-empted.
+    int64_t ap_provision_consider_ms_ = 0;
 
     // AEC render reference (far-end/TTS PCM). The OpenSL playback pipeline
     // buffers audio (play_pending_ + OpenSL queue + HAL latency), so the echo
