@@ -155,6 +155,7 @@ private:
     void StartWakeWord();
     void StopWakeWord();
     void AudioCaptureHandler(const int16_t* data, size_t samples);
+    void AppendKwsPreroll(const int16_t* data, size_t samples);
     void FeedAecRender();
     void OpenWavDump();
     void CloseWavDump();
@@ -257,6 +258,17 @@ private:
     DeviceStateMachine state_machine_;
     std::atomic<bool> running_{true};
     std::atomic<bool> wake_word_enabled_{false};
+
+    // KWS pre-roll window (audio-capture thread only). Every mic frame in a
+    // wake-word state is appended here (a cheap rolling copy, no inference).
+    // When the VAD reports speech onset, the buffered frames that preceded the
+    // onset are replayed into the KWS first - otherwise the VAD gate would cut
+    // off the first ~100-200 ms of the wake word (the VAD's own detection
+    // latency) and waking would be unreliable - then live frames are fed until
+    // the utterance ends (kws_feed_live_ becomes false again on silence).
+    // Bounded to kKwsPrerollFrames frames.
+    std::vector<int16_t> kws_preroll_;
+    bool kws_feed_live_ = false;
 
     // Events from foreign threads, handled by EventLoop(). Event-loop owned.
     std::mutex event_mutex_;

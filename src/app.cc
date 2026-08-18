@@ -26,6 +26,15 @@ namespace {
 // dropped oldest-first instead of blocking the capture path (ESP32 behaviour).
 constexpr size_t kMaxPcmQueueSamples = 16000 * 10;  // ~10 s of backlog
 
+// KWS pre-roll window length (frames of frame_duration_ms). While the wake-word
+// KWS is VAD-gated (idle/not_connected/music-with-AEC), every mic frame is kept
+// in this rolling window (cheap copy, no inference). When the VAD reports speech
+// onset the buffered frames that preceded it are replayed into the KWS first -
+// otherwise the gate would cut off the first ~100-200 ms of the wake word (the
+// VAD's own detection latency) and waking would be unreliable. 10 * 60 ms =
+// 600 ms, comfortably past the Silero onset latency.
+constexpr int kKwsPrerollFrames = 10;
+
 // Session end: like the ESP32 (Protocol::IsTimeout), a continuous session ends
 // when no server data has arrived for this long (during kListening/kSpeaking).
 constexpr int64_t kSessionTimeoutMs = 120 * 1000;
@@ -907,19 +916,59 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         last_speech_ms_.store(NowMs());
     }
 
-    // Idle / not_connected / music / speaking: wake-word detection. The KWS is
-    // fed UNCONDITIONALLY on every capture frame (no VAD gate): gating on the
-    // local VAD delayed the feed until VAD "speaking" was true, which cut off
-    // the first ~100-200 ms of the wake word and made detection unreliable.
-    // With the gate removed the spotter sees the whole utterance. We do NOT
+    // Idle / not_connected / music / speaking: wake-word detection, VAD-gated
+    // with a pre-roll so the neural KWS only runs while there is actual speech
+    // (idle CPU drops back to ~10%) without losing the start of the wake word.
+    // Every frame is kept in a small rolling window (cheap copy, no inference);
+    // at VAD speech onset the buffered frames that preceded the onset are
+    // replayed into the KWS first, then live frames are fed until the utterance
+    // ends. kSpeaking stays unconditional (wake priority: the user may interrupt
+    // the assistant mid-speech at any moment) and so does music without AEC (its
+    // echo fools the VAD into "no speech", so a gate would starve the detector);
+    // with AEC the music echo is cancelled and the gate is reliable. We never
     // manually Reset() the KWS: the sherpa-onnx keyword spotter re-arms itself
     // automatically after ~1.5s of silence following a detection (it tracks
-    // trailing blanks), so a manual reset would break the re-arm and the device
-    // could only ever wake once.
+    // trailing blanks).
+    const bool kws_unconditional =
+        State() == DeviceState::kSpeaking ||
+        (State() == DeviceState::kMusic && !config_.use_aec);
     if (wake_word_enabled_ &&
         (State() == DeviceState::kIdle || State() == DeviceState::kNotConnected ||
          State() == DeviceState::kMusic || State() == DeviceState::kSpeaking)) {
-        wake_word_->Feed(buf.data(), buf.size());
+        // Keep the pre-roll window fresh on every frame (no inference), so a
+        // later onset replays the most recent audio even right after a session
+        // or an unconditional speaking segment.
+        AppendKwsPreroll(buf.data(), buf.size());
+        if (kws_unconditional) {
+            wake_word_->Feed(buf.data(), buf.size());
+        } else if (vad_.speaking()) {
+            if (!kws_feed_live_) {
+                // Speech onset: replay the frames that preceded this utterance
+                // (the keyword start the VAD latency hid), then switch to live.
+                if (!kws_preroll_.empty()) {
+                    wake_word_->Feed(kws_preroll_.data(), kws_preroll_.size());
+                }
+                kws_feed_live_ = true;
+            } else {
+                wake_word_->Feed(buf.data(), buf.size());
+            }
+        } else {
+            kws_feed_live_ = false;
+        }
+    }
+}
+
+// Append one capture frame to the KWS pre-roll window, dropping the oldest whole
+// frames once the window is full. Frame-aligned so the replayed pre-roll stays a
+// clean sequence of the same frames the live path feeds. Called on the
+// audio-capture thread; no allocation churn beyond the bounded vector.
+void App::AppendKwsPreroll(const int16_t* data, size_t samples) {
+    kws_preroll_.insert(kws_preroll_.end(), data, data + samples);
+    const size_t frame_samples =
+        static_cast<size_t>(config_.sample_rate) * config_.frame_duration_ms / 1000;
+    const size_t max_samples = static_cast<size_t>(kKwsPrerollFrames) * frame_samples;
+    while (kws_preroll_.size() > max_samples) {
+        kws_preroll_.erase(kws_preroll_.begin(), kws_preroll_.begin() + frame_samples);
     }
 }
 

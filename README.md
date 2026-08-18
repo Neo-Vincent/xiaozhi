@@ -270,12 +270,14 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 
 **优化内容**（`src/app.cc` 的 `AudioCaptureHandler`）：
 
-1. **VAD 门控**：空闲态仅在 `vad_.speaking()` 为真（由能量预门控 + Silero 神经 VAD 联合判定，
-   见「VAD（对齐 ESP32）」）时才喂 sherpa KWS；静音帧直接跳过（不 `AcceptWaveform`、
-   不 `DecodeKeywordStream`），省掉全部神经推理。
-2. **静音计数器**：连续静音超过 `kKwsResetAfterSilentFrames = 15` 帧（60ms/帧 ≈ 0.9s）重置静音
-   计数。**不手动 `Reset()` KWS**：sherpa zipformer 检测到关键词后靠内部 trailing-blanks 在
-   静音中自动重武装（约 1.5s），手动 Reset 会破坏它，导致只能唤醒一次。
+1. **VAD 门控 + 预滚缓冲**：空闲/未连接态仅在 `vad_.speaking()` 为真（由能量预门控 + Silero 神经
+   VAD 联合判定，见「VAD（对齐 ESP32）」）时才喂 sherpa KWS；静音帧直接跳过（不
+   `AcceptWaveform`、不 `DecodeKeywordStream`），省掉全部神经推理。为避免门控把唤醒词开头切掉
+   （VAD 自身检测延迟 ~100-200ms，纯门控会让 KWS 从词中段开始喂，唤醒不可靠），每帧（代价仅为
+   一次拷贝，无推理）都写入一个 **600ms 滚动预滚窗口**；VAD 判到说话起始的瞬间，先把窗口里起始
+   之前的帧补喂给 KWS，再切换实时帧——KWS 能看到完整的唤醒词开头。
+2. **不手动 `Reset()` KWS**：sherpa zipformer 检测到关键词后靠内部 trailing-blanks 在静音中自动
+   重武装（约 1.5s），手动 Reset 会破坏它，导致只能唤醒一次。静音期不喂帧，因此无需静音计数器。
 3. **聆听态不跑 KWS**：已唤醒进入对话后不再喂 KWS（删除原 listening+AEC 分支里
    `wake_word_->Feed(AEC输出)` 的调用，那是多余的重复检测）。
 4. **播报态喂 KWS**：`kSpeaking` 播报中也喂 KWS（**无条件喂帧**），保证「你好小智」能随时打断
@@ -294,10 +296,16 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 | 版本 | 空闲 CPU |
 |------|---------|
 | 旧行为（无条件喂 KWS） | 58-60% |
-| VAD 门控 + 聆听态停 KWS | 8-10% |
+| VAD 门控 + 预滚 + 聆听态停 KWS（含 AEC） | ~12% |
+| VAD 门控 + 预滚 + 聆听态停 KWS（无 AEC） | 6-7% |
 
-省约 **85%**。验证方法：`adb shell top -n 1` 看 `xiaozhi_cli` / `com.xiaozhi.cli` 进程，或访问
+省约 **85-90%**。验证方法：`adb shell top -n 1` 看 `xiaozhi_cli` / `com.xiaozhi.cli` 进程，或访问
 `http://<R1>:8080/api/status` 看 `vad_speaking`/`mic_level`/`cpu_percent`。
+
+> 注意：2026-08 曾为修复「唤醒词开头被门控切掉」暂时移除门控、无条件喂帧，导致空闲 CPU 回到
+> 58-60%（README 描述过 VAD 门控但代码已回退）。重新实现为「VAD 门控 + 预滚缓冲」后，空闲 CPU
+> 回到 ~6-12% 且唤醒词开头不再丢失（真机验证：TTS 回放「你好小智」扬声器回声被麦克风拾取，
+> KWS 正常唤醒并上报 `listen:start`）。
 
 **调参**：
 - `src/vad.cc` 的 `kPreGateDb`（-50 dBFS）：能量预门控阈值。低于它视为纯静音，跳过神经推理。
@@ -305,7 +313,8 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 - `src/vad.cc` 的 `kNeuralHangoverFrames`（8，约 0.5s）：说话结束后 `speaking` 保持的帧数（迟滞）。
 - `src/vad.cc` 的 `kNeuralResetNoSpeechFrames`（50，约 3s）：有能量但 Silero 一直不判为语音时
   重置神经 VAD 的帧数（防止连续噪声/音乐让内部缓冲无界增长）。
-- `src/app.cc:29` 的 `kKwsResetAfterSilentFrames = 15`：静音多久重置 KWS（60ms/帧）。
+- `src/app.cc` 的 `kKwsPrerollFrames = 10`：唤醒词预滚窗口长度（10 × 60ms = 600ms）。VAD 门控
+  只在 `speaking()` 时喂 KWS，唤醒词开头靠这个窗口补回；唤醒不可靠时适当加大，CPU 无影响。
 
 ## 唤醒提示音（设备端本地提示）
 
