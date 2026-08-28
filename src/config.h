@@ -41,9 +41,15 @@ struct Config {
                                // reference is fed. Helps quiet/short consonants
                                // survive the server ASR.
     bool use_audio = true;     // set false for headless protocol testing
-    int mic_gain_db = 10;      // extra fixed digital gain (dB) for a quiet mic,
+    int mic_gain_db = 18;      // extra fixed digital gain (dB) for a quiet mic,
                                // applied on the RAW capture BEFORE AEC/VAD/encode
-                               // (0 = none)
+                               // (0 = none). R1 4-mic array raw peak is ~-28 dBFS;
+                               // +18 dB brings speech to ~-12 dBFS (verified good
+                               // for both ASR and the VAD-gated wake KWS). Too
+                               // little gain and the VAD gate + KWS see near-
+                               // silence and the wake word never fires; verify on
+                               // the /status page that speech reads ~-12..-18 dBFS
+                               // (mic_level ~ 70-80%).
     int aec_render_delay_ms = 670;  // echo-path delay: how far ahead of the mic
                                // capture the AEC render reference is fed. The
                                // OpenSL playback pipeline buffers audio (pending
@@ -56,6 +62,31 @@ struct Config {
                                    // 16k mono 16-bit WAV (compare vs post-AEC)
     std::string input_device;  // capture device name (ignored by OpenSL ES)
     std::string output_device; // playback device name (ignored by OpenSL ES)
+
+    // VAD gate tuning (idle wake-word KWS gating, see README "唤醒词 KWS CPU
+    // 优化"). These replace the old hardcoded constants in src/vad.cc.
+    //
+    // vad_pre_gate_db: RMS (dBFS) below which a frame is treated as pure
+    //   silence and the neural (Silero) VAD is skipped entirely. Far below
+    //   normal speech and the old -42 dBFS speech gate, so it only gates
+    //   digital/near-silence and keeps idle CPU low; the Silero VAD then does
+    //   the real speech-vs-noise decision on anything with energy. Raise to
+    //   save more CPU (risk: miss very quiet/far speech -> gate starving the
+    //   wake KWS); lower to be more sensitive.
+    // vad_threshold: Silero VAD speech-detection threshold (0..1). Lower =
+    //   more sensitive (fires on quieter/farther speech, opens the wake-KWS
+    //   gate earlier). Keep at ~0.15-0.35 for the 4-mic far-field signal;
+    //   too low may treat steady noise as speech and waste CPU in idle.
+    double vad_pre_gate_db = -50.0;
+    float vad_threshold = 0.25f;
+
+    // Wake-KWS pre-roll window length (frames of frame_duration_ms). While the
+    // wake-word KWS is VAD-gated, every mic frame is kept in this rolling
+    // window; at speech onset the buffered frames are replayed into the KWS so
+    // the VAD's own ~100-200 ms onset latency does not cut off the start of the
+    // wake word. 10 * 60 ms = 600 ms. Bigger = more tolerance to a slow VAD
+    // onset; no CPU cost (a copy only). Too big wastes memory (~120 KB/frame).
+    int kws_preroll_frames = 10;
     int http_port = 0;         // 0 = HTTP config server disabled
     std::string config_path;   // JSON config file for HTTP server persistence
     bool use_keyboard = true;  // false when embedded (Android app, no console)

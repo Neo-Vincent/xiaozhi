@@ -27,14 +27,9 @@ namespace {
 // dropped oldest-first instead of blocking the capture path (ESP32 behaviour).
 constexpr size_t kMaxPcmQueueSamples = 16000 * 10;  // ~10 s of backlog
 
-// KWS pre-roll window length (frames of frame_duration_ms). While the wake-word
-// KWS is VAD-gated (idle/not_connected/music-with-AEC), every mic frame is kept
-// in this rolling window (cheap copy, no inference). When the VAD reports speech
-// onset the buffered frames that preceded it are replayed into the KWS first -
-// otherwise the gate would cut off the first ~100-200 ms of the wake word (the
-// VAD's own detection latency) and waking would be unreliable. 10 * 60 ms =
-// 600 ms, comfortably past the Silero onset latency.
-constexpr int kKwsPrerollFrames = 10;
+// (KWS pre-roll window length is now a config value: kws_preroll_frames,
+// default 10 frames x 60 ms = 600 ms. The old hardcoded kKwsPrerollFrames here
+// was replaced so it can be tuned on-device without recompiling.)
 
 // Session end: like the ESP32 (Protocol::IsTimeout), a continuous session ends
 // when no server data has arrived for this long (during kListening/kSpeaking).
@@ -1060,7 +1055,8 @@ void App::AppendKwsPreroll(const int16_t* data, size_t samples) {
     kws_preroll_.insert(kws_preroll_.end(), data, data + samples);
     const size_t frame_samples =
         static_cast<size_t>(config_.sample_rate) * config_.frame_duration_ms / 1000;
-    const size_t max_samples = static_cast<size_t>(kKwsPrerollFrames) * frame_samples;
+    const int frames = config_.kws_preroll_frames > 0 ? config_.kws_preroll_frames : 1;
+    const size_t max_samples = static_cast<size_t>(frames) * frame_samples;
     while (kws_preroll_.size() > max_samples) {
         kws_preroll_.erase(kws_preroll_.begin(), kws_preroll_.begin() + frame_samples);
     }
@@ -1726,7 +1722,8 @@ int App::Run() {
     // Neural VAD (energy pre-gate + Silero). Falls back to energy-only if the
     // model is missing or sherpa-onnx was not compiled in.
     if (!config_.vad_model.empty()) {
-        vad_.Init(config_.vad_model, config_.sample_rate, config_.frame_duration_ms);
+        vad_.Init(config_.vad_model, config_.sample_rate, config_.frame_duration_ms,
+                  config_.vad_pre_gate_db, config_.vad_threshold);
     }
 
     // Start the event loop thread first; it performs the initial connect and

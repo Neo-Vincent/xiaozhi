@@ -65,6 +65,12 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsBool(v)) cfg.use_audio = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "mic_gain");
     if (cJSON_IsNumber(v)) cfg.mic_gain_db = v->valueint;
+    v = cJSON_GetObjectItem(root, "vad_pre_gate_db");
+    if (cJSON_IsNumber(v)) cfg.vad_pre_gate_db = v->valuedouble;
+    v = cJSON_GetObjectItem(root, "vad_threshold");
+    if (cJSON_IsNumber(v)) cfg.vad_threshold = static_cast<float>(v->valuedouble);
+    v = cJSON_GetObjectItem(root, "kws_preroll_frames");
+    if (cJSON_IsNumber(v)) cfg.kws_preroll_frames = v->valueint;
     v = cJSON_GetObjectItem(root, "aec_render_delay_ms");
     if (cJSON_IsNumber(v)) cfg.aec_render_delay_ms = v->valueint;
     v = cJSON_GetObjectItem(root, "dump_wav_path");
@@ -107,6 +113,9 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddBoolToObject(root, "use_ns", cfg.use_ns);
     cJSON_AddBoolToObject(root, "use_audio", cfg.use_audio);
     cJSON_AddNumberToObject(root, "mic_gain", cfg.mic_gain_db);
+    cJSON_AddNumberToObject(root, "vad_pre_gate_db", cfg.vad_pre_gate_db);
+    cJSON_AddNumberToObject(root, "vad_threshold", cfg.vad_threshold);
+    cJSON_AddNumberToObject(root, "kws_preroll_frames", cfg.kws_preroll_frames);
     cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg.aec_render_delay_ms);
     cJSON_AddStringToObject(root, "dump_wav_path", cfg.dump_wav_path.c_str());
     cJSON_AddStringToObject(root, "dump_raw_wav_path", cfg.dump_raw_wav_path.c_str());
@@ -156,6 +165,10 @@ void PrintUsage(const char* prog) {
             "      --no-audio           run without audio devices (protocol test)\n"
             "      --mic-gain <db>      extra fixed digital mic gain (dB, 0=none)\n"
             "                           for a quiet capture device\n"
+            "      --vad-pregate <db>    VAD energy pre-gate threshold (dBFS, default -50)\n"
+            "      --vad-threshold <f>   Silero VAD speech threshold (default 0.25)\n"
+            "      --kws-preroll <n>     wake-KWS pre-roll window length in frames\n"
+            "                           (default 10 x 60 ms = 600ms)\n"
             "      --aec-delay <ms>     AEC echo-path render delay (ms); OpenSL\n"
             "                           playback buffers audio, tune to match\n"
             "      --dump-wav <file>    write (echo-cancelled) mic PCM to a\n"
@@ -246,6 +259,12 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.use_ns = true;
         } else if (arg == "--mic-gain") {
             cfg.mic_gain_db = std::atoi(next(arg.c_str()));
+        } else if (arg == "--vad-pregate") {
+            cfg.vad_pre_gate_db = std::atof(next(arg.c_str()));
+        } else if (arg == "--vad-threshold") {
+            cfg.vad_threshold = static_cast<float>(std::atof(next(arg.c_str())));
+        } else if (arg == "--kws-preroll") {
+            cfg.kws_preroll_frames = std::atoi(next(arg.c_str()));
         } else if (arg == "--aec-delay") {
             cfg.aec_render_delay_ms = std::atoi(next(arg.c_str()));
         } else if (arg == "--no-audio") {

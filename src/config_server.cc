@@ -104,6 +104,10 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddNumberToObject(root, "uptime_seconds", sys.uptime_seconds);
         cJSON_AddNumberToObject(root, "volume", CurrentVolume());
         cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg_.aec_render_delay_ms);
+        cJSON_AddNumberToObject(root, "mic_gain", cfg_.mic_gain_db);
+        cJSON_AddNumberToObject(root, "vad_pre_gate_db", cfg_.vad_pre_gate_db);
+        cJSON_AddNumberToObject(root, "vad_threshold", cfg_.vad_threshold);
+        cJSON_AddNumberToObject(root, "kws_preroll_frames", cfg_.kws_preroll_frames);
         cJSON_AddStringToObject(root, "model", sys.model.c_str());
         if (!key_status.empty()) {
             cJSON* keys = cJSON_Parse(key_status.c_str());
@@ -208,6 +212,30 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
          << (cfg_.use_audio ? " checked" : "") << "> 启用音频</label>";
     html << "</div></div>";
 
+    html << "<div class=\"row\" style=\"margin-top:6px\"><div>";
+    html << "<label for=\"mic_gain\">麦克风增益 (dB)</label>"
+         << "<input type=\"text\" id=\"mic_gain\" name=\"mic_gain\" value=\""
+         << cfg_.mic_gain_db << "\">"
+         << "<div class=\"hint\">R1 4 麦阵列原始信号低，建议 +12~+18；太小唤醒/识别都差，太大会放大底噪。以状态页 mic_level 在正常人声时 ~70-80% 为准</div>";
+    html << "</div><div>";
+    html << "<label for=\"vad_threshold\">VAD 阈值 (0-1)</label>"
+         << "<input type=\"text\" id=\"vad_threshold\" name=\"vad_threshold\" value=\""
+         << cfg_.vad_threshold << "\">"
+         << "<div class=\"hint\">Silero 语音检测阈值，默认 0.25。唤醒不灵可调低（更灵敏），环境噪声大可调高</div>";
+    html << "</div></div>";
+
+    html << "<div class=\"row\"><div>";
+    html << "<label for=\"vad_pre_gate_db\">VAD 能量预门控 (dBFS)</label>"
+         << "<input type=\"text\" id=\"vad_pre_gate_db\" name=\"vad_pre_gate_db\" value=\""
+         << cfg_.vad_pre_gate_db << "\">"
+         << "<div class=\"hint\">整帧 RMS 低于它即视为静音、跳过神经 VAD（省 CPU），默认 -50</div>";
+    html << "</div><div>";
+    html << "<label for=\"kws_preroll_frames\">唤醒词预滚窗口 (帧)</label>"
+         << "<input type=\"text\" id=\"kws_preroll_frames\" name=\"kws_preroll_frames\" value=\""
+         << cfg_.kws_preroll_frames << "\">"
+         << "<div class=\"hint\">VAD 门控下的 KWS 预滚帧数（60ms/帧），默认 10=600ms</div>";
+    html << "</div></div>";
+
     // WiFi provisioning: AP hotspot status + target network form. Shown only
     // when the WiFi bridge is available (Android APK). The phone reaches this
     // page over the open hotspot, enters the target SSID/password, and the
@@ -291,6 +319,10 @@ void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
     cJSON_AddBoolToObject(root, "use_aec", cfg_.use_aec);
     cJSON_AddBoolToObject(root, "use_ns", cfg_.use_ns);
     cJSON_AddBoolToObject(root, "use_audio", cfg_.use_audio);
+    cJSON_AddNumberToObject(root, "mic_gain", cfg_.mic_gain_db);
+    cJSON_AddNumberToObject(root, "vad_pre_gate_db", cfg_.vad_pre_gate_db);
+    cJSON_AddNumberToObject(root, "vad_threshold", cfg_.vad_threshold);
+    cJSON_AddNumberToObject(root, "kws_preroll_frames", cfg_.kws_preroll_frames);
     char* str = cJSON_Print(root);
     res.content_type = "application/json";
     res.body = str ? str : "{}";
@@ -339,6 +371,19 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
     cfg_.use_aec = req.form.count("use_aec") > 0;
     cfg_.use_ns = req.form.count("use_ns") > 0;
     cfg_.use_audio = req.form.count("use_audio") > 0;
+
+    if (req.form.count("mic_gain")) {
+        cfg_.mic_gain_db = std::atoi(set_str("mic_gain").c_str());
+    }
+    if (req.form.count("vad_threshold")) {
+        cfg_.vad_threshold = static_cast<float>(std::atof(set_str("vad_threshold").c_str()));
+    }
+    if (req.form.count("vad_pre_gate_db")) {
+        cfg_.vad_pre_gate_db = std::atof(set_str("vad_pre_gate_db").c_str());
+    }
+    if (req.form.count("kws_preroll_frames")) {
+        cfg_.kws_preroll_frames = std::atoi(set_str("kws_preroll_frames").c_str());
+    }
 
     bool ok = SaveConfigFile(config_path_, cfg_);
     if (on_config_saved_) {
@@ -562,6 +607,10 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
          << "<tr><th>音量</th><td><input type=\"range\" id=\"vol\" min=\"0\" max=\"100\" "
             "value=\"50\"><span id=\"volv\">50%</span></td></tr>"
             "<tr><th>AEC 延迟</th><td><span id=\"aecdelay\">-</span> ms</td></tr>"
+             "<tr><th>调参（唤醒/VAD）</th>"
+             "<td id=\"tuning\">含义见配置页 · mic_gain <span id=\"t_mic\">-</span>dB · "
+             "VAD阈值 <span id=\"t_vad\">-</span> · 预门控 <span id=\"t_pregate\">-</span> dBFS · "
+             "预滚 <span id=\"t_preroll\">-</span>帧</td></tr>"
              "<tr><th>AEC 校准</th><td><button id=\"calib\">重新校准</button>"
              "<span id=\"calibres\"></span></td></tr>"
              "<tr><th>灯光</th><td>"
@@ -634,6 +683,10 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "if(document.activeElement!==v){const vol=j.volume||0;"
             "v.value=vol;vv.textContent=vol+'%';}"
             "setText('aecdelay',j.aec_render_delay_ms!=null?j.aec_render_delay_ms:'-');"
+            "setText('t_mic',j.mic_gain!=null?j.mic_gain:'-');"
+            "setText('t_vad',j.vad_threshold!=null?j.vad_threshold:'-');"
+            "setText('t_pregate',j.vad_pre_gate_db!=null?j.vad_pre_gate_db:'-');"
+            "setText('t_preroll',j.kws_preroll_frames!=null?j.kws_preroll_frames:'-');"
             "if(j.keys){const k=j.keys;"
             "document.getElementById('keyinfo').innerHTML='OK 按下 <b>'+k.ok_down+'</b> 次 · 唤醒 <b>'"
             "+k.wake_down+'</b> 次 · 总计 <b>'+k.total+'</b>';"

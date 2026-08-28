@@ -166,6 +166,9 @@ cat > "$ASSETS/config.json" << 'EOF'
   "use_ns": true,
   "use_audio": true,
   "mic_gain": 18,
+  "vad_pre_gate_db": -50,
+  "vad_threshold": 0.25,
+  "kws_preroll_frames": 10,
   "aec_render_delay_ms": 670
 }
 EOF

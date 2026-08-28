@@ -15,8 +15,8 @@ namespace {
 // skipped entirely. Chosen far below normal speech (and below the old -42 dBFS
 // speech gate) so it only gates digital/near silence, keeping idle CPU ~free.
 // The Silero VAD then does the real speech-vs-noise decision on anything with
-// actual energy.
-constexpr double kPreGateDb = -50.0;
+// actual energy. The threshold is config-driven (vad_pre_gate_db); its default
+// is -50 dBFS carried by VadDetector::pre_gate_db_.
 
 // Consecutive sub-gate frames before "speaking" falls back to false and the
 // neural VAD is reset. 8 * 60 ms ~= 0.5 s of hangover, close to the ESP32's
@@ -34,11 +34,16 @@ constexpr double kFullScale = 32768.0;
 }  // namespace
 
 bool VadDetector::Init(const std::string& model_path, int sample_rate,
-                       int frame_duration_ms) {
+                       int frame_duration_ms, double pre_gate_db,
+                       float silero_threshold) {
 #if defined(XZ_BUILD_WAKE_WORD) && XZ_BUILD_WAKE_WORD
     if (neural_ready_) {
+        pre_gate_db_ = pre_gate_db;
+        silero_threshold_ = silero_threshold;
         return true;
     }
+    pre_gate_db_ = pre_gate_db;
+    silero_threshold_ = silero_threshold;
     if (model_path.empty()) {
         return false;
     }
@@ -46,7 +51,7 @@ bool VadDetector::Init(const std::string& model_path, int sample_rate,
     SherpaOnnxVadModelConfig config;
     std::memset(&config, 0, sizeof(config));
     config.silero_vad.model = model_path.c_str();
-    config.silero_vad.threshold = 0.25f;
+    config.silero_vad.threshold = silero_threshold_;
     // Keep the speech-onset latency small so the wake-word KWS (which is gated
     // on speaking()) still sees nearly the whole keyword; 0.1 s still rejects
     // short noise blips.
@@ -77,6 +82,8 @@ bool VadDetector::Init(const std::string& model_path, int sample_rate,
     (void)model_path;
     (void)sample_rate;
     (void)frame_duration_ms;
+    (void)pre_gate_db;
+    (void)silero_threshold;
     return false;
 #endif
 }
@@ -117,7 +124,7 @@ void VadDetector::Process(const int16_t* data, size_t samples) {
 
 #if defined(XZ_BUILD_WAKE_WORD) && XZ_BUILD_WAKE_WORD
     if (neural_ready_ && neural_vad_ != nullptr) {
-        if (db >= kPreGateDb) {
+        if (db >= pre_gate_db_) {
             // Real audio energy: run the neural VAD on this frame.
             if (float_buf_.size() < samples) {
                 float_buf_.resize(samples);

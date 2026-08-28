@@ -28,8 +28,11 @@ class VadDetector {
 public:
     // Initialize the neural VAD from a Silero VAD model path (silero_vad.onnx).
     // Returns false (and keeps energy-only fallback) if the model cannot load
-    // or sherpa-onnx support was not compiled in.
-    bool Init(const std::string& model_path, int sample_rate, int frame_duration_ms);
+    // or sherpa-onnx support was not compiled in. `pre_gate_db` is the RMS
+    // (dBFS) energy gate below which the neural inference is skipped entirely;
+    // `silero_threshold` is the Silero speech-detection threshold (0..1).
+    bool Init(const std::string& model_path, int sample_rate, int frame_duration_ms,
+              double pre_gate_db = -50.0, float silero_threshold = 0.25f);
 
     // Feed one mono int16 frame. `samples` is the number of int16 samples.
     void Process(const int16_t* data, size_t samples);
@@ -61,6 +64,8 @@ private:
     bool neural_ready_ = false;
     int neural_silent_frames_ = 0;  // consecutive sub-gate frames
     int neural_feed_frames_ = 0;    // consecutive fed frames w/o detected speech
+    double pre_gate_db_ = -50.0;    // energy pre-gate (dBFS), configured
+    float silero_threshold_ = 0.25f; // Silero speech threshold, configured
     std::vector<float> float_buf_;  // int16 -> float conversion scratch
 #endif
 };
