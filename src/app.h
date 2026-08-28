@@ -31,6 +31,7 @@
 #include "mcp/bluetooth.h"
 #include "mcp/led.h"
 #include "wifi.h"
+#include "volume.h"
 
 namespace xzcli {
 
@@ -113,8 +114,9 @@ public:
     // (2)/up (0) are ignored so one press = one wake. Runs on the JNI/UI thread,
     // so the wake is posted to the event-loop thread (single state owner).
     //
-    // The volume buttons drive the software playback volume (0-100, same value
-    // as the web slider / volume.* MCP tools). Both ACTION_DOWN (1) and
+    // The volume buttons drive the effective playback volume (0-100, same value
+    // as the web slider / volume.* MCP tools): the Android system volume (APK)
+    // or the software playback volume (CLI/host). Both ACTION_DOWN (1) and
     // ACTION_REPEAT (2) step it, so holding a key ramps the volume continuously.
     // SetVolume is already called from several threads (HTTP, MCP, AEC calib),
     // so calling it here from the UI thread is consistent.
@@ -127,13 +129,11 @@ public:
             const bool vol_up = scan_code == kVolUpScanCode || key_code == kVolUpKeyCode;
             const bool vol_down = scan_code == kVolDownScanCode || key_code == kVolDownKeyCode;
             if (vol_up || vol_down) {
-                int vol = audio_ ? audio_->Volume() : 50;
+                int vol = CurrentVolume();
                 vol += vol_up ? kVolumeKeyStep : -kVolumeKeyStep;
                 if (vol < 0) vol = 0;
                 if (vol > 100) vol = 100;
-                if (audio_) {
-                    audio_->SetVolume(vol);
-                }
+                SetCurrentVolume(vol);
             }
         }
     }
@@ -200,6 +200,12 @@ private:
     void EndSession(bool send_listen_stop, bool force_resume_music = false);
     void TouchServerActivity();
 
+    // Effective playback volume (0-100): the Android system volume when the
+    // system-volume controller is available (APK), else the AudioIO software
+    // playback volume (CLI/host, where there is no AudioManager context).
+    int CurrentVolume() const;
+    void SetCurrentVolume(int vol);
+
     // True when running on the event-loop thread. Media / protocol callbacks
     // that fire on this thread are handled inline (preserving the synchronous
     // ordering the TTS/music mutual exclusion relies on); from any other thread
@@ -257,6 +263,9 @@ private:
     std::unique_ptr<IBluetooth> bluetooth_;
     std::unique_ptr<IWifi> wifi_;
     std::unique_ptr<ILedController> led_;
+    // System-volume controller: Android APK -> AudioManager MUSIC stream (real
+    // speaker volume); host/CLI -> stub (engine falls back to software volume).
+    std::unique_ptr<IVolumeController> volume_;
     // Rolling log fed by state transitions + protocol traffic, served by the
     // web UI at /log (see log_store.h).
     std::unique_ptr<LogStore> log_store_;
@@ -277,7 +286,7 @@ private:
     // off the first ~100-200 ms of the wake word (the VAD's own detection
     // latency) and waking would be unreliable - then live frames are fed until
     // the utterance ends (kws_feed_live_ becomes false again on silence).
-    // Bounded to kKwsPrerollFrames frames.
+    // Bounded to config_.kws_preroll_frames frames.
     std::vector<int16_t> kws_preroll_;
     bool kws_feed_live_ = false;
 

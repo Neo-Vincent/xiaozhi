@@ -101,6 +101,8 @@ set(XZ_SOURCES
     src/mcp/bluetooth_stub.cc
     src/wifi.cc
     src/wifi_stub.cc
+    src/volume.cc
+    src/volume_stub.cc
     src/mcp/led.cc
     src/mcp/tools/bluetooth_tool.cc
     src/mcp/tools/music_tool.cc

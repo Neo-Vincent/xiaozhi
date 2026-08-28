@@ -609,8 +609,24 @@ void App::InitMcp() {
     });
     mcp_server_->RegisterTool(session_end);
 
-    // Register volume tools (speaker playback volume).
-    VolumeTools volume_tools(audio_.get());
+    // System volume controller: the Android APK maps the user-facing volume
+    // (status-page slider / volume.* MCP tools / physical volume keys) onto the
+    // Android system MUSIC stream volume via AudioManager; host/CLI builds
+    // report "not available" and fall back to the software playback volume.
+    volume_ = CreateVolumeController();
+    if (volume_ && volume_->Available()) {
+        XZ_LOGI("[volume] system volume controller ready");
+        // The system volume is now the single volume knob: disable the OpenSL
+        // software scaling so it does not double-attenuate the output.
+        if (audio_) {
+            audio_->SetVolume(100);
+        }
+    } else {
+        XZ_LOGI("[volume] system volume controller not available (software volume)");
+    }
+
+    // Register volume tools (speaker/sys volume).
+    VolumeTools volume_tools(volume_.get(), audio_.get());
     volume_tools.Register(*mcp_server_);
 
     // Register LED tools (master switch + status). The LED itself is created in
@@ -892,8 +908,10 @@ void App::FeedAecRender() {
     // Scale the reference by the current playback volume so it matches the level
     // actually played on the speaker (the AEC echo-path gain then stays close to
     // 0 dB instead of -14 dB at 20% volume, which models better and suppresses
-    // the near-end speech less).
-    const int vol = audio_ ? audio_->Volume() : 100;
+    // the near-end speech less). With the system-volume controller active this
+    // tracks the AudioManager MUSIC volume; otherwise the software playback
+    // volume.
+    const int vol = CurrentVolume();
     if (vol != 100) {
         for (auto& s : aec_render_buf_) {
             s = static_cast<int16_t>((static_cast<int32_t>(s) * vol) / 100);
@@ -1295,6 +1313,30 @@ void App::HandleEvent(const AppEvent& ev) {
     }
 }
 
+// Effective playback volume (0-100): the Android system volume when the
+// system-volume controller is available (APK), else the AudioIO software
+// playback volume (CLI/host). All volume entry points - status page, volume.*
+// MCP tools, physical volume keys - share this, so they stay consistent.
+int App::CurrentVolume() const {
+    if (volume_ && volume_->Available()) {
+        int v = volume_->Volume();
+        if (v >= 0) {
+            return v;
+        }
+    }
+    return audio_ ? audio_->Volume() : 50;
+}
+
+void App::SetCurrentVolume(int vol) {
+    if (volume_ && volume_->Available()) {
+        volume_->SetVolume(vol);
+        return;
+    }
+    if (audio_) {
+        audio_->SetVolume(vol);
+    }
+}
+
 int App::RunAecCalibration(std::string* error) {
     if (error) error->clear();
     if (!calib_) {
@@ -1316,6 +1358,16 @@ int App::RunAecCalibration(std::string* error) {
     XZ_LOGI("[aec-calib] starting (volume %d%%)", cal_vol);
     fprintf(stderr, "[aec-calib] starting at volume %d%%\n", cal_vol);
 
+    // With the system-volume controller active the audible level is the Android
+    // system volume (the internal software volume is fixed at 100): raise the
+    // system volume so the calibration burst produces a measurable echo, and
+    // restore it afterwards.
+    const bool sys_vol_avail = volume_ && volume_->Available();
+    const int old_sys_vol = sys_vol_avail ? volume_->Volume() : -1;
+    if (sys_vol_avail && old_sys_vol < 80) {
+        volume_->SetVolume(80);
+    }
+
     if (!calib_->Start(cal_vol)) {
         if (error) *error = "start failed";
         return -1;
@@ -1324,6 +1376,9 @@ int App::RunAecCalibration(std::string* error) {
     const int delay = calib_->WaitResult(12000);
     if (audio_ != nullptr) {
         audio_->SetVolume(old_vol);
+    }
+    if (sys_vol_avail && old_sys_vol >= 0) {
+        volume_->SetVolume(old_sys_vol);
     }
 
     if (delay < 0) {
@@ -1600,14 +1655,14 @@ int App::Run() {
         config_server_->SetKeyMonitorProvider([this]() {
             return key_monitor_.StatusJson();
         });
-        // Volume control: the web UI slider drives the software playback volume.
+        // Volume control: the status-page slider drives the effective playback
+        // volume - the Android system volume (APK) or the software playback
+        // volume (CLI/host).
         config_server_->SetVolumeGetter([this]() {
-            return audio_ ? audio_->Volume() : 50;
+            return CurrentVolume();
         });
         config_server_->SetVolumeSetter([this](int vol) {
-            if (audio_) {
-                audio_->SetVolume(vol);
-            }
+            SetCurrentVolume(vol);
         });
         config_server_->SetAecCalibCallback([this](std::string* error) {
             return RunAecCalibration(error);

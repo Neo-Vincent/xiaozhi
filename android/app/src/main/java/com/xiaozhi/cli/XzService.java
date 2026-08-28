@@ -32,6 +32,10 @@ public class XzService extends Service {
         // bridge) so the engine's AP provisioning mode and the config page's
         // WiFi form can reach WifiManager.
         WifiBridge.init(this);
+        // Initialise the system-volume bridge (caches AudioManager + resolves
+        // the JNI bridge) so the status-page slider / volume.* MCP tools /
+        // physical volume keys control the actual system volume.
+        VolumeBridge.init(this);
         // Auto-start the engine — no manual "start" button needed.
         XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
         startForegroundCompat();
@@ -44,6 +48,7 @@ public class XzService extends Service {
             AssetExtractor.extract(this);
             BluetoothBridge.init(this);
             WifiBridge.init(this);
+            VolumeBridge.init(this);
             XzNative.start(getFilesDir() + "/config.json", XzNative.DEFAULT_HTTP_PORT);
         }
         return START_STICKY;

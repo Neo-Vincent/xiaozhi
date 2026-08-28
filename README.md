@@ -20,9 +20,9 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
   （`aec_render_delay_ms`，实测 R1 约 670ms）、渲染参考按扬声器音量缩放、渲染/采集在
   单线程串行调用（详见「回声抑制说明」）。内置**一键校准**（MCP `aec.calibrate` + 状态页按钮），
   换设备可重新测量并自动写回配置。
-- **麦克风增益**: 软件固定增益（`mic_gain`，R1 实测 +10dB）。R1 4 麦阵列经 OpenSL 采集的信号
-  比正常语音低约 20-28dB，若不放大则服务器 ASR 识别质量很差；增益加在**原始采集（AEC 之前）**，
-  确保上传给 ASR 的信号始终处于满幅（详见「麦克风增益校准」）。
+- **麦克风增益**: 软件固定增益（`mic_gain`，R1 实测 **+18dB**）。R1 4 麦阵列经 OpenSL 采集的信号
+  比正常语音低约 20-28dB，若不放大则服务器 ASR 识别质量很差、且 VAD 门控会饿死唤醒词 KWS；
+  增益加在**原始采集（AEC 之前）**，确保上传给 ASR 的信号始终处于满幅（详见「麦克风增益校准」）。
 - **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
   模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
@@ -36,8 +36,9 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
 - **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。**R1 的 OK 键也是唤醒键**
   （App 前台焦点时按下 OK = 一次唤醒，与唤醒词走同一分派：未连接播「网络未连接」反馈、已连接
   idle/music 播「在的」后进会话、播报中直接打断）。**音量键控制播放音量**：音量加减键每按
-  一次调整 **5%**（按住连续调整，范围 0-100，与网页滑块 / `volume.*` MCP 工具是同一份软件
-  音量）。**唤醒优先级最高**：除
+  一次调整 **5%**（按住连续调整，范围 0-100，与网页滑块 / `volume.*` MCP 工具是同一份音量）。
+  **APK 下该音量就是 Android 系统音量**（AudioManager MUSIC 流，实际扬声器音量）；CLI/host
+  无 Java 上下文时回退为设备内软件音量。**唤醒优先级最高**：除
   `kListening`（麦克风已直连服务器）外，其余状态都可唤醒并打断当前任务——`kSpeaking`
   播报中唤醒直接取消后续 TTS（发 `abort_speaking` + 清播放缓冲）；`kMusic` 播放中唤醒
   暂停音乐；`kNotConnected` 未连接时唤醒播「网络未连接」提示音作反馈（不开始会话）。
@@ -357,14 +358,23 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 > 回到 ~6-12% 且唤醒词开头不再丢失（真机验证：TTS 回放「你好小智」扬声器回声被麦克风拾取，
 > KWS 正常唤醒并上报 `listen:start`）。
 
-**调参**：
-- `src/vad.cc` 的 `kPreGateDb`（-50 dBFS）：能量预门控阈值。低于它视为纯静音，跳过神经推理。
-  提高则省更多 CPU（但可能漏掉很轻的说话声），降低则更灵敏。
+**调参**（均可通过 `config.json` / 启动参数 / 网页配置页修改，无需重编译）：
+
+- `mic_gain`（dB，默认 **+18**）：麦克风固定数字增益。R1 4 麦阵列原始峰值约 **-28dBFS**
+  （比正常语音低 20-28dB），不放大则 VAD 门控 + 唤醒词 KWS 都只看到近乎静音、**唤醒词
+  根本不会触发**（门控把 KWS「饿死」）。+18dB 后语音峰值约 -12dBFS，ASR 与唤醒都正常。
+  建议以状态页 `mic_level` 为准调到人声时 ~70-80%（约 -12~-18dBFS）；太小唤醒/识别差，
+  太大放大底噪/残响。
+- `vad_threshold`（Silero 检测阈值，默认 0.25）：`src/vad.cc` 的 Silero 阈值。唤醒不灵可
+  调低（更灵敏，门控更早打开喂 KWS），环境噪声大可调高。
+- `vad_pre_gate_db`（能量预门控阈值，默认 **-50 dBFS**）：`src/vad.cc` 的 `kPreGateDb`。
+  低于它视为纯静音、跳过神经推理。提高省更多 CPU（但可能漏掉很轻的说话声），降低则更灵敏。
+- `kws_preroll_frames`（唤醒词预滚窗口，默认 10 = 600ms）：`src/app.cc` 的
+  `kKwsPrerollFrames`。VAD 门控只在 `speaking()` 时喂 KWS，唤醒词开头靠这个窗口补回；
+  唤醒不可靠时适当加大，CPU 无影响（仅拷贝）。
 - `src/vad.cc` 的 `kNeuralHangoverFrames`（8，约 0.5s）：说话结束后 `speaking` 保持的帧数（迟滞）。
 - `src/vad.cc` 的 `kNeuralResetNoSpeechFrames`（50，约 3s）：有能量但 Silero 一直不判为语音时
   重置神经 VAD 的帧数（防止连续噪声/音乐让内部缓冲无界增长）。
-- `src/app.cc` 的 `kKwsPrerollFrames = 10`：唤醒词预滚窗口长度（10 × 60ms = 600ms）。VAD 门控
-  只在 `speaking()` 时喂 KWS，唤醒词开头靠这个窗口补回；唤醒不可靠时适当加大，CPU 无影响。
 
 ## 唤醒提示音（设备端本地提示）
 
@@ -474,7 +484,8 @@ src/mcp/
   （音乐期低 CPU）。AEC 关闭时设备在音乐期对 KWS **无条件喂帧**保证能唤醒，代价是音乐期
   CPU 明显升高（见「唤醒词 KWS CPU 优化」）。5s 静音检测在聆听态运行本地 VAD（音乐已暂停，
   麦克风干净，与 AEC 无关）。
-- **音量统一控制**：播放器不做内部音量缩放，音量统一由 `volume.*` 工具（AudioIO 软件音量）控制，
+- **音量统一控制**：播放器不做内部音量缩放，音量统一由 `volume.*` 工具控制
+  （APK → Android 系统音量 AudioManager MUSIC 流；CLI/host → AudioIO 软件音量），
   作用于 TTS/音乐等所有播放通路
 - **依赖注入**：MCP 工具通过 `IMediaPlayer` 接口访问播放器，MCP 模块不触碰核心实现
 - **R1 播放健壮性**：曾误判为 R1 OpenSL 驱动"停拉"，实为**代码 bug + 服务器断连**的组合——
@@ -610,12 +621,17 @@ R1 音乐播放最初音质差（杂音/吱吱声/快进）。逐层排查后最
 
 | 工具 | 说明 |
 |------|------|
-| `volume.set(volume)` | 设置音响播放音量（0-100） |
-| `volume.get` | 查询音响当前音量（0-100） |
+| `volume.set(volume)` | 设置播放音量（0-100） |
+| `volume.get` | 查询当前播放音量（0-100） |
 
-通过注入的 `AudioIO` 接口控制**音响输出音量**（与 web 界面音量滑块同一份软件音量，作用于
-TTS/音乐/所有播放通路；`--no-audio` 无音频设备时返回当前设定值不落盘）。依赖注入与
-`IMediaPlayer` 一致，MCP 模块不触碰核心实现。
+通过注入的 `IVolumeController`（Android APK → `AudioManager` 系统音量）或 `AudioIO` 软件音量
+（CLI/host 回退）接口控制**播放音量**，与 web 状态页音量滑块、物理音量键是同一份音量。APK 下
+调节的是 Android 系统 MUSIC 流音量（0-100%），状态页滑块即真实扬声器音量；此时设备内部软件
+音量固定为 100%（避免双重衰减），系统音量变化也会被 `volume.get` 如实返回。`--no-audio`
+无音频设备时返回当前设定值不落盘。依赖注入与 `IMediaPlayer` 一致，MCP 模块不触碰核心实现。
+实现：`src/volume.{h,cc}` 接口 + 工厂，`src/volume_jni.cc`（APK JNI → Java `VolumeBridge.java` ->
+`AudioManager`），`src/volume_stub.cc`（CLI/host）；`VolumeBridge` 在 `XzService` 启动时
+`init()`（与 `WifiBridge`/`BluetoothBridge` 同模式）。
 
 ### 蓝牙工具（bt.*）
 
@@ -834,7 +850,8 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
    - 实测（播放周期测试音 + 麦克风互相关，见下）：R1 回声路径延迟约 **670ms**（各音量 610-704ms
      稳定）。`TTS 播放缓冲从 32 帧减到 6 帧`，让延迟更小更稳定。
 3. **参考电平匹配**：播放按软件音量缩放（默认 50%），但渲染参考用满幅信号，回声路径增益相差
-   ~14dB。修复：**渲染参考按当前扬声器音量缩放**，与真实回波电平匹配，AEC 建模更准、少压制人声。
+   ~14dB。修复：**渲染参考按当前播放音量缩放**（APK 下即 Android 系统音量），与真实回波电平
+   匹配，AEC 建模更准、少压制人声。
 4. **一键校准**：不同设备 OpenSL/HAL 延迟不同，换设备需重测。内置 `AecCalibrator`
    （`src/aec_calib.cc`）播放周期测试音、折叠采集信号互相关求延迟，通过：
    - **MCP 工具** `aec.calibrate`
@@ -852,9 +869,13 @@ R1 4 麦阵列经 OpenSL 采集的信号极低（原始峰值约 **-28dBFS**，�
 
 - 尝试过 WebRTC AGC 的 `compression_gain_db`，实测在该版本（webrtc-audio-processing v1.3）**不生效**，
   故用确定性软件增益。
-- 配置项：`mic_gain`（dB，默认 0）；CLI 参数 `--mic-gain <db>`。
+- 配置项：`mic_gain`（dB，**默认 18**）；CLI 参数 `--mic-gain <db>`；网页配置页可调。
 - 增益位置：`AudioCaptureHandler` 中原始 PCM 先放大再进 AEC（`src/app.cc`）。
-- 验证：开增益前 ASR 为乱码；+10dB 后可完整识别。增益过大（如 +18dB）会把背景噪声/扬声器
+- **与 VAD 门控的关系**：mic_gain 太低会直接导致唤醒词失效——VAD 门控只在 `speaking()`
+  为真时喂唤醒词 KWS，信号太弱时 VAD 判不出「有人说话」，KWS 被饿死。检查顺序：
+  状态页看 `mic_level`（人声 ~70-80% 合适）和 `vad_speaking`（说话时应变 true）、
+  `/api/status` 看 `mic_gain`/`vad_threshold` 实际生效值。
+- 验证：开增益前 ASR 为乱码；+18dB 后可完整识别。增益过大（如 +24dB）会把背景噪声/扬声器
   残响一起放大，反而降低 ASR 准确率，建议用 WAV dump 调到语音峰值约 -12~-18dBFS。
 
 ## AEC 校准工具（独立 APK）
@@ -879,8 +900,8 @@ tools/aec_calib/build.sh -a $ANDROID_NDK -b $ANDROID_BUILD_TOOLS -j $ANDROID_PLA
 - 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
 - 音频统一走 OpenSL ES（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常），无 ALSA 通路。
 - `aec_render_delay_ms`（回声路径延迟）和 `mic_gain`（麦克风增益）与具体设备相关：R1 实测
-  670ms / +10dB，换设备后可用内置校准（`aec.calibrate` 或状态页按钮）重新测量延迟；增益需按
-  WAV dump 电平手工调整。
+  670ms / +18dB，换设备后可用内置校准（`aec.calibrate` 或状态页按钮）重新测量延迟；增益需按
+  WAV dump 电平手工调整（太小唤醒词 VAD 门控会饿死 KWS，建议人声峰值 -12~-18dBFS）。
 - **AEC 默认关闭**（`use_aec:false`）。开启本地 AEC3 时注意：近端人声可能被过度压制导致 ASR
   漏识别，且 AEC 会占用额外 CPU（空闲 ~12%）；R1 上的回声主要靠**自播抑制**（`kSpeaking` 时
   不上报 VAD）+ 服务端 AEC 兜底。
