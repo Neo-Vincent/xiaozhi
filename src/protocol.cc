@@ -189,6 +189,21 @@ bool Protocol::SendAudio(std::unique_ptr<AudioStreamPacket> packet) {
     return ws_.SendBinary(packet->payload.data(), packet->payload.size());
 }
 
+bool Protocol::ValidV2Frame(size_t len, uint32_t psize) {
+    if (len < sizeof(BinaryProtocol2)) {
+        return false;
+    }
+    // The subtractive form is overflow-safe on 32-bit (additive form wraps).
+    return psize <= len - sizeof(BinaryProtocol2);
+}
+
+bool Protocol::ValidV3Frame(size_t len, uint16_t psize) {
+    if (len < sizeof(BinaryProtocol3)) {
+        return false;
+    }
+    return psize <= len - sizeof(BinaryProtocol3);
+}
+
 void Protocol::HandleBinaryMessage(const uint8_t* data, size_t len) {
     XZ_LOGD("recv binary frame: len=%zu version=%d", len, version_);
     if (version_ == 2) {
@@ -199,7 +214,7 @@ void Protocol::HandleBinaryMessage(const uint8_t* data, size_t len) {
         uint16_t type = ntohs(bp2->type);
         uint32_t ts = ntohl(bp2->timestamp);
         uint32_t psize = ntohl(bp2->payload_size);
-        if (sizeof(BinaryProtocol2) + psize > len) {
+        if (!ValidV2Frame(len, psize)) {
             return;
         }
         if (on_incoming_audio_) {
@@ -216,7 +231,7 @@ void Protocol::HandleBinaryMessage(const uint8_t* data, size_t len) {
         }
         auto* bp3 = reinterpret_cast<BinaryProtocol3*>(const_cast<uint8_t*>(data));
         uint16_t psize = ntohs(bp3->payload_size);
-        if (sizeof(BinaryProtocol3) + psize > len) {
+        if (!ValidV3Frame(len, psize)) {
             return;
         }
         if (on_incoming_audio_) {

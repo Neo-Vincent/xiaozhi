@@ -45,7 +45,8 @@ enum ListeningMode {
 // Server-side events delivered to the application.
 struct ServerMessage {
     std::string type;       // tts / stt / llm / mcp / system / alert / custom
-    cJSON* root = nullptr;  // owned by the callback (copy if retained)
+    cJSON* root = nullptr;  // valid only during the callback: freed by protocol.cc
+                            // right after the handler returns (do NOT retain it)
 };
 
 class Protocol {
@@ -62,6 +63,12 @@ public:
                  int version = 1, int timeout_ms = 10000);
 
     void Close();
+
+    // Validate a v2/v3 binary frame payload size against the received length.
+    // Exposed as static for unit testing: the v2 check must not overflow on
+    // 32-bit (psize is uint32; `sizeof + psize` would wrap for 0xFFFFFFF0).
+    static bool ValidV2Frame(size_t len, uint32_t psize);
+    static bool ValidV3Frame(size_t len, uint16_t psize);
 
     bool IsConnected() const { return connected_; }
     bool IsAudioChannelOpened() const { return connected_ && !error_occurred_; }

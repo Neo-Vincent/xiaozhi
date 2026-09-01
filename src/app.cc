@@ -100,6 +100,23 @@ App::App(const Config& config) : config_(config) {
 
 App::~App() {
     running_ = false;
+    // Stop the HTTP server FIRST: its thread runs config handlers that touch
+    // config_server_/log_store_/media_player_/protocol_, and member destruction
+    // order is reverse-declaration (those die before http_server_). Joining here
+    // guarantees no handler can touch a destroyed object at shutdown.
+    if (http_server_) {
+        http_server_->Stop();
+    }
+    // Long-running MCP tools (AEC calibration, BT scan, music open/stop) run on
+    // the McpServer async worker; join it now so no in-flight tool outlives the
+    // App members its callback captures.
+    if (mcp_server_) {
+        mcp_server_->StopAsyncWorker();
+    }
+    // Background web-UI AEC calibration worker.
+    if (aec_calib_thread_.joinable()) {
+        aec_calib_thread_.join();
+    }
     if (event_thread_.joinable()) event_thread_.join();
     if (keyboard_thread_.joinable()) keyboard_thread_.join();
     if (encoder_thread_.joinable()) encoder_thread_.join();
@@ -1396,6 +1413,34 @@ int App::RunAecCalibration(std::string* error) {
     return delay;
 }
 
+void App::RequestAecCalibration(std::string* error) {
+    if (error) error->clear();
+    bool expected = false;
+    if (!aec_calib_pending_.compare_exchange_strong(expected, true)) {
+        if (error) *error = "already running";
+        return;
+    }
+    aec_calib_result_.store(-1);
+    {
+        std::lock_guard<std::mutex> lock(aec_calib_mutex_);
+        aec_calib_error_.clear();
+    }
+    // Reap any finished previous worker before reassigning the joinable.
+    if (aec_calib_thread_.joinable()) {
+        aec_calib_thread_.join();
+    }
+    aec_calib_thread_ = std::thread([this]() {
+        std::string err;
+        const int r = RunAecCalibration(&err);
+        {
+            std::lock_guard<std::mutex> lock(aec_calib_mutex_);
+            aec_calib_error_ = err;
+        }
+        aec_calib_result_.store(r);
+        aec_calib_pending_.store(false);
+    });
+}
+
 bool App::SendChatText(const std::string& text) {
     if (protocol_ == nullptr || !protocol_->IsConnected()) {
         fprintf(stderr, "[chat] not connected to server\n");
@@ -1481,10 +1526,13 @@ void App::EventLoop() {
                             (long long)(kSpeakingStallMs / 1000));
                     EndSession(true, music_suspended_);
                 }
-                // Keep the R1's flaky OpenSL player pulling while music plays
-                // (re-assert PLAYING every ~2 s; no-op elsewhere).
-                if (State() == DeviceState::kMusic && audio_ &&
-                    (NowMs() - last_keepalive_ms_ >= 2000)) {
+                // OpenSL watchdog: the R1's player can silently stop pulling queued buffers
+                // (it does not always resume after an underrun), which would freeze
+                // the event loop through Play()'s (now bounded) wait while TTS or
+                // music output is stuck. Re-assert PLAYING / reset the queue every
+                // ~2 s in any state that outputs audio; a no-op when nothing is
+                // queued and while no player is active.
+                if (audio_ && (NowMs() - last_keepalive_ms_ >= 2000)) {
                     last_keepalive_ms_ = NowMs();
                     audio_->KeepPlaybackAlive();
                 }
@@ -1664,9 +1712,16 @@ int App::Run() {
         config_server_->SetVolumeSetter([this](int vol) {
             SetCurrentVolume(vol);
         });
-        config_server_->SetAecCalibCallback([this](std::string* error) {
-            return RunAecCalibration(error);
+        config_server_->SetAecCalibStartCallback([this](std::string* error) {
+            RequestAecCalibration(error);
         });
+        config_server_->SetAecCalibStatusProvider(
+            [this](bool& running, int& result, std::string& err) {
+                running = aec_calib_pending_.load();
+                result = aec_calib_result_.load();
+                std::lock_guard<std::mutex> lock(aec_calib_mutex_);
+                err = aec_calib_error_;
+            });
         // LED: the web UI reads status and drives the master switch / manual
         // color (a test means); auto mode mirrors the device state.
         config_server_->SetLedStatusProvider([this]() {

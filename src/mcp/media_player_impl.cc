@@ -66,7 +66,11 @@ bool MediaPlayer::RingPush(const int16_t* data, size_t samples, int64_t stall_ms
     size_t available = (ring_tail_ + ring_cap_ - ring_head_) % ring_cap_;
     size_t free_space = ring_cap_ - 1 - available;
     while (free_space < samples && !abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
-        if (std::chrono::steady_clock::now() >= deadline) {
+        // A pause intentionally stops the output thread from draining the ring,
+        // so a full ring during kPaused is NOT a stall: keep waiting (released
+        // by Resume()/Stop()) instead of force-ending the track.
+        if (state_ != IMediaPlayer::PlayerState::kPaused &&
+            std::chrono::steady_clock::now() >= deadline) {
             return false;
         }
         ring_cv_.wait_for(lock, std::chrono::milliseconds(5));
@@ -174,6 +178,16 @@ void MediaPlayer::Resume() {
 void MediaPlayer::Stop() {
     abort_ = true;
     SetPlayerState(IMediaPlayer::PlayerState::kIdle);
+    // The output thread can be blocked forever in PlayToDevice()'s PushPcm wait
+    // when the device stalls: FlushPlayback() empties the pending queues and
+    // notifies the waiters, so it exits. The decode thread can be blocked in the
+    // stream recv (up to its 10 s SO_RCVTIMEO): Shutdown() aborts that recv
+    // immediately, so the joins below are prompt instead of stalling a caller
+    // that runs on the event loop (music.stop / music.play / ~MediaPlayer).
+    if (audio_) {
+        audio_->FlushPlayback();
+    }
+    stream_.Shutdown();
     if (decode_thread_.joinable()) {
         decode_thread_.join();
     }
@@ -251,6 +265,7 @@ void MediaPlayer::DecodeLoop() {
     std::vector<int16_t> pcm(static_cast<size_t>(MINIMP3_MAX_SAMPLES_PER_FRAME) * 2);
     bool eof = false;
     bool stalled = false;
+    bool stream_error = false;
     size_t decoded_frames = 0;
     auto last_beat = std::chrono::steady_clock::now();
 
@@ -263,7 +278,14 @@ void MediaPlayer::DecodeLoop() {
         }
         if (!eof && inbuf.size() < 8192) {
             int r = stream_.Read(tmp, sizeof(tmp));
-            if (r <= 0) {
+            if (r < 0) {
+                // Network error / read timeout. This is NOT a natural end: stop
+                // the track but do NOT report music.finished (the server must
+                // not switch track or end the session because the stream hic-
+                // cupped). r == 0 is the real EOF and does report finished.
+                stream_error = true;
+                eof = true;
+            } else if (r == 0) {
                 eof = true;
             } else {
                 inbuf.insert(inbuf.end(), tmp, tmp + r);
@@ -354,7 +376,10 @@ void MediaPlayer::DecodeLoop() {
     stream_.Close();
 
     if (state_ != IMediaPlayer::PlayerState::kIdle) {
-        if (!stalled && track_ended_cb_) {
+        if (stream_error) {
+            XZ_LOGE("[music] stream error; stopping track (no music.finished)");
+        }
+        if (!stalled && !stream_error && track_ended_cb_) {
             // True natural end (decoded to EOF): notify the server.
             track_ended_cb_();
         }

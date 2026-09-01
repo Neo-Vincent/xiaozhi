@@ -70,6 +70,21 @@ enable_testing()
 add_test(NAME protocol_test COMMAND protocol_test)
 add_test(NAME resampler_test COMMAND resampler_test)
 
+# Protocol binary-frame boundary regression (v2 32-bit overflow fix). Links the
+# real Protocol + WebSocket so ValidV2Frame/ValidV3Frame are exercised.
+find_package(OpenSSL REQUIRED)
+add_executable(protocol_boundary_test protocol_boundary_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/protocol.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/websocket.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON/cJSON.c)
+target_include_directories(protocol_boundary_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON)
+target_link_libraries(protocol_boundary_test PRIVATE ${OPENSSL_CRYPTO_LIBRARY} ${OPENSSL_SSL_LIBRARY} Threads::Threads)
+add_test(NAME protocol_boundary_test COMMAND protocol_boundary_test)
+
 # Validated device state machine.
 add_executable(state_machine_test state_machine_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/state_machine.cc)

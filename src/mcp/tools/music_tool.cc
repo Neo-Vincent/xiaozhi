@@ -39,6 +39,9 @@ McpTool* MusicTools::MakePlayTool() {
         }
         return {false, "ok"};
     });
+    // Play() opens the HTTP stream synchronously (DNS/connect/headers), which
+    // can take long: run it off the event loop thread.
+    tool->SetAsync();
     return tool;
 }
 
@@ -77,6 +80,9 @@ void MusicTools::Register(McpServer& server) {
         player->Stop();
         return {false, "ok"};
     });
+    // Stop() joins the decode/output threads (may recreate the ~10 s recv
+    // timeout): run it off the event loop thread.
+    stop->SetAsync();
     server.RegisterTool(stop);
 
     server.RegisterTool(MakeStatusTool());

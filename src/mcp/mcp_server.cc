@@ -150,6 +150,60 @@ void McpServer::HandleNotificationsList(const cJSON* payload) {
     cJSON_Delete(res);
 }
 
+McpServer::~McpServer() {
+    StopAsyncWorker();
+}
+
+void McpServer::StopAsyncWorker() {
+    bool do_join = false;
+    {
+        std::lock_guard<std::mutex> lock(async_mutex_);
+        async_stop_ = true;
+        async_cv_.notify_all();
+        do_join = async_thread_.joinable();
+    }
+    if (do_join) {
+        async_thread_.join();
+    }
+    std::lock_guard<std::mutex> lock(async_mutex_);
+    async_stop_ = false;
+    async_thread_ = std::thread();
+    async_queue_.clear();
+}
+
+void McpServer::EnqueueAsync(int id, McpTool* tool, std::map<std::string, McpArg> args) {
+    std::lock_guard<std::mutex> lock(async_mutex_);
+    if (async_stop_) {
+        return;
+    }
+    if (!async_thread_.joinable()) {
+        async_stop_ = false;
+        async_thread_ = std::thread(&McpServer::AsyncWorkerLoop, this);
+    }
+    async_queue_.push_back(AsyncJob{id, tool, std::move(args)});
+    async_cv_.notify_one();
+}
+
+void McpServer::AsyncWorkerLoop() {
+    while (true) {
+        AsyncJob job;
+        {
+            std::unique_lock<std::mutex> lock(async_mutex_);
+            async_cv_.wait(lock, [this] { return async_stop_ || !async_queue_.empty(); });
+            if (async_stop_) {
+                break;
+            }
+            job = std::move(async_queue_.front());
+            async_queue_.pop_front();
+        }
+        // A long-running tool executes here, never on the event loop / HTTP
+        // thread. It may take seconds (BT scan, music open) or ~12 s (AEC
+        // calibration) without freezing the device.
+        McpResult result = job.tool->Call(job.args);
+        SendResult(job.id, result);
+    }
+}
+
 void McpServer::HandleToolsCall(const cJSON* payload) {
     const cJSON* id = cJSON_GetObjectItem(payload, "id");
     if (id == nullptr || !cJSON_IsNumber(id)) {
@@ -202,6 +256,13 @@ void McpServer::HandleToolsCall(const cJSON* payload) {
             args[a->string] = arg;
             a = a->next;
         }
+    }
+
+    if (tool->async()) {
+        // Run on the async worker so the event loop / HTTP thread never blocks
+        // for a potentially long tool call; the reply is sent when it finishes.
+        EnqueueAsync(id->valueint, tool, std::move(args));
+        return;
     }
 
     McpResult result = tool->Call(args);

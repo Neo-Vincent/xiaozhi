@@ -85,6 +85,7 @@ void BluetoothTools::Register(McpServer& server) {
         os << "ok, 可被发现 " << (seconds <= 0 ? "不限时" : std::to_string(seconds) + " 秒");
         return {false, os.str()};
     });
+    discoverable->SetAsync();
     server.RegisterTool(discoverable);
 
     auto* scan = new McpTool("bt.scan", "扫描附近蓝牙设备，返回设备列表。");
@@ -99,6 +100,8 @@ void BluetoothTools::Register(McpServer& server) {
         if (ms > 60000) ms = 60000;
         return {false, bt->ScanJson(ms)};
     });
+    // A BT scan blocks the tool thread for seconds up to 60 s: run async.
+    scan->SetAsync();
     server.RegisterTool(scan);
 
     auto* pair = new McpTool("bt.pair", "与指定 MAC 地址的设备发起配对。");

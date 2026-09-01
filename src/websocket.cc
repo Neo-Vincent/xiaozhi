@@ -1,8 +1,10 @@
 #include "websocket.h"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -39,7 +41,11 @@ int64_t NowMs() {
         .count();
 }
 
-int OpenTcpSocket(const std::string& host, uint16_t port, std::string& err) {
+// Blocking connect() has no timeout (a black-hole IP stalls ~2 minutes per
+// address) and the caller (the event loop's reconnect path) cannot afford that.
+// Connect with poll(), bounded by an overall deadline across all resolved
+// addresses, so Connect(url, timeout_ms) actually honors its timeout.
+int OpenTcpSocket(const std::string& host, uint16_t port, int timeout_ms, std::string& err) {
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -54,26 +60,80 @@ int OpenTcpSocket(const std::string& host, uint16_t port, std::string& err) {
         return -1;
     }
 
+    if (timeout_ms <= 0) {
+        timeout_ms = 5000;
+    }
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+
     int fd = -1;
-    for (struct addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
+    bool connected = false;
+    for (struct addrinfo* ai = res; ai != nullptr && !connected; ai = ai->ai_next) {
+        const auto before = std::chrono::steady_clock::now();
+        if (before >= deadline) {
+            break;
+        }
         fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
         if (fd < 0) {
             continue;
         }
+        const int flags = fcntl(fd, F_GETFL, 0);
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+        const int cret = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (cret == 0) {
+            connected = true;
+            fcntl(fd, F_SETFL, flags);
+            break;
+        }
+        if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
+            close(fd);
+            fd = -1;
+            continue;
+        }
+        const auto remain_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   deadline - before)
+                                   .count();
+        if (remain_ms <= 0) {
+            close(fd);
+            fd = -1;
+            break;
+        }
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        const int pr = poll(&pfd, 1, static_cast<int>(remain_ms));
+        if (pr <= 0) {
+            if (pr == 0) {
+                err = "tcp connect timeout";
+            }
+            close(fd);
+            fd = -1;
+            continue;
+        }
+        int soerr = 0;
+        socklen_t slen = sizeof(soerr);
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &slen);
+        if (soerr != 0) {
+            close(fd);
+            fd = -1;
+            continue;
+        }
+        connected = true;
+        fcntl(fd, F_SETFL, flags);
+    }
+    freeaddrinfo(res);
+    if (fd < 0 && err.empty()) {
+        err = "connect failed";
+    }
+    if (fd >= 0 && connected) {
+        // Restore bounded I/O for the connection phase that follows (does not
+        // affect connect()).
         struct timeval tv;
         tv.tv_sec = 5;
         tv.tv_usec = 0;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
-            break;
-        }
-        close(fd);
-        fd = -1;
-    }
-    freeaddrinfo(res);
-    if (fd < 0) {
-        err = "connect failed";
     }
     return fd;
 }
@@ -309,14 +369,13 @@ bool WebSocket::DoHandshake(const std::string& host, const std::string& path, bo
 }
 
 bool WebSocket::Connect(const std::string& url, int timeout_ms) {
-    (void)timeout_ms;
     Close();
 
     if (!ParseUrl(url, use_tls_, host_for_connect_, path_, port_)) {
         return false;
     }
 
-    fd_ = OpenTcpSocket(host_for_connect_, port_, last_error_);
+    fd_ = OpenTcpSocket(host_for_connect_, port_, timeout_ms, last_error_);
     if (fd_ < 0) {
         last_error_ = "tcp connect: " + last_error_;
         return false;

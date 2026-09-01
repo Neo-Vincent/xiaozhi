@@ -78,11 +78,19 @@ public:
     void SetVolumeGetter(std::function<int()> cb) { volume_getter_ = std::move(cb); }
     void SetVolumeSetter(std::function<void(int)> cb) { volume_setter_ = std::move(cb); }
 
-    // Run an AEC echo-path calibration. cb returns the measured delay in ms
-    // (>= 0) or -1 on failure (setting *error). Invoked from POST
-    // /api/aec/calibrate.
-    void SetAecCalibCallback(std::function<int(std::string* error)> cb) {
-        aec_calib_ = std::move(cb);
+    // Start/trigger an AEC echo-path calibration asynchronously. cb is invoked
+    // from POST /api/aec/calibrate, sets *error on failure to start, and MUST
+    // return without blocking (the calibration itself runs on the app's own
+    // worker thread; progress/completion is read via SetAecCalibStatusProvider).
+    void SetAecCalibStartCallback(std::function<void(std::string* error)> cb) {
+        aec_calib_start_ = std::move(cb);
+    }
+
+    // Runtime AEC calibration status for /api/status: cb fills whether a
+    // calibration is in progress, the last measured delay (>= 0) or -1, and a
+    // human-readable error string.
+    void SetAecCalibStatusProvider(std::function<void(bool&, int&, std::string&)> cb) {
+        aec_calib_status_ = std::move(cb);
     }
 
     // LED status for /api/led (JSON string, produced by the application from
@@ -150,7 +158,8 @@ private:
     std::function<std::string()> key_monitor_provider_;
     std::function<int()> volume_getter_;
     std::function<void(int)> volume_setter_;
-    std::function<int(std::string* error)> aec_calib_;
+    std::function<void(std::string* error)> aec_calib_start_;
+    std::function<void(bool&, int&, std::string&)> aec_calib_status_;
     std::function<std::string()> led_status_provider_;
     std::function<void(const LedControl&)> led_control_cb_;
     std::function<std::string()> wifi_status_provider_;

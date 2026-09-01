@@ -26,6 +26,8 @@ void AecTools::Register(McpServer& server) {
         os << "{\"ok\":true,\"aec_render_delay_ms\":" << delay << "}";
         return {false, os.str()};
     });
+    // Calibration blocks ~6 s (up to 12 s safety): run it off the event loop.
+    tool->SetAsync();
     server.RegisterTool(tool);
 }
 

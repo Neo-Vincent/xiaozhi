@@ -6,6 +6,12 @@
 
 namespace xzcli {
 
+namespace {
+int ClampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+double ClampDouble(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+float ClampFloat(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+}
+
 ConfigServer::ConfigServer(const std::string& config_path, Config& cfg)
     : config_path_(config_path), cfg_(cfg) {}
 
@@ -86,6 +92,12 @@ void ConfigServer::Attach(HttpServer& server) {
         if (key_monitor_provider_) {
             key_status = key_monitor_provider_();
         }
+        bool aec_calibrating = false;
+        int aec_calib_result = -1;
+        std::string aec_calib_error;
+        if (aec_calib_status_) {
+            aec_calib_status_(aec_calibrating, aec_calib_result, aec_calib_error);
+        }
         cJSON* root = cJSON_CreateObject();
         cJSON_AddStringToObject(root, "server_url", cfg_.server_url.c_str());
         cJSON_AddStringToObject(root, "connection", conn_state.c_str());
@@ -104,6 +116,9 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddNumberToObject(root, "uptime_seconds", sys.uptime_seconds);
         cJSON_AddNumberToObject(root, "volume", CurrentVolume());
         cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg_.aec_render_delay_ms);
+        cJSON_AddBoolToObject(root, "aec_calibrating", aec_calibrating);
+        cJSON_AddNumberToObject(root, "aec_calib_result", aec_calib_result);
+        cJSON_AddStringToObject(root, "aec_calib_error", aec_calib_error.c_str());
         cJSON_AddNumberToObject(root, "mic_gain", cfg_.mic_gain_db);
         cJSON_AddNumberToObject(root, "vad_pre_gate_db", cfg_.vad_pre_gate_db);
         cJSON_AddNumberToObject(root, "vad_threshold", cfg_.vad_threshold);
@@ -363,26 +378,35 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
     }
 
     if (req.form.count("protocol_version")) {
-        cfg_.protocol_version = std::atoi(set_str("protocol_version").c_str());
+        cfg_.protocol_version = ClampInt(std::atoi(set_str("protocol_version").c_str()), 1, 3);
     }
     if (req.form.count("frame_duration_ms")) {
-        cfg_.frame_duration_ms = std::atoi(set_str("frame_duration_ms").c_str());
+        // A hostile value (0, negative, huge) made the KWS pre-roll / encoder
+        // compute a zero-divisor or a multi-GB vector; bound it and require an
+        // integer number of samples per frame at the configured sample rate.
+        int ms = ClampInt(std::atoi(set_str("frame_duration_ms").c_str()), 20, 100);
+        if ((static_cast<long long>(cfg_.sample_rate) * ms) % 1000 != 0) {
+            ms = 60;
+        }
+        cfg_.frame_duration_ms = ms;
     }
     cfg_.use_aec = req.form.count("use_aec") > 0;
     cfg_.use_ns = req.form.count("use_ns") > 0;
     cfg_.use_audio = req.form.count("use_audio") > 0;
 
     if (req.form.count("mic_gain")) {
-        cfg_.mic_gain_db = std::atoi(set_str("mic_gain").c_str());
+        cfg_.mic_gain_db = ClampInt(std::atoi(set_str("mic_gain").c_str()), -20, 40);
     }
     if (req.form.count("vad_threshold")) {
-        cfg_.vad_threshold = static_cast<float>(std::atof(set_str("vad_threshold").c_str()));
+        cfg_.vad_threshold =
+            ClampFloat(static_cast<float>(std::atof(set_str("vad_threshold").c_str())), 0.0f, 1.0f);
     }
     if (req.form.count("vad_pre_gate_db")) {
-        cfg_.vad_pre_gate_db = std::atof(set_str("vad_pre_gate_db").c_str());
+        cfg_.vad_pre_gate_db =
+            ClampDouble(std::atof(set_str("vad_pre_gate_db").c_str()), -120.0, 0.0);
     }
     if (req.form.count("kws_preroll_frames")) {
-        cfg_.kws_preroll_frames = std::atoi(set_str("kws_preroll_frames").c_str());
+        cfg_.kws_preroll_frames = ClampInt(std::atoi(set_str("kws_preroll_frames").c_str()), 1, 50);
     }
 
     bool ok = SaveConfigFile(config_path_, cfg_);
@@ -408,19 +432,20 @@ int ConfigServer::CurrentVolume() const {
 void ConfigServer::HandlePostAecCalib(const HttpRequest& req, HttpResponse& res) {
     (void)req;
     res.content_type = "application/json";
-    if (!aec_calib_) {
+    if (!aec_calib_start_) {
         res.body = "{\"ok\":false,\"error\":\"calibration unavailable\"}";
         return;
     }
+    // Start asynchronously: the calibration itself runs on the app's worker
+    // thread, so this endpoint must not block the HTTP thread for ~12 s.
     std::string error;
-    int delay = aec_calib_(&error);
+    aec_calib_start_(&error);
     cJSON* root = cJSON_CreateObject();
-    if (delay < 0) {
-        cJSON_AddBoolToObject(root, "ok", false);
-        cJSON_AddStringToObject(root, "error", error.empty() ? "failed" : error.c_str());
-    } else {
-        cJSON_AddBoolToObject(root, "ok", true);
-        cJSON_AddNumberToObject(root, "aec_render_delay_ms", delay);
+    const bool started = error.empty();
+    cJSON_AddBoolToObject(root, "ok", started);
+    cJSON_AddBoolToObject(root, "started", started);
+    if (!started) {
+        cJSON_AddStringToObject(root, "error", error.c_str());
     }
     char* str = cJSON_PrintUnformatted(root);
     res.body = str ? str : "{\"ok\":false}";
@@ -639,10 +664,16 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "const cb=document.getElementById('calib'),cr=document.getElementById('calibres');"
             "cb.onclick=()=>{cb.disabled=true;cr.textContent='校准中...';"
             "fetch('/api/aec/calibrate',{method:'POST'}).then(r=>r.json()).then(j=>{"
-            "if(j.ok){cr.textContent='完成: '+j.aec_render_delay_ms+' ms';"
-            "document.getElementById('aecdelay').textContent=j.aec_render_delay_ms;"
-            "}else{cr.textContent='失败: '+(j.error||'');}"
-            "cb.disabled=false;}).catch(()=>{cr.textContent='失败';cb.disabled=false;});};"
+            "if(!j.ok||!j.started){cr.textContent='启动失败: '+(j.error||'');cb.disabled=false;return;}"
+            "const poll=setInterval(()=>{"
+            "fetch('/api/status').then(r=>r.json()).then(s=>{"
+            "if(s.aec_calibrating)return;"
+            "clearInterval(poll);"
+            "if(s.aec_calib_result>=0){cr.textContent='完成: '+s.aec_calib_result+' ms';"
+            "document.getElementById('aecdelay').textContent=s.aec_calib_result;"
+            "}else{cr.textContent='失败: '+(s.aec_calib_error||'');}"
+            "cb.disabled=false;}).catch(()=>{clearInterval(poll);cr.textContent='失败';cb.disabled=false;});"
+            "},1000);}).catch(()=>{cr.textContent='失败';cb.disabled=false;});};"
             "const ledEn=document.getElementById('led_en'),"
             "ledAuto=document.getElementById('led_auto'),"
             "ledOff=document.getElementById('led_off'),"

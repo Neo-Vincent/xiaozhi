@@ -145,9 +145,14 @@ public:
 
     // Run an AEC echo-path calibration (plays a test burst, measures the mic
     // echo delay, updates aec_render_delay_ms and persists it). Blocks up to
-    // ~8 s. Returns the measured delay in ms (>= 0), or -1 with *error set.
+    // ~12 s. Returns the measured delay in ms (>= 0), or -1 with *error set.
     int RunAecCalibration(std::string* error);
     bool AecCalibrating() const { return calib_ && calib_->calibrating(); }
+
+    // Start an AEC calibration in the background and return immediately (used
+    // by the web UI, which cannot block ~12 s on its HTTP thread). Progress and
+    // the final result/error are read via the /api/status provider.
+    void RequestAecCalibration(std::string* error);
 
 private:
     void InitAudio();
@@ -250,6 +255,13 @@ private:
     std::unique_ptr<AudioIO> audio_;
     std::unique_ptr<Aec> aec_;
     std::unique_ptr<AecCalibrator> calib_;
+    // Background AEC calibration worker + state (web UI async path). The worker
+    // is joined in ~App before any member the calibration touches is destroyed.
+    std::mutex aec_calib_mutex_;
+    std::thread aec_calib_thread_;
+    std::atomic<bool> aec_calib_pending_{false};
+    std::atomic<int> aec_calib_result_{-1};
+    std::string aec_calib_error_;
     VadDetector vad_;  // local VAD + mic level for the web status page
     std::unique_ptr<OpusCodec> encoder_;
     std::unique_ptr<OpusCodec> decoder_;

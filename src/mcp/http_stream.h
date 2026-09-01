@@ -1,7 +1,9 @@
 #ifndef XIAOZHI_CLI_HTTP_STREAM_H
 #define XIAOZHI_CLI_HTTP_STREAM_H
 
+#include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -20,6 +22,11 @@ public:
     // read (possibly after following redirects). Connect timeout in seconds.
     bool Open(const std::string& url, int timeout_s = 10);
 
+    // Abort a blocked recv() on the current connection (e.g. from another
+    // thread, to unblock the decode thread during shutdown). Idempotent; the
+    // next Open()/Close() resets the socket.
+    void Shutdown();
+
     // Read up to `len` bytes into `buf`. Returns bytes read, 0 on EOF,
     // -1 on error.
     int Read(uint8_t* buf, size_t len);
@@ -32,8 +39,12 @@ public:
     int64_t content_length() const { return content_length_; }
 
 private:
-    bool OpenOnce(const std::string& url, std::string& location, bool& redirect);
+    bool OpenOnce(const std::string& url, std::string& location, bool& redirect,
+                  std::chrono::steady_clock::time_point deadline);
     int fd_ = -1;
+    // Guards fd_: Stop() may Shutdown() from another thread while the decode
+    // thread reads it in Read()/Close(). Never held across a blocking recv().
+    std::mutex fd_mutex_;
     int status_ = 0;
     int64_t content_length_ = -1;
     std::vector<uint8_t> header_buf_;

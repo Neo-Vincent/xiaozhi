@@ -332,8 +332,20 @@ void OpenSlAudioIO::PushPcm(std::deque<int16_t>& pending, size_t max_pending,
     }
     std::unique_lock<std::mutex> lock(play_mutex_);
     const auto t0 = std::chrono::steady_clock::now();
+    const auto deadline = t0 + std::chrono::milliseconds(2000);
     while (running_ && pending.size() + samples > max_pending) {
-        play_cv_.wait(lock);
+        if (std::chrono::steady_clock::now() >= deadline) {
+            // The consumer (OpenSL/HAL) has not drained the buffer in time. Play()
+            // runs on the event loop for TTS and on the media output thread for
+            // music, so blocking forever here would freeze the device; drop the
+            // frame instead (a short audio gap), and let KeepPlaybackAlive reset
+            // a stuck device.
+            XZ_LOGE("[opensl] PushPcm timed out after 2s (device not draining); "
+                    "dropping %zu samples",
+                    samples);
+            return;
+        }
+        play_cv_.wait_for(lock, std::chrono::milliseconds(50));
     }
     const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0)
