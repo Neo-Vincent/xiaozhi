@@ -4,7 +4,9 @@
 1GB RAM，Debian 9 armv7）的方案与使用说明。核心是**复用板上 librespeaker
 SDK 的 6 麦阵列能力**（Alango VEP：AEC 回声消除 + BF 波束成形 + NR 降噪），
 由 SDK 从 8 通道原始采集里完成处理，xiaozhi 只消费处理后的单通道干净人声；
-唤醒词用 **sherpa-onnx**，为了绕开板子的老 glibc 而跑在一个**全静态 helper 进程**里。
+唤醒词用 **MNN**（`kws_mnn`，sherpa-onnx 逻辑的 MNN 移植），**进程内直接运行**：用与
+板子完全同版本的 **GCC 6.3.0** 交叉工具链编译 MNN 静态库，再由板端 g++ 6.3 链进主程序
+（现代工具链编出的目标依赖 glibc 2.32+ 的符号，板子上链接不了）。
 
 > 目标板：`192.168.9.101`（用户 `neo`，SSH 免密）。系统：Debian 9
 > (stretch)，glibc 2.24，内核 `4.4.138-respeaker-r0`，见 `/etc/issue.net`。
@@ -34,27 +36,36 @@ SDK 的 6 麦阵列能力**（Alango VEP：AEC 回声消除 + BF 波束成形 + 
   同时被 SDK 的 `PulseCollectorNode` 依赖，所以运行时**必须**保持 PulseAudio
   在跑（默认镜像已自动运行）。
 
-## 2. 唤醒词（sherpa-onnx，静态 helper + socketpair）
+## 2. 唤醒词（MNN，进程内运行）
 
-板子 glibc 2.24，而上游 sherpa-onnx 的 arm 产物要求 glibc ≥2.27（新版 API 还要
-libstdc++ `GLIBCXX_3.4.29`），直接跑不了。解决办法：**交叉编译一个完全静态的
-armv7 `kws_helper`**（静态链接 glibc，不依赖板子运行时），主程序与它通信。
+板子 glibc 2.24 / g++ 6.3。现代交叉工具链（GCC 13）编出的目标会引用
+`__libc_single_threaded`（glibc 2.32+）等新符号，在板端**链接不上**；所以这里用
+**与板子完全同版本的 GCC 6.3.0 交叉工具链**（Debian stretch，glibc 2.24、
+libstdc++ GLIBCXX_3.4.22）在主机上把**整个 xiaozhi_cli 交叉编译**出来（动态链接
+板子的 librespeaker/ALSA/OpenSSL，静态链接 MNN），板子只收二进制、**不在板端编译**，
+KWS 在主程序进程内直接运行。
 
-- 助手源码：`tools/kws_helper.cc`（复用 `src/wake_word_sherpa.cc` 的同一套 KWS 逻辑）。
-- 主程序侧引擎：`src/wake_word_helper.cc`（`ExternalWakeWord`）。
-- **IPC**：`AF_UNIX` + `SOCK_SEQPACKET` 的 `socketpair`（双向、带消息边界）。
-  主程序把 PCM 帧作为数据报发过去，helper 把 `READY` / `DETECTED <词>` 事件发回；
-  helper 的 fd 通过环境变量 `XZ_KWS_FD` 传入，日志走 stderr（不与协议混用 stdout）。
-  未设置 `XZ_KWS_FD` 时回退到 stdin/stdout（离线测试用）。
-- **VAD 门控**：`kws_helper` 内置 Silero VAD（`models/silero_vad.onnx`，`--vad` 传入），
-  只在说话段解码 KWS，并带 300ms 预滚（不切掉关键词头）。静音时不跑昂贵推理，
-  A7 上 CPU 从 ~220% 降到 ~25%。
-- **模型**：`models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01`。
+- **工具链**：`respeaker/setup_gcc6_toolchain.sh` 从 Debian stretch 归档拉取
+  `gcc-6/g++-6-arm-linux-gnueabihf` + `libc6-dev-armhf-cross`(2.24) 等解包到
+  `toolchain/gcc6`。
+- **板端 sysroot**：`respeaker/setup_board_sysroot.sh` 把板子的
+  librespeaker/snowboy/ALSA/OpenSSL 头与库拷到 `toolchain/board-sysroot`（供主机链接）。
+- **交叉编译 MNN**：`respeaker/kws_mnn/CMakeLists.txt` + `respeaker/build_kws_mnn.sh`
+  用 `cmake/respeaker-gcc6.toolchain.cmake` 编出 `libMNN.a` +
+  `libkaldi-native-fbank-core.a` + `libkissfft-float.a`，stage 到
+  `build-respeaker-kws/stage/{lib,include}`。
+- **交叉编译主程序**：`respeaker/build_respeaker.sh` 用 GCC 6.3 + 板端 sysroot +
+  MNN 静态库编出 `build-respeaker/xiaozhi_cli`（`src/wake_word_mnn.cc` +
+  `src/kws_mnn/*` 直接编入）。
+- **能量门控**：主程序沿用 `src/app.cc` 的 VAD 门控 + 预滚（`kws_always_feed` 时
+  连续喂），唤醒词引擎内部靠 trailing-blanks 自动重武装。
+- **模型**：`models/kws-zipformer-wenetspeech-3.3M-MNN`（sherpa-onnx wenetspeech 3.3M
+  的 MNN 转换：`encoder-*.mnn`/`decoder-*.mnn`/`joiner-*.mnn` + `tokens.txt`）。
   关键词走拼音 phone token，例如 `你好小智` →
-  `n ǐ h ǎo x iǎo zh ì @你好小智`（`src/wake_word_sherpa.cc` 里的 `kMap` 做汉字→拼音；
+  `n ǐ h ǎo x iǎo zh ì @你好小智`（`src/wake_word_keywords.h` 里的 `kMap` 做汉字→拼音；
   表里没有的字会被跳过，换词时按需补充）。
 - **配置热更新**：网页保存配置后，若 `wake_word`/`wake_word_model` 变化，主程序会在
-  事件循环里重建引擎并重新拉起 `kws_helper`（无需手动重启）。
+  事件循环里就地重建唤醒词引擎（无需手动重启）。
 
 ## 3. RT 调度垫片
 
@@ -77,10 +88,13 @@ SSH 登录（rtprio=0）会失败。
 | `src/audio_io_respeaker.{h,cc}` | `AudioIO` 后端：librespeaker 采集链 + ALSA 播放 |
 | `src/respeaker_rt_shim.cc` | 容忍 `pthread_setschedparam` EPERM 的垫片 |
 | `src/aec_stub.cc` | 无 WebRTC 时的 `Aec` 空实现（`Init()` 返回 false） |
-| `src/wake_word_helper.cc` | 外部 KWS 引擎（socketpair 拉起/通信 `kws_helper`） |
-| `src/wake_word_stub.cc` | 无外部 KWS 时的唤醒词工厂（返回 nullptr） |
-| `tools/kws_helper.cc` | 静态 helper：读 PCM、Silero VAD 门控、sherpa KWS、发事件 |
-| `respeaker/build_kws_helper.sh` | 在 x86 主机交叉编译出静态 `kws_helper` |
+| `src/wake_word_mnn.cc` | MNN 唤醒词引擎（进程内，`WakeWordEngine::Create()`） |
+| `src/kws_mnn/` | MNN KWS（特征/切块/transducer 解码/拼音匹配，移植自 sherpa-onnx） |
+| `respeaker/setup_gcc6_toolchain.sh` | 拉取与板子同版本的 GCC 6.3.0 交叉工具链 |
+| `respeaker/setup_board_sysroot.sh` | 把板端 librespeaker/ALSA/OpenSSL 头库拷到主机 sysroot |
+| `respeaker/build_kws_mnn.sh` | 用 GCC 6.3 交叉编译 MNN + kaldi-native-fbank 静态库 |
+| `respeaker/kws_mnn/CMakeLists.txt` | 上述静态库的 CMake 工程（stage lib+include） |
+| `respeaker/build_respeaker.sh` | 交叉编译整个 xiaozhi_cli（进程内 MNN） |
 | `src/audio_io.cc` | 后端工厂，`XZ_USE_RESPEAKER_BACKEND` 分支 |
 | `src/config.{h,cc}` | `vad_trigger`、`kws_always_feed`、`use_keyboard` 的 JSON/CLI |
 | `src/app.{h,cc}` | VAD 触发、KWS 喂送门控、唤醒状态、配置热更新 |
@@ -89,65 +103,64 @@ SSH 登录（rtprio=0）会失败。
 
 ## 5. 构建与部署
 
-在开发机（本仓库根）执行：
+首次需要准备三样东西（都在主机上，无需板端编译）：
 
 ```bash
-bash respeaker/deploy.sh            # 推源码 + 在板上取 SDK 依赖 + 板端编译 + 推 helper/模型
+bash respeaker/setup_gcc6_toolchain.sh   # 1. GCC 6.3 交叉工具链 -> toolchain/gcc6
+bash respeaker/setup_board_sysroot.sh    # 2. 板端头/库 -> toolchain/board-sysroot
+# 3. MNN + kaldi-native-fbank 静态库由 deploy 自动交叉编译
+```
+
+之后构建与部署：
+
+```bash
+bash respeaker/deploy.sh            # 交叉编译整个 xiaozhi_cli + 推送二进制/模型/配置
 bash respeaker/deploy.sh --run      # 构建后前台运行
 bash respeaker/deploy.sh --install  # 额外安装 systemd 服务（需要 sudo）
 ```
 
 `deploy.sh` 会：
 
-1. `tar` 推送 `src/`、`third_party/cJSON`、`third_party/minimp3`、`prompts/`、
-   `models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01`、
-   `models/silero_vad.onnx`、`respeaker/` 到板上 `~/xiaozhi-cli`；
-2. 运行 `respeaker/setup_sdk.sh`：**无需 root**，`apt-get download`
-   `librespeaker-dev` + `libopus-dev` 并 `dpkg-deb -x` 解包到 `~/xz-sdk/root`；
-3. 运行 `respeaker/board_build.sh`：板端 g++ 6.3 原生编译（不走 CMake，
-   因为镜像的 cmake 3.7 不支持 `CXX_STANDARD 17`）；
-4. 若存在 `build-respeaker/kws_helper` 则推送到板上（否则告警）。
+1. 用 GCC 6.3 交叉编译 MNN + kaldi-native-fbank 静态库；
+2. 用 `respeaker/build_respeaker.sh` 交叉编译整个 `xiaozhi_cli`（动态链接板端
+   librespeaker/ALSA/OpenSSL，静态链接 MNN）；
+3. 只推送 `build-respeaker/xiaozhi_cli`、`models/`、`prompts/`、`respeaker/`
+   （脚本/配置）到板上，**板端不做任何编译**。
 
-产物：`~/xiaozhi-cli/build-respeaker/xiaozhi_cli`（约 2.8MB）。
+产物：`~/xiaozhi-cli/build-respeaker/xiaozhi_cli`（armv7 动态可执行，约 5MB）。
 
-### 依赖来源（板端）
+### 依赖来源（板端 -> 主机 sysroot）
 
-- `librespeaker` / `librespeaker-dev`：Seeed apt 源
-  `http://respeaker.seeed.io/deb stretch`，运行时 `.so.2` 与 `libsnowboy.so` 已预装。
-- `libopus-dev`：Debian ELTS 镜像（清华源）。头在
-  `~/xz-sdk/root/usr/include/opus`，静态库可在板端直接链接。
-- OpenSSL：镜像里版本不一致（`/usr/lib` 是 1.1.0l，`/usr/local` 是 1.1.1c，
-  且 `libssl.so.1.1` 指向 `/usr/local`）。构建脚本链接 `/usr/local/lib`
-  的 **1.1.1c 静态库** 规避版本冲突；本移植用 `ws://`，运行时并不用 TLS。
+`setup_board_sysroot.sh` 会把下列文件从板子拷到 `toolchain/board-sysroot` 供主机链接：
 
-### 交叉编译静态 helper（在 x86 主机上）
+- `librespeaker-dev` + `libopus-dev`：板上 `setup_sdk.sh` 从 Seeed apt 源
+  (`http://respeaker.seeed.io/deb stretch`) 与 Debian 镜像 `apt-get download` 解包到
+  `~/xz-sdk/root`；脚本拉取其中的头（`respeaker`/`opus`）与 `libopus.a`、
+  `librespeaker.so` 符号链接。
+- 板端 `/usr/lib/arm-linux-gnueabihf`：`librespeaker.so.2`、`libsnowboy.so`、
+  `libasound.so*`、`libz.a`。
+- OpenSSL：板端 `/usr/local/lib` 的 **1.1.1c 静态库**（`libssl.a`/`libcrypto.a`）+
+  `/usr/local/include`、`/usr/include/openssl` 头。本移植用 `ws://`，运行时不用 TLS。
 
-1. 交叉工具链（无需 root 可用 Ubuntu 包解包）：
+### 交叉编译 MNN 静态库（在 x86 主机上）
+
+之所以要用 **GCC 6.3.0** 而不是现代工具链：现代（GCC ≥11）编出的目标会引用
+`__libc_single_threaded`（glibc 2.32+）等板子（glibc 2.24）没有的符号，导致板端
+链接失败。GCC 6.3.0 + glibc 2.24 与板子完全一致，产物可直接在板上链接运行。
+
+1. 准备工具链（从 Debian stretch 归档拉取并解包，无需 root）：
    ```sh
-   apt-get download binutils-arm-linux-gnueabihf gcc-13-arm-linux-gnueabihf \
-     g++-13-arm-linux-gnueabihf cpp-13-arm-linux-gnueabihf \
-     libgcc-13-dev-armhf-cross libstdc++-13-dev-armhf-cross \
-     libc6-dev-armhf-cross linux-libc-dev-armhf-cross
-   # 全部 dpkg-deb -x 到某个前缀 XC（含 usr/bin 与 usr/arm-linux-gnueabihf 的 sysroot）
+   bash respeaker/setup_gcc6_toolchain.sh   # 默认装到 toolchain/gcc6
    ```
-   注意：需要 `LD_LIBRARY_PATH=$XC/usr/lib/x86_64-linux-gnu` 让交叉 `as` 找到
-   `libbfd-*.so`。
-2. 静态编译 sherpa-onnx v1.13.8（`BUILD_SHARED_LIBS=OFF`，C API，关闭 TTS/
-   PortAudio/WebSocket/Python；静态 onnxruntime 1.28.2 由 cmake 自动下载，
-   若 GitHub release 被墙可用 ghproxy 预下到 `${CMAKE_BINARY_DIR}`）：
+   （需要 `LD_LIBRARY_PATH=$XC6/usr/lib/x86_64-linux-gnu:$XC6/usr/lib` 让 GCC 6
+   驱动找到 `libisl.so.15` / `libmpfr.so.4` 等旧版宿主库。）
+2. MNN 3.6.1 与 kaldi-native-fbank 由 `respeaker/kws_mnn/CMakeLists.txt` 自动
+   FetchContent 拉取；离线/复用已有检出可设
+   `MNN_SRC=/path/to/mnn` / `KNF_SRC=/path/to/kaldi-native-fbank`。
+3. 生成静态库：
    ```sh
-   cmake -S sherpa-src -B sherpa-build -G Ninja \
-     -DCMAKE_TOOLCHAIN_FILE=arm-static.toolchain.cmake \
-     -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static \
-     -DBUILD_SHARED_LIBS=OFF -DSHERPA_ONNX_ENABLE_C_API=ON \
-     -DSHERPA_ONNX_ENABLE_TTS=OFF -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \
-     -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF -DSHERPA_ONNX_ENABLE_PYTHON=OFF
-   cmake --build sherpa-build -j
-   ```
-3. 生成静态 helper：
-   ```sh
-   XC=... SHERPA_SRC=... SHERPA_BUILD=... respeaker/build_kws_helper.sh
-   # 产出 build-respeaker/kws_helper（armv7 全静态）
+   XC6=... MNN_SRC=... KNF_SRC=... respeaker/build_kws_mnn.sh
+   # 产出 build-respeaker-kws/stage/{lib/*.a, include/}
    ```
 
 ## 6. 运行与配置
@@ -167,7 +180,7 @@ bash respeaker/deploy.sh --install  # 额外安装 systemd 服务（需要 sudo�
 | `sample_rate` / `playback_rate` | `16000` / `16000` | 波束输出 16k；播放设备开 16k 单声道 |
 | `wake_word` | `你好小智` | 走拼音 token；改后网页保存即热重载 |
 | `use_aec` / `use_ns` | `false` | AEC/NS 由设备端 VEP 完成 |
-| `kws_always_feed` | `true` | 持续把音频喂给 helper；helper 内部用 Silero VAD 门控 |
+| `kws_always_feed` | `true` | 持续把音频喂给进程内 MNN KWS（不做本地 VAD 门控） |
 | `vad_trigger` | `false` | 用真实 KWS，不用 VAD 触发 |
 | `mic_gain` | `12` | 把波束抬到合适电平供 KWS/上行 |
 | `prompt_dir` | `prompts` | 唤醒提示音（“在的”/“网络未连接”） |
@@ -200,8 +213,9 @@ bash respeaker/deploy.sh --install  # 额外安装 systemd 服务（需要 sudo�
 
 - 8ch 原始采集 `hw:0,0` @16k/48k 正常；ch6 为扬声器回采参考；VEP AEC 有效
   （扬声器自播被消）。
-- 静态 `kws_helper` 在板端加载模型；离线识别 TTS 生成的「你好小智」「小智」正常；
-  真实麦克风链路可用（用户说「你好」能识别），socketpair + Silero VAD 门控正常，
+- **整个 xiaozhi_cli 主机交叉编译**（GCC 6.3）后在板上直接运行：`ldd` 全部解析，
+  8ch 采集链 + MNN KWS 进程内初始化正常；`test_wavs` 离线识别与基线一致。
+  真实麦克风链路可用（用户说「你好」能识别），KWS 能量/VAD 门控正常，
   静音时 CPU ~25%。
 - 唤醒状态已上状态页；网页改唤醒词可热重载。
 - 宿主/Android 的 CMake 构建未被破坏。
@@ -209,8 +223,8 @@ bash respeaker/deploy.sh --install  # 额外安装 systemd 服务（需要 sudo�
 待办 / 注意：
 
 - 接入实际 xiaozhi 服务端做完整对话验证（需要 `server_url`/`token`）。
-- 唤醒词拼音表（`src/wake_word_sherpa.cc` 的 `kMap`）未覆盖的汉字会被跳过；
-  换词时按需补充并重编 helper。
+- 唤醒词拼音表（`src/wake_word_keywords.h` 的 `kMap`）未覆盖的汉字会被跳过；
+  换词时按需补充（host/进程内均生效）。
 - 如需打断（全双工）：VEP 的 AEC 已支持，可把 `use_aec` 作为“全双工开关”打开
   （此时 `DefaultListeningMode()` 会选 realtime）。
 - 磁盘：板子根分区约 3.4G，注意 `xiaozhi.log` 增长（已修复重连错误串无限累积的 bug）。

@@ -48,8 +48,8 @@ struct Config {
     bool kws_always_feed = false;  // Feed the wake-word KWS continuously in the
                                // wake states instead of VAD-gating it. Needed when
                                // the local VAD is unreliable (e.g. the ReSpeaker
-                               // external kws_helper, where energy-VAD jitter would
-                               // fragment the keyword audio). Higher idle CPU.
+                               // port, where energy-VAD jitter would fragment the
+                               // keyword audio). Higher idle CPU.
     bool use_audio = true;     // set false for headless protocol testing
     int mic_gain_db = 18;      // extra fixed digital gain (dB) for a quiet mic,
                                // applied on the RAW capture BEFORE AEC/VAD/encode

@@ -27,9 +27,9 @@ if [ -n "$NDK" ]; then
     "$ADB" -s "$R1_IP" push "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so" "$DEST/"
 fi
 
-echo "== pushing wake word model =="
+echo "== pushing wake word model (MNN) =="
 "$ADB" -s "$R1_IP" shell "mkdir -p $DEST/models"
-"$ADB" -s "$R1_IP" push "$ROOT/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20" "$DEST/models/"
+"$ADB" -s "$R1_IP" push "$ROOT/models/kws-zipformer-wenetspeech-3.3M-MNN" "$DEST/models/"
 "$ADB" -s "$R1_IP" push "$ROOT/models/silero_vad.onnx" "$DEST/models/"
 
 echo "== pushing wake prompts (wake.wav / network.wav) =="
@@ -50,7 +50,7 @@ if [ "${1:-}" = "run" ]; then
         echo "== VAD-trigger mode (no wake word) =="
         RUN_ARGS="--vad-trigger"
     else
-        RUN_ARGS="-m $DEST/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20"
+        RUN_ARGS="-m $DEST/models/kws-zipformer-wenetspeech-3.3M-MNN"
     fi
     "$ADB" -s "$R1_IP" shell "cd $DEST && LD_LIBRARY_PATH=$DEST ./xiaozhi_cli $RUN_ARGS --vad-model $DEST/models/silero_vad.onnx --playback-rate 44100 --prompt-dir $DEST/prompts -u ${XIAOZHI_SERVER:-ws://192.168.9.100:8001/xiaozhi/v1}"
 fi

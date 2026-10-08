@@ -1709,9 +1709,8 @@ int App::Run() {
         config_server_->OnConfigSaved([this](const Config& cfg) {
             fprintf(stderr, "\n[config] saved by web UI; server_url=%s\n",
                     cfg.server_url.c_str());
-            // Apply a changed wake word/model live (rebuild the engine on the
-            // event loop; the external kws_helper is relaunched with the new
-            // keyword).
+            // Apply a changed wake word/model live (rebuild the wake-word
+            // engine on the event loop with the new keyword/model).
             if (cfg.wake_word != wake_engine_word_ ||
                 cfg.wake_word_model != wake_engine_model_) {
                 fprintf(stderr, "[config] wake word changed -> reload\n");

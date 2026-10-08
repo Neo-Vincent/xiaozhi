@@ -50,6 +50,12 @@ test_data/
 models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/*.onnx
 models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/tokens.txt
 models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/test_wavs/
-# ReSpeaker static helper + build output
+# MNN KWS model (large; fetch via scripts/fetch_models.sh)
+models/kws-zipformer-wenetspeech-3.3M-MNN/*.mnn
+models/kws-zipformer-wenetspeech-3.3M-MNN/tokens.txt
+# ReSpeaker build output (board binary + cross-built MNN KWS libs)
 build-respeaker/
-kws_helper
+build-respeaker-kws/
+# GCC 6.3 cross toolchain + its package cache (fetched by
+# respeaker/setup_gcc6_toolchain.sh; large, not committed)
+toolchain/

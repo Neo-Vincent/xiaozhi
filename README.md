@@ -23,7 +23,9 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
 - **麦克风增益**: 软件固定增益（`mic_gain`，R1 实测 **+18dB**）。R1 4 麦阵列经 OpenSL 采集的信号
   比正常语音低约 20-28dB，若不放大则服务器 ASR 识别质量很差、且 VAD 门控会饿死唤醒词 KWS；
   增益加在**原始采集（AEC 之前）**，确保上传给 ASR 的信号始终处于满幅（详见「麦克风增益校准」）。
-- **唤醒词**: sherpa-onnx 关键词识别，默认唤醒词「你好小智」，支持自定义中文唤醒词（自动转换为
+- **唤醒词**: **MNN** 关键词识别（`kws_mnn`：移植自 sherpa-onnx 的流式 zipformer transducer，
+  encoder/decoder/joiner 由 MNN 推理，特征/切块/解码/拼音匹配在 `src/kws_mnn/`），默认唤醒词
+  「你好小智」，支持自定义中文唤醒词（自动转换为
   模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
   **KWS 覆盖 idle/not_connected/music/speaking**（speaking 播报中可随时唤醒打断；not_connected
@@ -59,7 +61,9 @@ src/                 CLI 源码
   audio_io_opensl.*  OpenSL ES 后端（正常 App 音频通路，走系统 HAL，无 root）
   vad.*              VAD（能量预门控 + Silero 神经 VAD；电平表 + 唤醒词门控）
   wake_word.*        唤醒词接口
-  wake_word_sherpa.* sherpa-onnx 唤醒词实现
+  wake_word_mnn.*    MNN 唤醒词实现（默认；kws_mnn）
+  kws_mnn/           MNN 关键词识别（特征/切块/transducer 解码/拼音匹配，移植自 sherpa-onnx）
+  wake_word_sherpa.* sherpa-onnx 唤醒词实现（XZ_USE_MNN_KWS=OFF 时的回退）
   prompt.*           设备端唤醒提示音播放（"在的"/"网络未连接"，WAV 解析 + 播放 + AEC 参考）
   app.*              CLI 主循环与状态机
   config.*           配置解析
@@ -103,7 +107,7 @@ cmake --build build -j$(nproc)
 ./build/xiaozhi_cli --config config.json.example
 # 或
 ./build/xiaozhi_cli -u wss://你的服务器 -t <token> -d 00:11:22:33:44:55 \
-    -i <client-uuid> -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 \
+    -i <client-uuid> -m models/kws-zipformer-wenetspeech-3.3M-MNN \
     --mic-gain 10 --aec-delay 670
 ```
 
@@ -242,7 +246,7 @@ cmake -B build-tests -S tests && cmake --build build-tests && ctest --test-dir b
 
 | 工具 | 路径 |
 |------|------|
-| adb（platform-tools 37.0.1） | `/tmp/opencode/platform-tools/adb` |
+| adb（platform-tools 37.0.1） | `/home/neo/git/xiaozhi/platform-tools/adb` |
 | Android NDK r27c | `/home/neo/android-ndk-r27c` |
 | build-tools（aapt2/d8/apksigner/zipalign） | `/home/neo/android-14` |
 | android.jar（API 22） | `/home/neo/android-5.1.1/android.jar` |
@@ -256,7 +260,7 @@ ANDROID_NDK=/home/neo/android-ndk-r27c \
   ./scripts/build_android.sh -a /home/neo/android-ndk-r27c
 
 # 部署到 R1（R1 地址默认 192.168.9.237:5555，可用 R1_IP 覆盖）
-ADB=/tmp/opencode/platform-tools/adb \
+ADB=/home/neo/git/xiaozhi/platform-tools/adb \
 ANDROID_NDK=/home/neo/android-ndk-r27c \
   ./scripts/deploy_r1.sh run
 
@@ -282,7 +286,7 @@ ANDROID_NDK=/path/to/ndk ./scripts/deploy_r1.sh run
 
 ```sh
 adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. \
-  ./xiaozhi_cli -m models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 -u ws://192.168.9.100:8001/xiaozhi/v1 -d <MAC> -i <uuid> --playback-rate 44100"
+  ./xiaozhi_cli -m models/kws-zipformer-wenetspeech-3.3M-MNN -u ws://192.168.9.100:8001/xiaozhi/v1 -d <MAC> -i <uuid> --playback-rate 44100"
 ```
 
 **音频全部走 OpenSL ES（正常 App 音频通路，系统 HAL），不依赖 ALSA、不需要 root、不需要
@@ -720,7 +724,7 @@ APK 则通过一个 **root 守护进程 `led_driver`**（`tools/led_driver/led_d
 - 部署：`scripts/deploy_led_driver.sh`（push + su 启动 + 安装 magisk `service.d` 开机自启）。
 
 ```sh
-ADB=/tmp/opencode/platform-tools/adb R1_IP=192.168.9.237:5555 ./scripts/deploy_led_driver.sh
+ADB=/home/neo/git/xiaozhi/platform-tools/adb R1_IP=192.168.9.237:5555 ./scripts/deploy_led_driver.sh
 ```
 
 ## Android APK 应用
@@ -799,7 +803,7 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"   # 首次启动（清除 
 配置里可不填。
 
 > 模型路径不放在 config.json 里：APK 自动使用包内默认路径
-> （`<files>/models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01` 与
+> （`<files>/models/kws-zipformer-wenetspeech-3.3M-MNN` 与
 > `<files>/models/silero_vad.onnx`），web 配置页不显示也不允许修改；CLI 用 `-m`/`--vad-model`
 > 参数指定。模型必须放在 app 数据目录下（`<files>/models/`），之前相对路径
 > `files/models/...` 会因 App 进程 cwd 不可靠导致加载失败。
@@ -895,8 +899,9 @@ tools/aec_calib/build.sh -a $ANDROID_NDK -b $ANDROID_BUILD_TOOLS -j $ANDROID_PLA
 
 ## 已知限制
 
-- 唤醒词模型当前固定使用 `sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01` 的文件名布局；
-  其它 zipformer KWS 模型结构相同也可用。
+- 唤醒词 KWS 使用 MNN 模型（`models/kws-zipformer-wenetspeech-3.3M-MNN`，sherpa-onnx
+  wenetspeech 3.3M 的 MNN 转换），`models/` 下按 `encoder-*`/`decoder-*`/`joiner-*` 前缀匹配
+  `.mnn`。神经 VAD（Silero）仍来自 sherpa-onnx；`XZ_USE_MNN_KWS=OFF` 可回退到 sherpa-onnx KWS。
 - 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
 - 音频统一走 OpenSL ES（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常），无 ALSA 通路。
 - `aec_render_delay_ms`（回声路径延迟）和 `mic_gain`（麦克风增益）与具体设备相关：R1 实测

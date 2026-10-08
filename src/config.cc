@@ -160,7 +160,7 @@ void PrintUsage(const char* prog) {
             "  -t, --token <token>      access token\n"
             "  -d, --device-id <id>     device id (default: MAC address)\n"
             "  -i, --client-id <id>     client uuid\n"
-            "  -m, --wake-model <dir>   sherpa-onnx KWS model directory\n"
+            "  -m, --wake-model <dir>   MNN KWS model directory (encoder/decoder/joiner)\n"
             "  -w, --wake-word <word>   wake word text (default 你好小智)\n"
             "      --vad-model <file>   silero_vad.onnx neural VAD model\n"
             "      --prompt-dir <dir>   dir with wake prompt WAVs (wake.wav /\n"
