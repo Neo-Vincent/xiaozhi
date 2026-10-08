@@ -2,7 +2,7 @@
 
 把 [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 移植到 **斐讯 R1**（Android 5.1, ARMv7）的
 C++ 命令行客户端。使用自研的最小 RFC6455 WebSocket 客户端、Opus 编解码、WebRTC AEC3 回声抑制和
-sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译为 ARMv7 Android 二进制。
+**MNN** 唤醒词（KWS）与 **MNN** 神经 VAD（Silero），可在 Linux 上开发调试，也可交叉编译为 ARMv7 Android 二进制。
 
 > **测试服务器约定**：后续测试（CLI、R1、Web UI）默认使用内部小智服务器
 > `ws://192.168.9.100:8001/xiaozhi/v1`，除非另有说明。
@@ -31,7 +31,7 @@ sherpa-onnx 唤醒词引擎，可在 Linux 上开发调试，也可交叉编译�
   **KWS 覆盖 idle/not_connected/music/speaking**（speaking 播报中可随时唤醒打断；not_connected
   未连接时唤醒会播「网络未连接」反馈提示音，见「唤醒提示音」），唯独 `kListening` 不跑：
   进入会话后麦克风直接上传服务器（由服务器做 ASR/VAD），本地不再跑 VAD 判决
-  （仅保留电平表），省去整段对话期间的 Silero 推理开销。
+  （仅保留电平表），省去整段对话期间的神经 VAD 推理开销。
 - **灯光（呼吸灯状态指示）**: 用 R1 的 `multi_leds0` 多色 LED 直观展示小智状态——**软件驱动呼吸**，
   亮度跟随实时音频电平（聆听=mic 电平、播报/音乐=播放电平），idle 用低亮度暖色避免蓝色光污染。
   详见「灯光（呼吸灯）」。网页和 MCP 提供总开关与手动测试。
@@ -59,11 +59,11 @@ src/                 CLI 源码
   aec_calib.*        AEC 回声路径延迟校准（周期测试音 + 互相关，可一键重校准）
   audio_io.*         音频后端抽象 + 工厂（Android→OpenSL ES，host→空后端）
   audio_io_opensl.*  OpenSL ES 后端（正常 App 音频通路，走系统 HAL，无 root）
-  vad.*              VAD（能量预门控 + Silero 神经 VAD；电平表 + 唤醒词门控）
+  vad.*              VAD（能量预门控 + MNN Silero 神经 VAD；电平表 + 唤醒词门控）
+  vad_mnn/           MNN Silero VAD（`silero_vad.mnn`，LSTM 流式 + 语音/静音迟滞）
   wake_word.*        唤醒词接口
   wake_word_mnn.*    MNN 唤醒词实现（默认；kws_mnn）
   kws_mnn/           MNN 关键词识别（特征/切块/transducer 解码/拼音匹配，移植自 sherpa-onnx）
-  wake_word_sherpa.* sherpa-onnx 唤醒词实现（XZ_USE_MNN_KWS=OFF 时的回退）
   prompt.*           设备端唤醒提示音播放（"在的"/"网络未连接"，WAV 解析 + 播放 + AEC 参考）
   app.*              CLI 主循环与状态机
   config.*           配置解析
@@ -86,7 +86,7 @@ tests/               单元测试
 # 1. 安装系统依赖
 sudo apt install build-essential cmake meson ninja-build libssl-dev
 
-# 2. 拉取依赖（libopus 静态库 + sherpa-onnx x86_64 库）
+# 2. 拉取依赖（libopus 静态库；MNN/kaldi 由 CMake FetchContent 自动拉取）
 ./scripts/fetch_linux_deps.sh
 
 # 3. 编译 WebRTC AEC3 (webrtc-audio-processing v1.3)
@@ -274,7 +274,7 @@ ANDROID_PLATFORM_JAR=/home/neo/android-5.1.1/android.jar \
 
 该脚本会自动：
 - 用 NDK 交叉编译 libopus、OpenSSL 3.x（静态）和 webrtc-audio-processing v1.3（AEC3）；
-- 下载 sherpa-onnx 预编译库（onnxruntime 用 v1.9.15 —— 该版本带旧式 DT_HASH，能在 Android 5.1 老 linker 上加载；C API 用 v1.12.21）。
+- 由 CMake FetchContent 拉取并静态编译 MNN + kaldi-native-fbank（KWS/VAD，无 onnxruntime 依赖）。
 
 部署到 R1：
 
@@ -311,7 +311,7 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 | 麦克风增益 | ✅ 原始采集峰值约 -28dBFS，`mic_gain=+18dB` 后约 -12dBFS，ASR 由乱码变为完整识别 |
 | AEC3 回声抑制 | ✅ 针对 OpenSL 通路重新校准：回声路径延迟实测 ~670ms，渲染参考延迟对齐 + 音量匹配 + 单线程串行调用（修复 AEC 导致麦克风录音断断续续的问题）；扬声器 440Hz 回波实测 **ERLE = 28.6 dB** |
 | AEC 一键校准 | ✅ 内置校准（MCP `aec.calibrate` / HTTP 按钮）实测 611ms 并自动写回配置 |
-| 唤醒词 | ✅ sherpa-onnx 模型在 R1 上加载并运行 |
+| 唤醒词 | ✅ MNN 模型在 R1 上加载并运行 |
 | 音频播放 | ✅ AK7755 扬声器输出，麦克风可拾取（回声路径确认） |
 
 > 说明：官方服务器 `wss://api.xiaozhi.me` 会对未激活设备返回 404，属正常；使用自己的
@@ -319,19 +319,19 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 
 ## 唤醒词 KWS CPU 优化（VAD 门控）
 
-**背景**：sherpa-onnx 的 zipformer KWS 是神经模型，原实现空闲态 100% 时间对全部音频做推理
+**背景**：MNN 的 zipformer KWS 是神经模型，原实现空闲态 100% 时间对全部音频做推理
 （`AudioCaptureHandler` 每帧无条件 `wake_word_->Feed`），R1（rk322x，A7）空闲 CPU 高达
 **58-60%**。原先的 `VadDetector` 只是给网页电平表用，完全不参与音频门控。
 
 **优化内容**（`src/app.cc` 的 `AudioCaptureHandler`）：
 
-1. **VAD 门控 + 预滚缓冲**：空闲/未连接态仅在 `vad_.speaking()` 为真（由能量预门控 + Silero 神经
-   VAD 联合判定，见「VAD（对齐 ESP32）」）时才喂 sherpa KWS；静音帧直接跳过（不
+1. **VAD 门控 + 预滚缓冲**：空闲/未连接态仅在 `vad_.speaking()` 为真（由能量预门控 + MNN Silero 神经
+   VAD 联合判定，见「VAD（对齐 ESP32）」）时才喂 MNN KWS；静音帧直接跳过（不
    `AcceptWaveform`、不 `DecodeKeywordStream`），省掉全部神经推理。为避免门控把唤醒词开头切掉
    （VAD 自身检测延迟 ~100-200ms，纯门控会让 KWS 从词中段开始喂，唤醒不可靠），每帧（代价仅为
    一次拷贝，无推理）都写入一个 **600ms 滚动预滚窗口**；VAD 判到说话起始的瞬间，先把窗口里起始
    之前的帧补喂给 KWS，再切换实时帧——KWS 能看到完整的唤醒词开头。
-2. **不手动 `Reset()` KWS**：sherpa zipformer 检测到关键词后靠内部 trailing-blanks 在静音中自动
+2. **不手动 `Reset()` KWS**：MNN zipformer 检测到关键词后靠内部 trailing-blanks 在静音中自动
    重武装（约 1.5s），手动 Reset 会破坏它，导致只能唤醒一次。静音期不喂帧，因此无需静音计数器。
 3. **聆听态不跑 KWS**：已唤醒进入对话后不再喂 KWS（删除原 listening+AEC 分支里
    `wake_word_->Feed(AEC输出)` 的调用，那是多余的重复检测）。
@@ -369,9 +369,9 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
   根本不会触发**（门控把 KWS「饿死」）。+18dB 后语音峰值约 -12dBFS，ASR 与唤醒都正常。
   建议以状态页 `mic_level` 为准调到人声时 ~70-80%（约 -12~-18dBFS）；太小唤醒/识别差，
   太大放大底噪/残响。
-- `vad_threshold`（Silero 检测阈值，默认 0.25）：`src/vad.cc` 的 Silero 阈值。唤醒不灵可
+- `vad_threshold`（Silero 检测阈值，默认 0.25）：`src/vad.cc` 传给 MNN Silero VAD 的阈值。唤醒不灵可
   调低（更灵敏，门控更早打开喂 KWS），环境噪声大可调高。
-- `vad_pre_gate_db`（能量预门控阈值，默认 **-50 dBFS**）：`src/vad.cc` 的 `kPreGateDb`。
+- `vad_pre_gate_db`（能量预门控阈值，默认 **-50 dBFS**）：`src/vad.cc` 的能量预门控。
   低于它视为纯静音、跳过神经推理。提高省更多 CPU（但可能漏掉很轻的说话声），降低则更灵敏。
 - `kws_preroll_frames`（唤醒词预滚窗口，默认 10 = 600ms）：`src/app.cc` 的
   `kKwsPrerollFrames`。VAD 门控只在 `speaking()` 时喂 KWS，唤醒词开头靠这个窗口补回；
@@ -421,24 +421,29 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 `VAD_SPEECH`/`VAD_SILENCE`，见 `xiaozhi-esp32/main/audio/engines/afe_audio_engine.cc`）。
 VADN 打包在 esp-sr SDK 的私有格式里，难以原样移植到 Android/ARMv7。
 
-**R1 方案**：用 sherpa-onnx 的 **Silero VAD**（`silero_vad.onnx`，Whisper 等公认的神经 VAD，
-效果不输甚至优于 ESP-SR VADN），且 sherpa-onnx 本来就是 CLI 依赖（宿主 + armeabi-v7a 都已编译）。
+**R1 方案**：用 **MNN** 跑 **Silero VAD**（`silero_vad.mnn`，Whisper 等公认的神经 VAD，
+效果不输甚至优于 ESP-SR VADN），与唤醒词 KWS 共用同一套 MNN 静态库，**不再依赖
+sherpa-onnx/onnxruntime**。模型由 `scripts/fetch_models.sh` 下载 Silero v4 ONNX 后用
+`scripts/convert_silero_vad_mnn.sh` 转成 MNN（MNN `Module` 跑含 `If`/LSTM 子图的 Silero v4，
+输入 `input/sr/h/c`，输出 `output/hn/cn`）。
 
-实现是「**能量预门控 + Silero 神经 VAD**」两级（`src/vad.cc`）：
+实现是「**能量预门控 + Silero 神经 VAD**」两级（`src/vad.cc` + `src/vad_mnn/`）：
 
-1. **能量预门控**：每帧算 RMS，低于 `kPreGateDb`（-50 dBFS）视为纯静音，直接跳过神经推理
+1. **能量预门控**：每帧算 RMS，低于 `vad_pre_gate_db`（-50 dBFS）视为纯静音，直接跳过神经推理
    （保空闲 CPU）；有能量才把音频喂给 Silero。
-2. **Silero VAD**：对能量之上的音频逐帧做神经推断，`SherpaOnnxVoiceActivityDetectorDetected()`
-   给出真实的「是否在说话」——能区分**人声 vs 噪声**（这在纯能量 VAD 下做不到，比如房间里的
-   持续背景噪声会被一直当成语音）。
+2. **Silero VAD（MNN）**：对能量之上的音频按 512 样本（16k）窗口流式推断，`MnnSileroVad` 内部
+   维护 LSTM `h/c` 状态并移植 sherpa-onnx 的语音/静音迟滞（`min_speech_duration`/
+   `min_silence_duration`），给出真实的「是否在说话」——能区分**人声 vs 噪声**（这在纯能量
+   VAD 下做不到，比如房间里的持续背景噪声会被一直当成语音）。
 3. **迟滞与复位**：短停顿期间 `speaking` 保持（`kNeuralHangoverFrames`）；持续静音后关闭并
-   Reset 神经 VAD；持续有能量但 Silero 不判语音（连续噪声/音乐）时周期性 Reset，防止 sherpa
-   内部环形缓冲无限增长。
+   Reset 神经 VAD；持续有能量但 Silero 不判语音（连续噪声/音乐）时周期性 Reset，防止内部
+   LSTM/分帧状态漂移。
 
-**配置**：CLI 用参数 `--vad-model <file>` 指定模型（如 `models/silero_vad.onnx`）；Android APK 固定使用
-包内路径（`<files>/models/silero_vad.onnx`），不开放给 web 界面修改（用户无需关心模型路径）。
-模型由 `scripts/fetch_models.sh` 下载（v4.0 版本，兼容 R1 的 onnxruntime 1.9.15）。未指定模型时回退到
-纯能量 VAD（网页电平表照常工作）。启动日志出现 `[vad] neural VAD (Silero) ready` 即生效。
+**配置**：CLI 用参数 `--vad-model <file>` 指定模型（如 `models/silero_vad.mnn`）；Android APK 固定使用
+包内路径（`<files>/models/silero_vad.mnn`），不开放给 web 界面修改（用户无需关心模型路径）。
+未指定模型时回退到纯能量 VAD（网页电平表照常工作）。启动日志出现
+`[vad_mnn] Silero VAD (MNN) ready` 即生效。可用 `-DXZ_USE_MNN_VAD=OFF` 编译掉 MNN VAD
+（退回能量 VAD）。
 
 **验证**：`http://<R1>:8080/api/status` 的 `vad_speaking`/`mic_level`：静音时
 `vad_speaking=false`；播放音乐/TV 噪声时（纯能量 VAD 会误判为语音）Silero 仍应为 `false`；
@@ -804,7 +809,7 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"   # 首次启动（清除 
 
 > 模型路径不放在 config.json 里：APK 自动使用包内默认路径
 > （`<files>/models/kws-zipformer-wenetspeech-3.3M-MNN` 与
-> `<files>/models/silero_vad.onnx`），web 配置页不显示也不允许修改；CLI 用 `-m`/`--vad-model`
+> `<files>/models/silero_vad.mnn`），web 配置页不显示也不允许修改；CLI 用 `-m`/`--vad-model`
 > 参数指定。模型必须放在 app 数据目录下（`<files>/models/`），之前相对路径
 > `files/models/...` 会因 App 进程 cwd 不可靠导致加载失败。
 
@@ -821,7 +826,7 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"   # 首次启动（清除 
 | `audio/audio_service.*`       | `src/app.*`（状态机 + 队列）       |
 | `audio/codecs` (Opus)         | `src/opus_codec.*`                 |
 | `audio/engines/*` (AFE/AEC)   | `src/aec.*`（WebRTC AEC3）         |
-| `audio/wake_words/custom_wake_word.*` | `src/wake_word_sherpa.*`   |
+| `audio/wake_words/custom_wake_word.*` | `src/wake_word_mnn.*` + `src/kws_mnn/`   |
 | `boards/common` I2S 驱动       | `src/audio_io_opensl.*`（OpenSL ES，走系统 HAL） |
 
 ## 回声抑制说明
@@ -901,7 +906,9 @@ tools/aec_calib/build.sh -a $ANDROID_NDK -b $ANDROID_BUILD_TOOLS -j $ANDROID_PLA
 
 - 唤醒词 KWS 使用 MNN 模型（`models/kws-zipformer-wenetspeech-3.3M-MNN`，sherpa-onnx
   wenetspeech 3.3M 的 MNN 转换），`models/` 下按 `encoder-*`/`decoder-*`/`joiner-*` 前缀匹配
-  `.mnn`。神经 VAD（Silero）仍来自 sherpa-onnx；`XZ_USE_MNN_KWS=OFF` 可回退到 sherpa-onnx KWS。
+  `.mnn`。神经 VAD 也移植到 MNN（`models/silero_vad.mnn`，`src/vad_mnn/`）；
+  已无 sherpa-onnx/onnxruntime 依赖，`XZ_USE_MNN_KWS=OFF` 构建为无唤醒词（VAD/按键触发），
+  `XZ_USE_MNN_VAD=OFF` 回退能量 VAD。
 - 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
 - 音频统一走 OpenSL ES（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常），无 ALSA 通路。
 - `aec_render_delay_ms`（回声路径延迟）和 `mic_gain`（麦克风增益）与具体设备相关：R1 实测

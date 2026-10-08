@@ -64,8 +64,6 @@ OPUS_LIB="$ROOT/third_party/opus-android/$ABI/lib/libopus.a"
 WAP_INC="$ROOT/third_party/webrtc-apm-android/$ABI/include/webrtc-audio-processing-1"
 WAP_ABSL="$ROOT/third_party/webrtc-apm-android/$ABI/include"
 WAP_LIB="$ROOT/third_party/webrtc-apm-android/$ABI/lib/libwebrtc-audio-processing-1.a"
-SHERPA_INC="$ROOT/third_party/sherpa-onnx"
-SHERPA_LIB="$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-c-api.so"
 OPENSSL_INC="$ROOT/third_party/openssl-android/$ABI/include"
 OPENSSL_SSL="$ROOT/third_party/openssl-android/$ABI/lib/libssl.a"
 OPENSSL_CRYPTO="$ROOT/third_party/openssl-android/$ABI/lib/libcrypto.a"
@@ -98,6 +96,14 @@ CMAKE_OUT="$ROOT/android/build-cmake"
 # ---------------------------------------------------------------------------
 # 1. Build libxiaozhi.so
 # ---------------------------------------------------------------------------
+# Reuse existing MNN / kaldi-native-fbank source checkouts if provided (the
+# Android build otherwise FetchContent-downloads them).
+MNN_SRC="${MNN_SRC:-}"
+KNF_SRC="${KNF_SRC:-}"
+SRC_ARGS=()
+[ -n "$MNN_SRC" ] && SRC_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_MNN="$MNN_SRC")
+[ -n "$KNF_SRC" ] && SRC_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_KALDI_NATIVE_FBANK="$KNF_SRC")
+
 echo "[apk] building libxiaozhi.so ($ABI)..."
 rm -rf "$CMAKE_OUT"
 cmake -S "$ROOT/android" -B "$CMAKE_OUT" \
@@ -113,19 +119,14 @@ cmake -S "$ROOT/android" -B "$CMAKE_OUT" \
     -DXZ_WEBRTC_APM_INCLUDE="$WAP_INC" \
     -DXZ_WEBRTC_APM_ABSL_INCLUDE="$WAP_ABSL" \
     -DXZ_WEBRTC_APM_LIB="$WAP_LIB" \
-    -DXZ_SHERPA_INCLUDE="$SHERPA_INC" \
-    -DXZ_SHERPA_LIB="$SHERPA_LIB" \
     -DXZ_OPENSSL_INCLUDE="$OPENSSL_INC" \
     -DXZ_OPENSSL_SSL_LIB="$OPENSSL_SSL" \
     -DXZ_OPENSSL_CRYPTO_LIB="$OPENSSL_CRYPTO" \
-    -DXZ_MINIMP3_INCLUDE="$MINIMP3_INC"
+    -DXZ_MINIMP3_INCLUDE="$MINIMP3_INC" \
+    "${SRC_ARGS[@]}"
 cmake --build "$CMAKE_OUT" -j"$(nproc)"
 cp "$CMAKE_OUT/libxiaozhi.so" "$LIB_OUT/"
 
-# Copy dependent .so (sherpa c-api + onnxruntime + libc++_shared).
-cp "$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-c-api.so" "$LIB_OUT/"
-cp "$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-cxx-api.so" "$LIB_OUT/"
-cp "$ROOT/third_party/sherpa-android/$ABI/libonnxruntime.so" "$LIB_OUT/"
 # libc++_shared: aarch64 keeps the arm64 tripled lib path; armv7 the old one.
 CXX_TRIPLET="arm-linux-androideabi"
 [ "$ABI" = "arm64-v8a" ] && CXX_TRIPLET="aarch64-linux-android"
@@ -141,12 +142,12 @@ ASSETS="$APP/src/main/assets"
 rm -rf "$ASSETS"
 mkdir -p "$ASSETS/models" "$ASSETS/prompts"
 if [ ! -d "$ROOT/models/kws-zipformer-wenetspeech-3.3M-MNN" ] \
-    || [ ! -f "$ROOT/models/silero_vad.onnx" ]; then
+    || [ ! -f "$ROOT/models/silero_vad.mnn" ]; then
     echo "ERROR: models missing; run scripts/fetch_models.sh first"
     exit 1
 fi
 cp -r "$ROOT/models/kws-zipformer-wenetspeech-3.3M-MNN" "$ASSETS/models/"
-cp "$ROOT/models/silero_vad.onnx" "$ASSETS/models/"
+cp "$ROOT/models/silero_vad.mnn" "$ASSETS/models/"
 # Device-side wake prompts ("在的" / "网络未连接"), 16k mono WAV.
 cp "$ROOT"/prompts/*.wav "$ASSETS/prompts/"
 cat > "$ASSETS/config.json" << 'EOF'

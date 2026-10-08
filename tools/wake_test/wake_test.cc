@@ -1,7 +1,7 @@
 // Wake-word test tool (Android APK).
 //
 // Captures the mic through the SAME OpenSL ES path the engine uses, applies the
-// same fixed mic gain, and feeds the PCM to the sherpa-onnx KWS engine. Logs
+// same fixed mic gain, and feeds the PCM to the MNN KWS engine. Logs
 // the mic level, VAD state, and every KWS detection to logcat (tag WakeTest),
 // and optionally dumps the raw (post-gain) mic PCM to a WAV file so it can be
 // pulled off the device and replayed on the host for offline debugging.
@@ -10,8 +10,8 @@
 //   startTest(modelDir, keyword, vadModel, micGainDb, vadGate, wavPath)
 //   stopTest()
 //
-// If vadModel is non-empty, a Silero VAD is loaded and (when vadGate=1) the
-// KWS is only fed while the VAD reports speech, mirroring the engine's idle
+// If vadModel is non-empty, the MNN Silero VAD is loaded and (when vadGate=1)
+// the KWS is only fed while the VAD reports speech, mirroring the engine's idle
 // VAD-gated KWS. With vadGate=0 the KWS is always fed (to test the KWS engine
 // in isolation). If wavPath is non-empty, post-gain mic PCM is appended to a
 // 16k mono 16-bit WAV (header patched on stop) for offline replay.

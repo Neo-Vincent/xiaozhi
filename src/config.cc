@@ -162,7 +162,7 @@ void PrintUsage(const char* prog) {
             "  -i, --client-id <id>     client uuid\n"
             "  -m, --wake-model <dir>   MNN KWS model directory (encoder/decoder/joiner)\n"
             "  -w, --wake-word <word>   wake word text (default 你好小智)\n"
-            "      --vad-model <file>   silero_vad.onnx neural VAD model\n"
+            "      --vad-model <file>   silero_vad.mnn neural VAD model (MNN)\n"
             "      --prompt-dir <dir>   dir with wake prompt WAVs (wake.wav /\n"
             "                           network.wav, 16k mono; empty=off)\n"
             "  -p, --protocol <1|2|3>   binary protocol version (default 1)\n"

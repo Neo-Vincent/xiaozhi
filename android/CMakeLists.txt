@@ -9,6 +9,11 @@ set(CMAKE_C_STANDARD 11)
 find_library(OPENSL_LIB OpenSLES REQUIRED)
 find_library(LOG_LIB log REQUIRED)
 
+# MNN KWS + MNN Silero VAD (shared setup with the CLI). The APK always has the
+# KWS, so fetch kaldi-native-fbank too.
+set(XZ_MNN_WITH_FBANK ON)
+include(${XZ_SRC_DIR}/../cmake/mnn_deps.cmake)
+
 set(SOURCES
     ${XZ_SRC_DIR}/main.cc
     ${XZ_SRC_DIR}/app.cc
@@ -26,6 +31,7 @@ set(SOURCES
     ${XZ_SRC_DIR}/aec_calib.cc
     ${XZ_SRC_DIR}/resampler.cc
     ${XZ_SRC_DIR}/vad.cc
+    ${XZ_SRC_DIR}/vad_mnn/silero_vad_mnn.cc
     ${XZ_SRC_DIR}/prompt.cc
     ${XZ_SRC_DIR}/key_monitor.cc
     ${XZ_SRC_DIR}/audio_io.cc
@@ -48,7 +54,13 @@ set(SOURCES
     ${XZ_SRC_DIR}/mcp/tools/volume_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/aec_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/led_tool.cc
-    ${XZ_SRC_DIR}/wake_word_sherpa.cc
+    ${XZ_SRC_DIR}/wake_word_mnn.cc
+    ${XZ_SRC_DIR}/kws_mnn/feature_extractor.cc
+    ${XZ_SRC_DIR}/kws_mnn/symbol_table.cc
+    ${XZ_SRC_DIR}/kws_mnn/context_graph.cc
+    ${XZ_SRC_DIR}/kws_mnn/mnn_models.cc
+    ${XZ_SRC_DIR}/kws_mnn/keyword_decoder.cc
+    ${XZ_SRC_DIR}/kws_mnn/kws.cc
     ${XZ_SRC_DIR}/xz_jni.cc
     ${XZ_SRC_DIR}/../third_party/cJSON/cJSON.c
 )
@@ -61,18 +73,18 @@ target_include_directories(xiaozhi PRIVATE
     ${XZ_THIRD_PARTY_DIR}/cJSON
     ${XZ_OPUS_INCLUDE}
     ${XZ_WEBRTC_APM_INCLUDE}
-    ${XZ_SHERPA_INCLUDE}
+    ${kaldi_native_fbank_SOURCE_DIR}
 )
 
 # OpenSL ES audio backend: the normal Android audio path (HAL routes to the
-# mic/speaker), so the app needs no root / /dev/snd access. sherpa-onnx (KWS +
-# neural VAD) is always compiled into the Android lib.
+# mic/speaker), so the app needs no root / /dev/snd access. The MNN KWS and MNN
+# Silero VAD are always compiled into the Android lib.
 target_compile_definitions(xiaozhi PRIVATE
     XZ_USE_OPENSL_BACKEND
     XZ_USE_JNI_BLUETOOTH
     XZ_USE_JNI_WIFI
     XZ_USE_JNI_VOLUME
-    XZ_BUILD_WAKE_WORD=1
+    XZ_USE_MNN_VAD=1
 )
 
 target_link_libraries(xiaozhi PRIVATE ${OPENSL_LIB})
@@ -93,7 +105,8 @@ target_link_libraries(xiaozhi PRIVATE
     ${LOG_LIB}
     ${XZ_OPUS_LIB}
     ${XZ_WEBRTC_APM_LIB}
-    ${XZ_SHERPA_LIB}
+    mnn_deps
+    kaldi-native-fbank-core
     dl
     m
     c++_shared

@@ -13,7 +13,7 @@ struct Config {
     std::string wake_word_model; // KWS model dir (CLI -m only; APK uses its
                                  // packaged copy, not configurable)
     std::string wake_word;       // e.g. "你好小智"
-    std::string vad_model;       // silero_vad.onnx (CLI --vad-model only;
+    std::string vad_model;       // silero_vad.mnn (CLI --vad-model only;
                                  // APK uses its packaged path, not configurable)
     std::string prompt_dir;      // directory with device-side wake prompt WAVs
                                  // (16k mono; "wake.wav" = "在的", played on an

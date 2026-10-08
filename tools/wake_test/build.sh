@@ -36,6 +36,12 @@ rm -rf "$OUT" "$CMAKE_OUT"
 mkdir -p "$OUT/lib/$ABI" "$OUT/dex" "$OUT/classes" "$OUT/assets/models"
 
 # 1. Build libwake_test.so
+MNN_SRC="${MNN_SRC:-}"
+KNF_SRC="${KNF_SRC:-}"
+SRC_ARGS=()
+[ -n "$MNN_SRC" ] && SRC_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_MNN="$MNN_SRC")
+[ -n "$KNF_SRC" ] && SRC_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_KALDI_NATIVE_FBANK="$KNF_SRC")
+
 cmake -S "$TOOL" -B "$CMAKE_OUT" \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/android-armv7.toolchain.cmake" \
     -DANDROID_NDK="$NDK" \
@@ -44,26 +50,21 @@ cmake -S "$TOOL" -B "$CMAKE_OUT" \
     -DANDROID_STL=c++_shared \
     -DXZ_SRC_DIR="$ROOT/src" \
     -DXZ_THIRD_PARTY_DIR="$ROOT/third_party" \
-    -DXZ_SHERPA_INCLUDE="$ROOT/third_party/sherpa-onnx" \
-    -DXZ_SHERPA_LIB="$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-c-api.so"
+    "${SRC_ARGS[@]}"
 cmake --build "$CMAKE_OUT" -j"$(nproc)"
 cp "$CMAKE_OUT/libwake_test.so" "$OUT/lib/$ABI/"
 
-# Dependent .so (sherpa c-api + onnxruntime + libc++_shared).
-cp "$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-c-api.so" "$OUT/lib/$ABI/"
-cp "$ROOT/third_party/sherpa-android/$ABI/libsherpa-onnx-cxx-api.so" "$OUT/lib/$ABI/"
-cp "$ROOT/third_party/sherpa-android/$ABI/libonnxruntime.so" "$OUT/lib/$ABI/"
+# libc++_shared (the MNN KWS/VAD are linked statically).
 cp "$TOOLCHAIN/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so" "$OUT/lib/$ABI/"
 
-# 2. Bundle the wake-word model as assets (extracted to files/ on first run).
-MODEL="sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
+# 2. Bundle the MNN wake-word model + VAD as assets (extracted to files/ on boot).
+MODEL="kws-zipformer-wenetspeech-3.3M-MNN"
 if [ ! -d "$ROOT/models/$MODEL" ]; then
     echo "ERROR: KWS model missing; run scripts/fetch_models.sh first"
     exit 1
 fi
 cp -r "$ROOT/models/$MODEL" "$OUT/assets/models/"
-rm -rf "$OUT/assets/models/$MODEL/test_wavs"
-cp "$ROOT/models/silero_vad.onnx" "$OUT/assets/models/"
+cp "$ROOT/models/silero_vad.mnn" "$OUT/assets/models/"
 
 # 3. Link manifest + package assets.
 aapt2 link -o "$OUT/base.apk" \

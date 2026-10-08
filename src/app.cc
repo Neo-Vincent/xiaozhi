@@ -1105,7 +1105,7 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // the assistant mid-speech at any moment) and so does music without AEC (its
     // echo fools the VAD into "no speech", so a gate would starve the detector);
     // with AEC the music echo is cancelled and the gate is reliable. We never
-    // manually Reset() the KWS: the sherpa-onnx keyword spotter re-arms itself
+    // manually Reset() the KWS: the MNN keyword spotter re-arms itself
     // automatically after ~1.5s of silence following a detection (it tracks
     // trailing blanks).
     const bool kws_unconditional =
@@ -1914,8 +1914,8 @@ int App::Run() {
             StartWakeWord();
         }
     }
-    // Neural VAD (energy pre-gate + Silero). Falls back to energy-only if the
-    // model is missing or sherpa-onnx was not compiled in.
+    // Neural VAD (energy pre-gate + MNN Silero). Falls back to energy-only if
+    // the model is missing or MNN VAD was not compiled in.
     if (!config_.vad_model.empty()) {
         vad_.Init(config_.vad_model, config_.sample_rate, config_.frame_duration_ms,
                   config_.vad_pre_gate_db, config_.vad_threshold);

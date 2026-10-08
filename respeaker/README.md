@@ -57,8 +57,9 @@ KWS 在主程序进程内直接运行。
 - **交叉编译主程序**：`respeaker/build_respeaker.sh` 用 GCC 6.3 + 板端 sysroot +
   MNN 静态库编出 `build-respeaker/xiaozhi_cli`（`src/wake_word_mnn.cc` +
   `src/kws_mnn/*` 直接编入）。
-- **能量门控**：主程序沿用 `src/app.cc` 的 VAD 门控 + 预滚（`kws_always_feed` 时
-  连续喂），唤醒词引擎内部靠 trailing-blanks 自动重武装。
+- **VAD 门控**：主程序沿用 `src/app.cc` 的 VAD 门控 + 预滚（`kws_always_feed` 时
+  连续喂），并为板端启用 **MNN Silero VAD**（`src/vad_mnn/`，`--vad-model
+  models/silero_vad.mnn`）；唤醒词引擎内部靠 trailing-blanks 自动重武装。
 - **模型**：`models/kws-zipformer-wenetspeech-3.3M-MNN`（sherpa-onnx wenetspeech 3.3M
   的 MNN 转换：`encoder-*.mnn`/`decoder-*.mnn`/`joiner-*.mnn` + `tokens.txt`）。
   关键词走拼音 phone token，例如 `你好小智` →
@@ -90,6 +91,7 @@ SSH 登录（rtprio=0）会失败。
 | `src/aec_stub.cc` | 无 WebRTC 时的 `Aec` 空实现（`Init()` 返回 false） |
 | `src/wake_word_mnn.cc` | MNN 唤醒词引擎（进程内，`WakeWordEngine::Create()`） |
 | `src/kws_mnn/` | MNN KWS（特征/切块/transducer 解码/拼音匹配，移植自 sherpa-onnx） |
+| `src/vad_mnn/` | MNN Silero VAD（LSTM 流式 + 语音/静音迟滞，移植自 sherpa-onnx） |
 | `respeaker/setup_gcc6_toolchain.sh` | 拉取与板子同版本的 GCC 6.3.0 交叉工具链 |
 | `respeaker/setup_board_sysroot.sh` | 把板端 librespeaker/ALSA/OpenSSL 头库拷到主机 sysroot |
 | `respeaker/build_kws_mnn.sh` | 用 GCC 6.3 交叉编译 MNN + kaldi-native-fbank 静态库 |

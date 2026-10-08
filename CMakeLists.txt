@@ -9,9 +9,6 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# sherpa-onnx provides the neural Silero VAD (and a fallback KWS when
-# XZ_USE_MNN_KWS=OFF). MNN provides the default wake-word keyword spotter.
-option(XZ_BUILD_WAKE_WORD "Build with sherpa-onnx (Silero VAD / fallback KWS)" ON)
 # Audio backend: OpenSL ES on Android (the normal app audio path via the system
 # HAL, no root). Host/Linux builds get a null backend (headless protocol/MCP
 # debugging) because OpenSL ES is Android-only.
@@ -20,13 +17,14 @@ option(XZ_BUILD_WAKE_WORD "Build with sherpa-onnx (Silero VAD / fallback KWS)" O
 # uses the board's librespeaker SDK (PulseCollector -> VEP AEC/beamforming ->
 # beam selector) for the capture front-end and ALSA/PulseAudio for playback.
 # That port does its AEC on-device, so it is built with XZ_USE_WEBRTC_APM=OFF
-# (a stub Aec is linked in) and XZ_BUILD_WAKE_WORD=OFF (VAD-trigger wake).
+# (a stub Aec is linked in).
 option(XZ_USE_RESPEAKER_BACKEND "Use the ReSpeaker Core v2 (librespeaker) audio backend" OFF)
 option(XZ_USE_WEBRTC_APM "Build with WebRTC AudioProcessing (AEC3/NS)" ON)
-# Wake-word backend: the MNN keyword spotter (kws_mnn port) replaces the
-# sherpa-onnx ONNX KWS. The neural Silero VAD still comes from sherpa-onnx, so
-# XZ_BUILD_WAKE_WORD still controls the VAD dependency.
+# Wake-word backend: the MNN keyword spotter (kws_mnn port of sherpa-onnx).
 option(XZ_USE_MNN_KWS "Use the MNN keyword spotter for wake-word detection" ON)
+# Neural VAD backend: the Silero VAD ported to MNN (src/vad_mnn), sharing the
+# MNN build with the KWS. When OFF, VadDetector falls back to the energy gate.
+option(XZ_USE_MNN_VAD "Use the MNN Silero VAD for voice activity detection" ON)
 
 
 # ---------------------------------------------------------------------------
@@ -95,75 +93,18 @@ if(XZ_USE_RESPEAKER_BACKEND)
     endif()
 endif()
 
-if(XZ_BUILD_WAKE_WORD)
-    find_path(SHERPA_INCLUDE_DIR c-api/c-api.h
-        PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sherpa-onnx)
-    find_library(SHERPA_LIBRARY NAMES sherpa-onnx-c-api sherpa-onnx
-        PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sherpa-prefix/lib
-              ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sherpa-android/armeabi-v7a)
-    if(NOT SHERPA_INCLUDE_DIR OR NOT SHERPA_LIBRARY)
-        message(WARNING "sherpa-onnx not found; building without wake word")
-        set(XZ_BUILD_WAKE_WORD OFF)
-    endif()
-endif()
-
 # ---------------------------------------------------------------------------
-# MNN keyword spotter (wake-word KWS).
+# MNN keyword spotter (wake-word KWS) and MNN Silero VAD.
 #
-# Ported from kws_mnn (sherpa-onnx logic, Apache-2.0): MNN runs the
-# encoder/decoder/joiner, and feature extraction + streaming decode + pinyin
-# keyword matching live in src/kws_mnn. MNN and kaldi-native-fbank are fetched
-# and built statically (set FETCHCONTENT_SOURCE_DIR_MNN /
-# FETCHCONTENT_SOURCE_DIR_KALDI_NATIVE_FBANK to reuse existing checkouts).
+# Ported from kws_mnn / sherpa-mnn (sherpa-onnx logic, Apache-2.0): MNN runs the
+# KWS encoder/decoder/joiner and the Silero VAD LSTM; feature extraction +
+# streaming decode + pinyin keyword matching live in src/kws_mnn and the VAD
+# segmentation logic in src/vad_mnn. cmake/mnn_deps.cmake fetches MNN (and, for
+# the KWS, kaldi-native-fbank) and defines the `mnn_deps` interface target.
 # ---------------------------------------------------------------------------
-if(XZ_USE_MNN_KWS)
-    set(BUILD_SHARED_LIBS OFF CACHE BOOL "static deps for MNN" FORCE)
-
-    set(MNN_BUILD_SHARED_LIBS OFF CACHE BOOL "MNN static lib" FORCE)
-    set(MNN_SEP_BUILD OFF CACHE BOOL "must be OFF for static build" FORCE)
-    set(MNN_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-    set(MNN_BUILD_CONVERTER OFF CACHE BOOL "" FORCE)
-    set(MNN_BUILD_DEMO OFF CACHE BOOL "" FORCE)
-    set(MNN_BUILD_QUANTOOLS OFF CACHE BOOL "" FORCE)
-    set(MNN_BUILD_TRAIN OFF CACHE BOOL "" FORCE)
-    set(MNN_EVALUATION OFF CACHE BOOL "" FORCE)
-    set(MNN_BUILD_OPENCV OFF CACHE BOOL "" FORCE)
-    set(MNN_BUILD_TEST OFF CACHE BOOL "" FORCE)
-    set(MNN_BUILD_PROTOBUFFER OFF CACHE BOOL "" FORCE)
-    set(MNN_BUILD_LLM OFF CACHE BOOL "" FORCE)
-
-    # Target the arm32 NEON kernels / avoid ARMv8.2 FP16 on 32-bit ARM (the
-    # ReSpeaker / R1). MNN's CMake otherwise builds x86 SSE kernels if the
-    # cross build's processor is not detected as arm.
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
-        set(MNN_USE_SSE OFF CACHE BOOL "" FORCE)
-        set(MNN_ARM82 OFF CACHE BOOL "" FORCE)
-        set(MNN_SUPPORT_FP16_ARMV7 OFF CACHE BOOL "" FORCE)
-    endif()
-
-    include(FetchContent)
-    FetchContent_Declare(MNN
-        URL https://github.com/alibaba/MNN/archive/refs/tags/3.6.1.tar.gz
-        URL_HASH SHA256=4b6065c4e2674318f5bf1dc75836ce4d30c17bfe598c4a1b11b7d0b2092b06e6
-        DOWNLOAD_EXTRACT_TIMESTAMP ON)
-    FetchContent_MakeAvailable(MNN)
-
-    # MNN does not export its include dirs as a target property; wrap them.
-    add_library(kws_mnn_mnn INTERFACE)
-    target_link_libraries(kws_mnn_mnn INTERFACE MNN)
-    target_include_directories(kws_mnn_mnn INTERFACE
-        ${MNN_SOURCE_DIR}/include
-        ${MNN_SOURCE_DIR}/source
-        ${MNN_SOURCE_DIR}/express
-        ${MNN_SOURCE_DIR}/tools
-        ${MNN_SOURCE_DIR}/codegen)
-
-    set(KALDI_NATIVE_FBANK_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(KALDI_NATIVE_FBANK_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(kaldi_native_fbank
-        GIT_REPOSITORY https://github.com/csukuangfj/kaldi-native-fbank.git
-        GIT_TAG v1.22.3)
-    FetchContent_MakeAvailable(kaldi_native_fbank)
+if(XZ_USE_MNN_KWS OR XZ_USE_MNN_VAD)
+    set(XZ_MNN_WITH_FBANK ${XZ_USE_MNN_KWS})
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/mnn_deps.cmake)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -220,7 +161,7 @@ else()
     list(APPEND XZ_SOURCES src/aec_stub.cc)
 endif()
 
-# MNN keyword-spotter sources (shared by the main binary and the helper).
+# MNN keyword-spotter sources.
 set(KWS_MNN_SOURCES
     src/kws_mnn/feature_extractor.cc
     src/kws_mnn/symbol_table.cc
@@ -231,10 +172,13 @@ set(KWS_MNN_SOURCES
 
 if(XZ_USE_MNN_KWS)
     list(APPEND XZ_SOURCES ${KWS_MNN_SOURCES} src/wake_word_mnn.cc)
-elseif(XZ_BUILD_WAKE_WORD)
-    list(APPEND XZ_SOURCES src/wake_word_sherpa.cc)
 else()
     list(APPEND XZ_SOURCES src/wake_word_stub.cc)
+endif()
+
+# MNN Silero VAD (voice activity detection).
+if(XZ_USE_MNN_VAD)
+    list(APPEND XZ_SOURCES src/vad_mnn/silero_vad_mnn.cc)
 endif()
 
 add_executable(xiaozhi_cli ${XZ_SOURCES})
@@ -248,9 +192,9 @@ if(XZ_USE_RESPEAKER_BACKEND)
     target_compile_definitions(xiaozhi_cli PRIVATE XZ_USE_RESPEAKER_BACKEND)
 endif()
 
-# Let src/vad.cc know whether sherpa-onnx (neural VAD) is compiled in.
+# Let src/vad.cc know whether the MNN neural VAD is compiled in.
 target_compile_definitions(xiaozhi_cli PRIVATE
-    XZ_BUILD_WAKE_WORD=$<BOOL:${XZ_BUILD_WAKE_WORD}>)
+    XZ_USE_MNN_VAD=$<BOOL:${XZ_USE_MNN_VAD}>)
 
 target_include_directories(xiaozhi_cli PRIVATE
     src
@@ -294,13 +238,12 @@ if(XZ_USE_RESPEAKER_BACKEND)
     endif()
 endif()
 
-if(XZ_BUILD_WAKE_WORD)
-    target_include_directories(xiaozhi_cli PRIVATE ${SHERPA_INCLUDE_DIR})
-    target_link_libraries(xiaozhi_cli PRIVATE ${SHERPA_LIBRARY})
+if(XZ_USE_MNN_KWS OR XZ_USE_MNN_VAD)
+    target_link_libraries(xiaozhi_cli PRIVATE mnn_deps)
 endif()
 
 if(XZ_USE_MNN_KWS)
-    target_link_libraries(xiaozhi_cli PRIVATE kws_mnn_mnn kaldi-native-fbank-core)
+    target_link_libraries(xiaozhi_cli PRIVATE kaldi-native-fbank-core)
 endif()
 
 # Standalone i2c register dump tool for debugging the R1 codecs (ES7243 / AK7755)

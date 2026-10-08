@@ -7,18 +7,16 @@
 #include <string>
 #include <vector>
 
-#if defined(XZ_BUILD_WAKE_WORD) && XZ_BUILD_WAKE_WORD
-// Opaque sherpa-onnx voice activity detector (forward decl; see vad.cc). The
-// real type is a global C typedef, so this must stay outside any namespace.
-struct SherpaOnnxVoiceActivityDetector;
+#if defined(XZ_USE_MNN_VAD) && XZ_USE_MNN_VAD
+#include "vad_mnn/silero_vad_mnn.h"
 #endif
 
 namespace xzcli {
 
 // Voice activity detector with an energy pre-gate in front of a neural VAD.
 //
-// The "speaking" decision comes from a sherpa-onnx Silero VAD (a neural VAD,
-// comparable to the ESP32's ESP-SR VADN model) so noise is not mistaken for
+// The "speaking" decision comes from a Silero VAD (a neural VAD, comparable to
+// the ESP32's ESP-SR VADN model) run on MNN, so noise is not mistaken for
 // speech. To keep idle CPU low on the R1 we run a nearly-free RMS pre-gate
 // first: in true silence (RMS below the gate) the neural inference is skipped
 // entirely, and audio is only fed to the Silero VAD once there is energy. A
@@ -26,10 +24,10 @@ namespace xzcli {
 // model is configured the detector falls back to the legacy energy hysteresis.
 class VadDetector {
 public:
-    // Initialize the neural VAD from a Silero VAD model path (silero_vad.onnx).
+    // Initialize the neural VAD from a Silero VAD model path (silero_vad.mnn).
     // Returns false (and keeps energy-only fallback) if the model cannot load
-    // or sherpa-onnx support was not compiled in. `pre_gate_db` is the RMS
-    // (dBFS) energy gate below which the neural inference is skipped entirely;
+    // or MNN support was not compiled in. `pre_gate_db` is the RMS (dBFS)
+    // energy gate below which the neural inference is skipped entirely;
     // `silero_threshold` is the Silero speech-detection threshold (0..1).
     bool Init(const std::string& model_path, int sample_rate, int frame_duration_ms,
               double pre_gate_db = -50.0, float silero_threshold = 0.25f);
@@ -59,13 +57,12 @@ private:
     // Legacy energy hysteresis state (used when no neural model is loaded).
     int silent_frames_ = 0;
 
-#if defined(XZ_BUILD_WAKE_WORD) && XZ_BUILD_WAKE_WORD
-    const SherpaOnnxVoiceActivityDetector* neural_vad_ = nullptr;
+#if defined(XZ_USE_MNN_VAD) && XZ_USE_MNN_VAD
+    MnnSileroVad neural_vad_;
     bool neural_ready_ = false;
     int neural_silent_frames_ = 0;  // consecutive sub-gate frames
     int neural_feed_frames_ = 0;    // consecutive fed frames w/o detected speech
     double pre_gate_db_ = -50.0;    // energy pre-gate (dBFS), configured
-    float silero_threshold_ = 0.25f; // Silero speech threshold, configured
     std::vector<float> float_buf_;  // int16 -> float conversion scratch
 #endif
 };

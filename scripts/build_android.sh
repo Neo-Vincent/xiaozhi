@@ -9,7 +9,7 @@
 # Builds:
 #   libopus          -> third_party/opus-android/armeabi-v7a
 #   webrtc-apm v1.3  -> third_party/webrtc-apm-android/armeabi-v7a
-#   sherpa-onnx      -> prebuilt .so from official v1.13.4 android release
+#   MNN KWS+VAD      -> fetched/built statically by CMake (cmake/mnn_deps.cmake)
 #   xiaozhi_cli      -> build-android/xiaozhi_cli
 #
 # Audio: OpenSL ES backend (normal Android app audio path, no root).
@@ -179,40 +179,15 @@ EOF
 fi
 
 # ---------------------------------------------------------------------------
-# 3. sherpa-onnx prebuilt android libs
+# 3. Build xiaozhi_cli (MNN KWS + MNN Silero VAD are fetched/built by CMake)
 # ---------------------------------------------------------------------------
-# 3. sherpa-onnx libs (known-good for Android 5.1 / R1)
-#    - onnxruntime from v1.9.15 (legacy DT_HASH, loads on old linker)
-#    - C API from v1.12.21 (has SherpaOnnxCreateKeywordSpotter)
-# ---------------------------------------------------------------------------
-SHERPA_LIBDIR="$ROOT/third_party/sherpa-android/$ABI"
-# armv7 targets Android 5.1: needs onnxruntime v1.9.15 (legacy DT_HASH for the
-# old linker) + c-api v1.12.21. arm64 runs modern Android: plain v1.12.21.
-if [ ! -f "$SHERPA_LIBDIR/libsherpa-onnx-c-api.so" ] || \
-   [ ! -f "$SHERPA_LIBDIR/libonnxruntime.so" ]; then
-    echo "[android] fetching sherpa-onnx v1.12.21 android libs ($ABI)..."
-    mkdir -p "$SHERPA_LIBDIR"
-    curl -L -o /tmp/sherpa-112.tar.bz2 \
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.21/sherpa-onnx-v1.12.21-android.tar.bz2"
-    rm -rf /tmp/sherpa-112 && mkdir -p /tmp/sherpa-112
-    tar xjf /tmp/sherpa-112.tar.bz2 -C /tmp/sherpa-112
-    cp /tmp/sherpa-112/jniLibs/$ABI/libsherpa-onnx-c-api.so "$SHERPA_LIBDIR/"
-    cp /tmp/sherpa-112/jniLibs/$ABI/libsherpa-onnx-cxx-api.so "$SHERPA_LIBDIR/"
-    cp /tmp/sherpa-112/jniLibs/$ABI/libonnxruntime.so "$SHERPA_LIBDIR/"
-fi
-if [ "$ABI" = "armeabi-v7a" ] && \
-   [ "$(stat -c%s "$SHERPA_LIBDIR/libonnxruntime.so" 2>/dev/null)" != "10739204" ]; then
-    echo "[android] armv7: swapping onnxruntime to v1.9.15 (legacy DT_HASH)..."
-    curl -L -o /tmp/sherpa-old.tar.bz2 \
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.9.15/sherpa-onnx-v1.9.15-android.tar.bz2"
-    rm -rf /tmp/sherpa-old && mkdir -p /tmp/sherpa-old
-    tar xjf /tmp/sherpa-old.tar.bz2 -C /tmp/sherpa-old
-    cp /tmp/sherpa-old/jniLibs/$ABI/libonnxruntime.so "$SHERPA_LIBDIR/"
-fi
+# Reuse existing MNN / kaldi-native-fbank source checkouts if provided.
+MNN_SRC="${MNN_SRC:-}"
+KNF_SRC="${KNF_SRC:-}"
+SRC_ARGS=()
+[ -n "$MNN_SRC" ] && SRC_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_MNN="$MNN_SRC")
+[ -n "$KNF_SRC" ] && SRC_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_KALDI_NATIVE_FBANK="$KNF_SRC")
 
-# ---------------------------------------------------------------------------
-# 4. Build xiaozhi_cli
-# ---------------------------------------------------------------------------
 echo "[android] configuring xiaozhi_cli..."
 cmake -B "$ROOT/build-android" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
@@ -228,10 +203,8 @@ cmake -B "$ROOT/build-android" \
     -DOPENSSL_INCLUDE_DIR="$OPENSSL_PREFIX/include" \
     -DOPENSSL_SSL_LIBRARY="$OPENSSL_PREFIX/lib/libssl.a" \
     -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_PREFIX/lib/libcrypto.a" \
-    -DSHERPA_INCLUDE_DIR="$ROOT/third_party/sherpa-onnx" \
-    -DSHERPA_LIBRARY="$SHERPA_LIBDIR/libsherpa-onnx-c-api.so" \
     -DMINIMP3_INCLUDE_DIR="$ROOT/third_party/minimp3" \
-    -DXZ_BUILD_WAKE_WORD=ON \
+    "${SRC_ARGS[@]}" \
     "$ROOT"
 
 cmake --build "$ROOT/build-android" -j"$(nproc)"

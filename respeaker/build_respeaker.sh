@@ -55,6 +55,7 @@ SOURCES=(
     src/aec_calib.cc
     src/resampler.cc
     src/vad.cc
+    src/vad_mnn/silero_vad_mnn.cc
     src/prompt.cc
     src/key_monitor.cc
     src/audio_io.cc
@@ -86,7 +87,7 @@ SOURCES=(
     third_party/cJSON/cJSON.c
 )
 
-DEFS=(-DXZ_BUILD_WAKE_WORD=0 -DXZ_USE_RESPEAKER_BACKEND)
+DEFS=(-DXZ_USE_MNN_VAD=1 -DXZ_USE_RESPEAKER_BACKEND)
 INCS=(-I"$ROOT/src" -I"$ROOT/third_party" -I"$ROOT/third_party/cJSON"
       -I"$ROOT/third_party/minimp3"
       -I"$SYS/usr/include" -I"$SYS/usr/include/respeaker" -I"$SYS/usr/include/opus"

@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
     std::vector<std::thread> busy_threads_v;
     if (busy_percent > 0) {
         // Burn ~busy_percent of a core in `busy_threads` threads continuously,
-        // like the app's capture thread + onnxruntime KWS worker pool does in
+        // like the app's capture thread + MNN KWS worker pool does in
         // the same process.
         const auto busy_for = std::chrono::microseconds(static_cast<int64_t>(busy_percent) * 1000);
         const auto idle_for = std::chrono::microseconds(

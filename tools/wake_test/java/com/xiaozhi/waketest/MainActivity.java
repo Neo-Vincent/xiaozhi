@@ -36,8 +36,8 @@ public class MainActivity extends Activity {
         extractModel();
         File filesDir = getFilesDir();
         String modelDir = new File(filesDir, "models/" +
-                "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01").getAbsolutePath();
-        String vadModel = new File(filesDir, "models/silero_vad.onnx").getAbsolutePath();
+                "kws-zipformer-wenetspeech-3.3M-MNN").getAbsolutePath();
+        String vadModel = new File(filesDir, "models/silero_vad.mnn").getAbsolutePath();
         String wavPath = new File(filesDir, "waketest_mic.wav").getAbsolutePath();
 
         // vadGate=1 + Silero VAD: mirror the engine's real idle path, where the

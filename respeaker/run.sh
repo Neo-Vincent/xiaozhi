@@ -3,12 +3,14 @@
 #   CFG=<path>        JSON config                     (default ../config.json)
 #   HTTP_PORT=<port>  web config/status server        (default 8080)
 #   KWS_MODEL=<dir>   MNN KWS model dir             (default bundled wenetspeech-3.3M)
+#   VAD_MODEL=<file>  MNN Silero VAD model          (default bundled silero_vad.mnn)
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$DIR/build-respeaker/xiaozhi_cli"
 CFG="${CFG:-$DIR/respeaker/config.json}"
 HTTP_PORT="${HTTP_PORT:-8080}"
 KWS_MODEL="${KWS_MODEL:-$DIR/models/kws-zipformer-wenetspeech-3.3M-MNN}"
+VAD_MODEL="${VAD_MODEL:-$DIR/models/silero_vad.mnn}"
 
 if [[ ! -x "$BIN" ]]; then
     echo "binary not built: $BIN (run respeaker/deploy.sh)" >&2
@@ -42,4 +44,4 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 # The MNN keyword spotter runs IN-PROCESS (the libs are cross-built with the
 # matching GCC 6.3 toolchain and linked into the board-native binary).
 exec "$BIN" --config "$CFG" --http-port "$HTTP_PORT" --log-level 2 \
-    -m "$KWS_MODEL" -w "你好小智"
+    -m "$KWS_MODEL" -w "你好小智" --vad-model "$VAD_MODEL"

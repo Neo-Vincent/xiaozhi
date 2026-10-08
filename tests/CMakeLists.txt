@@ -109,19 +109,3 @@ if(WEBRTC_APM_HOST_LIBRARY)
         ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/webrtc-apm-prefix/include)
 endif()
 
-# Wake word smoke test (optional; needs sherpa-onnx libs)
-find_library(SHERPA_LIBRARY NAMES sherpa-onnx-c-api sherpa-onnx
-    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/sherpa-prefix/lib)
-find_path(SHERPA_INCLUDE_DIR c-api/c-api.h
-    PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/sherpa-onnx)
-if(SHERPA_LIBRARY AND SHERPA_INCLUDE_DIR)
-    add_executable(wake_word_test wake_word_test.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/wake_word_sherpa.cc)
-    target_include_directories(wake_word_test PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src
-        ${CMAKE_CURRENT_SOURCE_DIR}/../third_party
-        ${SHERPA_INCLUDE_DIR})
-    target_link_libraries(wake_word_test PRIVATE ${SHERPA_LIBRARY})
-    add_test(NAME wake_word_test COMMAND wake_word_test
-        ${CMAKE_CURRENT_SOURCE_DIR}/../models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20)
-endif()

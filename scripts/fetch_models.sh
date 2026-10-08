@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Download the models used by xiaozhi-cli:
 #   - MNN KWS wake-word model (zipformer wenetspeech, encoder/decoder/joiner)
-#   - silero_vad.onnx neural VAD model
+#   - silero_vad.onnx neural VAD model (converted to silero_vad.mnn for MNN)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,9 +37,13 @@ if [ -f "$DEST/silero_vad.onnx" ]; then
     echo "Silero VAD model already present: $DEST/silero_vad.onnx"
 else
     echo "Downloading silero_vad.onnx..."
-    # v4.0 tag = the classic silero v4 model (input/sr/h/c) that runs on old
-    # onnxruntime (the R1 uses 1.9.15). Newer v5 exports need ORT >= 1.17.
+    # v4.0 tag = the classic silero v4 model (input/sr/h/c) that the MNN VAD
+    # port loads. Newer v5 exports use a different I/O layout.
     curl -L -o "$DEST/silero_vad.onnx" \
         "https://github.com/snakers4/silero-vad/raw/v4.0/files/silero_vad.onnx"
     echo "Silero VAD model ready: $DEST/silero_vad.onnx"
 fi
+
+# Convert to MNN for the in-process MNN VAD (src/vad_mnn).
+bash "$(dirname "$0")/convert_silero_vad_mnn.sh" \
+    "$DEST/silero_vad.onnx" "$DEST/silero_vad.mnn"

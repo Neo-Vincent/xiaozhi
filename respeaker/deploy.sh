@@ -46,7 +46,8 @@ BIN="$ROOT/build-respeaker/xiaozhi_cli"
 echo "== pushing to $BOARD:$REMOTE_DIR =="
 ssh "$BOARD" "mkdir -p '$REMOTE_DIR' '$REMOTE_DIR/build-respeaker' '$REMOTE_DIR/prompts'"
 scp -q "$BIN" "$BOARD:$REMOTE_DIR/build-respeaker/xiaozhi_cli"
-tar -C "$ROOT" -czf - prompts models/kws-zipformer-wenetspeech-3.3M-MNN respeaker \
+tar -C "$ROOT" -czf - prompts models/kws-zipformer-wenetspeech-3.3M-MNN \
+    models/silero_vad.mnn respeaker \
     | ssh "$BOARD" "tar -xzf - -C '$REMOTE_DIR'"
 ssh "$BOARD" "chmod +x '$REMOTE_DIR'/respeaker/*.sh '$REMOTE_DIR'/build-respeaker/xiaozhi_cli"
 

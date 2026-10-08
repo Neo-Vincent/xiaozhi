@@ -79,7 +79,7 @@ void EngineMain(std::string config_path, int http_port) {
         if (slash != std::string::npos) {
             dir = dir.substr(0, slash);
         }
-        cfg.vad_model = dir + "/models/silero_vad.onnx";
+        cfg.vad_model = dir + "/models/silero_vad.mnn";
         cfg.wake_word_model = dir + "/models/kws-zipformer-wenetspeech-3.3M-MNN";
         cfg.prompt_dir = dir + "/prompts";
     }

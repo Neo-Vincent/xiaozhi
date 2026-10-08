@@ -59,7 +59,7 @@ bool Aec::Init(int sample_rate, int frame_duration_ms, bool enable_aec) {
     config.high_pass_filter.enabled = true;
     // NOTE: gain_controller1 (AGC) is DISABLED. Its kFixedDigital mode applies a
     // level-control gain that distorted the wake-word acoustic features enough
-    // that sherpa-onnx KWS stopped detecting 你好小智 (measured on the R1: with
+    // that the KWS stopped detecting 你好小智 (measured on the R1: with
     // GC on, KWS missed every time; with it off, detection is reliable). AEC3
     // echo cancellation does not need GC; disable it to keep the near-end speech
     // (and hence the KWS input) acoustically intact.
