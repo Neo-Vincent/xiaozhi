@@ -37,7 +37,8 @@ void ConfigServer::SetMusicStatusProvider(std::function<std::string()> cb) {
     music_status_provider_ = std::move(cb);
 }
 
-void ConfigServer::SetInputStatusProvider(std::function<void(bool&, int&)> cb) {
+void ConfigServer::SetInputStatusProvider(
+    std::function<void(bool&, int&, int&, int&, bool&)> cb) {
     input_status_provider_ = std::move(cb);
 }
 
@@ -80,8 +81,12 @@ void ConfigServer::Attach(HttpServer& server) {
         }
         bool vad_speaking = false;
         int mic_level = 0;
+        int wake_count = 0;
+        int wake_ago_s = -1;
+        bool kws_ready = false;
         if (input_status_provider_) {
-            input_status_provider_(vad_speaking, mic_level);
+            input_status_provider_(vad_speaking, mic_level, wake_count, wake_ago_s,
+                                   kws_ready);
         }
         SystemInfo sys = system_monitor_.Sample();
         std::string music_status;
@@ -110,6 +115,9 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddStringToObject(root, "detail", detail.c_str());
         cJSON_AddBoolToObject(root, "vad_speaking", vad_speaking);
         cJSON_AddNumberToObject(root, "mic_level", mic_level);
+        cJSON_AddNumberToObject(root, "wake_count", wake_count);
+        cJSON_AddNumberToObject(root, "wake_ago_s", wake_ago_s);
+        cJSON_AddBoolToObject(root, "kws_ready", kws_ready);
         cJSON_AddNumberToObject(root, "cpu_percent", sys.cpu_percent);
         cJSON_AddNumberToObject(root, "mem_used_mb", sys.mem_used_mb);
         cJSON_AddNumberToObject(root, "mem_total_mb", sys.mem_total_mb);
@@ -627,6 +635,9 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "<div id=\"keyrecent\" style=\"font-size:11px;color:#555;font-family:monospace;"
             "max-height:120px;overflow:auto;margin-top:4px\"></div></td></tr>"
          << "<tr><th>VAD 检测</th><td id=\"vad\">-</td></tr>"
+         << "<tr><th>唤醒引擎</th><td id=\"kwsready\">-</td></tr>"
+         << "<tr><th>唤醒次数</th><td id=\"wakecnt\">0</td></tr>"
+         << "<tr><th>最近唤醒</th><td id=\"wakeago\">未唤醒</td></tr>"
          << "<tr><th>Mic 电平</th><td><div class=\"meter\"><span id=\"micbar\" "
             "style=\"background:#1E88E5\"></span></div><span id=\"micv\">0%</span></td></tr>"
          << "<tr><th>音量</th><td><input type=\"range\" id=\"vol\" min=\"0\" max=\"100\" "
@@ -711,6 +722,9 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "'<span class=\"bad\">无人说话</span>');"
             "const l=j.mic_level||0;setText('micv',l+'%');"
             "document.getElementById('micbar').style.width=l+'%';"
+            "setText('wakecnt',j.wake_count||0);"
+            "setHtml('kwsready',j.kws_ready?'<span class=\"ok\">已就绪</span>':'<span class=\"bad\">未就绪</span>');"
+            "setText('wakeago',(j.wake_ago_s>=0)?(j.wake_ago_s+' 秒前'):'未唤醒');"
             "if(document.activeElement!==v){const vol=j.volume||0;"
             "v.value=vol;vv.textContent=vol+'%';}"
             "setText('aecdelay',j.aec_render_delay_ms!=null?j.aec_render_delay_ms:'-');"

@@ -1,16 +1,17 @@
 #include "audio_io.h"
 
-#if defined(XZ_USE_OPENSL_BACKEND)
+#if defined(XZ_USE_RESPEAKER_BACKEND)
+#include "audio_io_respeaker.h"
+#elif defined(XZ_USE_OPENSL_BACKEND)
 #include "audio_io_opensl.h"
 #endif
 
 namespace xzcli {
 
 namespace {
-// Host/Linux builds have no Android OpenSL ES; provide a null backend so the
-// app runs headless (protocol/MCP debugging). Real audio only exists on the
-// Android APK via the OpenSL ES backend.
-#if !defined(XZ_USE_OPENSL_BACKEND)
+// Host/Linux builds without a dedicated backend have no real audio device;
+// provide a null backend so the app runs headless (protocol/MCP debugging).
+#if !defined(XZ_USE_RESPEAKER_BACKEND) && !defined(XZ_USE_OPENSL_BACKEND)
 class NullAudioIO : public AudioIO {
 public:
     bool Init(int sample_rate, size_t frame_samples) override {
@@ -29,7 +30,9 @@ public:
 }  // namespace
 
 std::unique_ptr<AudioIO> CreateAudioIO() {
-#if defined(XZ_USE_OPENSL_BACKEND)
+#if defined(XZ_USE_RESPEAKER_BACKEND)
+    return std::make_unique<RespeakerAudioIO>();
+#elif defined(XZ_USE_OPENSL_BACKEND)
     return std::make_unique<OpenSlAudioIO>();
 #else
     return std::make_unique<NullAudioIO>();

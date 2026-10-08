@@ -1,6 +1,7 @@
 #ifndef XIAOZHI_CLI_OPUS_CODEC_H
 #define XIAOZHI_CLI_OPUS_CODEC_H
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 

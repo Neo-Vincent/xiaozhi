@@ -43,6 +43,7 @@ static std::string ConvertWakeWordToPinyin(const std::string& word) {
     // Syllable -> model token sequence. Uses tone-marked finals as in tokens.txt.
     static const struct { const char* han; const char* pinyin; } kMap[] = {
         {"你", "n ǐ"}, {"好", "h ǎo"}, {"小", "x iǎo"}, {"智", "zh ì"},
+        {"志", "zh ì"},
         {"同", "t óng"}, {"学", "x ué"}, {"亮", "l iàng"}, {"醒", "x ǐng"},
         {"器", "q ì"}, {"音", "y īn"}, {"箱", "x iāng"}, {"天", "t iān"},
         {"猫", "m āo"}, {"精", "j īng"}, {"灵", "l íng"}, {"朋", "p éng"},
@@ -123,7 +124,7 @@ public:
         config.model_config.num_threads = 2;
         config.model_config.provider = "cpu";
         config.max_active_paths = 4;
-        config.num_trailing_blanks = 2;
+        config.num_trailing_blanks = 1;
         config.keywords_score = 3.0f;
         config.keywords_threshold = 0.1f;
 

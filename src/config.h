@@ -40,6 +40,16 @@ struct Config {
                                // use_aec but echo canceller disabled, so no render
                                // reference is fed. Helps quiet/short consonants
                                // survive the server ASR.
+    bool vad_trigger = false;  // No wake word: treat the local VAD speech onset as
+                               // the wake trigger (hands-free). Used by the
+                               // ReSpeaker port, which has no KWS model. Onset is
+                               // debounced and only fires in idle/music/not-connected
+                               // states, so TTS playback does not retrigger it.
+    bool kws_always_feed = false;  // Feed the wake-word KWS continuously in the
+                               // wake states instead of VAD-gating it. Needed when
+                               // the local VAD is unreliable (e.g. the ReSpeaker
+                               // external kws_helper, where energy-VAD jitter would
+                               // fragment the keyword audio). Higher idle CPU.
     bool use_audio = true;     // set false for headless protocol testing
     int mic_gain_db = 18;      // extra fixed digital gain (dB) for a quiet mic,
                                // applied on the RAW capture BEFORE AEC/VAD/encode

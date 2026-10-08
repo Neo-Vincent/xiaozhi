@@ -369,6 +369,7 @@ bool WebSocket::DoHandshake(const std::string& host, const std::string& path, bo
 }
 
 bool WebSocket::Connect(const std::string& url, int timeout_ms) {
+    last_error_.clear();  // don't accumulate across reconnect attempts
     Close();
 
     if (!ParseUrl(url, use_tls_, host_for_connect_, path_, port_)) {

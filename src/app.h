@@ -65,6 +65,7 @@ struct AppEvent {
         kMediaState,     // media player observer (decode thread on natural end)
         kTrackEnded,     // natural track end (decode thread)
         kPromptDone,     // a device-side wake prompt finished playing (prompt thread)
+        kRestartWake,    // config saved: reload the wake-word engine (HTTP thread)
     };
 
     Type type;
@@ -160,6 +161,9 @@ private:
     void InitMcp();
     void StartWakeWord();
     void StopWakeWord();
+    // Re-create the wake-word engine with the current config (event loop only,
+    // e.g. after the web UI changed wake_word/wake_word_model).
+    void RestartWakeWord();
     void AudioCaptureHandler(const int16_t* data, size_t samples);
     void AppendKwsPreroll(const int16_t* data, size_t samples);
     void FeedAecRender();
@@ -267,6 +271,13 @@ private:
     std::unique_ptr<OpusCodec> decoder_;
     std::unique_ptr<Protocol> protocol_;
     std::unique_ptr<WakeWordEngine> wake_word_;
+    // Guards wake_word_ between the audio-capture thread (Feed) and the event
+    // loop (live reload on config save).
+    std::mutex wake_mutex_;
+    // Wake word the currently running engine was created with (to detect a
+    // change and reload it).
+    std::string wake_engine_word_;
+    std::string wake_engine_model_;
     std::unique_ptr<PromptPlayer> prompt_;
     std::unique_ptr<HttpServer> http_server_;
     std::unique_ptr<ConfigServer> config_server_;
@@ -343,6 +354,18 @@ private:
     // music session and resume the track after kMusicInterruptSilenceMs of no
     // speech.
     std::atomic<int64_t> last_speech_ms_{0};
+
+    // VAD-trigger wake (no KWS): detect the transition into speech on the
+    // audio-capture thread and post a wake event, debounced so one utterance
+    // wakes once. Only the capture thread touches these.
+    bool vad_was_speaking_ = false;
+    int64_t last_vad_wake_ms_ = 0;
+    // Total wake events since start (KWS detection or VAD trigger), exposed on
+    // /api/status together with the time of the last one.
+    std::atomic<int> vad_wake_count_{0};
+    std::atomic<int64_t> last_wake_ms_{0};
+    // True once the wake-word engine is initialized and armed (status page).
+    std::atomic<bool> kws_ready_{false};
 
     // Steady-clock ms of the last incoming server message (audio or JSON). The
     // event loop ends a session after 120 s without server data (ESP32 aligned).

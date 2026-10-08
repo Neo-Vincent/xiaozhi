@@ -1,6 +1,7 @@
 #ifndef XIAOZHI_CLI_AEC_H
 #define XIAOZHI_CLI_AEC_H
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 

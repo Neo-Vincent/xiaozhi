@@ -13,6 +13,14 @@ option(XZ_BUILD_WAKE_WORD "Build with sherpa-onnx wake word support" ON)
 # Audio backend: OpenSL ES on Android (the normal app audio path via the system
 # HAL, no root). Host/Linux builds get a null backend (headless protocol/MCP
 # debugging) because OpenSL ES is Android-only.
+#
+# XZ_USE_RESPEAKER_BACKEND selects the Seeed ReSpeaker Core v2 backend, which
+# uses the board's librespeaker SDK (PulseCollector -> VEP AEC/beamforming ->
+# beam selector) for the capture front-end and ALSA/PulseAudio for playback.
+# That port does its AEC on-device, so it is built with XZ_USE_WEBRTC_APM=OFF
+# (a stub Aec is linked in) and XZ_BUILD_WAKE_WORD=OFF (VAD-trigger wake).
+option(XZ_USE_RESPEAKER_BACKEND "Use the ReSpeaker Core v2 (librespeaker) audio backend" OFF)
+option(XZ_USE_WEBRTC_APM "Build with WebRTC AudioProcessing (AEC3/NS)" ON)
 
 
 # ---------------------------------------------------------------------------
@@ -40,22 +48,44 @@ if(NOT MINIMP3_INCLUDE_DIR)
 endif()
 
 # webrtc-audio-processing (AEC3)
-find_package(PkgConfig QUIET)
-if(PKG_CONFIG_FOUND AND NOT WEBRTC_APM_LIBRARY)
-    pkg_check_modules(WEBRTC_APM QUIET IMPORTED_TARGET webrtc-audio-processing-1)
-    if(WEBRTC_APM_FOUND)
-        set(WEBRTC_APM_USE_PKGCONFIG ON)
+if(XZ_USE_WEBRTC_APM)
+    find_package(PkgConfig QUIET)
+    if(PKG_CONFIG_FOUND AND NOT WEBRTC_APM_LIBRARY)
+        pkg_check_modules(WEBRTC_APM QUIET IMPORTED_TARGET webrtc-audio-processing-1)
+        if(WEBRTC_APM_FOUND)
+            set(WEBRTC_APM_USE_PKGCONFIG ON)
+        endif()
+    endif()
+    if(NOT WEBRTC_APM_USE_PKGCONFIG AND NOT WEBRTC_APM_LIBRARY)
+        find_path(WEBRTC_APM_INCLUDE_DIR
+            webrtc/modules/audio_processing/include/audio_processing.h
+            PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-apm-prefix/include/webrtc-audio-processing-1)
+        find_library(WEBRTC_APM_LIBRARY NAMES webrtc-audio-processing-1 webrtc-audio-processing
+            PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-apm-prefix/lib/x86_64-linux-gnu
+                  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-apm-prefix/lib)
+        if(NOT WEBRTC_APM_INCLUDE_DIR OR NOT WEBRTC_APM_LIBRARY)
+            message(FATAL_ERROR "webrtc-audio-processing not found; run scripts/build_webrtc_apm.sh")
+        endif()
     endif()
 endif()
-if(NOT WEBRTC_APM_USE_PKGCONFIG AND NOT WEBRTC_APM_LIBRARY)
-    find_path(WEBRTC_APM_INCLUDE_DIR
-        webrtc/modules/audio_processing/include/audio_processing.h
-        PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-apm-prefix/include/webrtc-audio-processing-1)
-    find_library(WEBRTC_APM_LIBRARY NAMES webrtc-audio-processing-1 webrtc-audio-processing
-        PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-apm-prefix/lib/x86_64-linux-gnu
-              ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-apm-prefix/lib)
-    if(NOT WEBRTC_APM_INCLUDE_DIR OR NOT WEBRTC_APM_LIBRARY)
-        message(FATAL_ERROR "webrtc-audio-processing not found; run scripts/build_webrtc_apm.sh")
+
+# ReSpeaker Core v2 SDK (librespeaker) + ALSA, only for the ReSpeaker backend.
+if(XZ_USE_RESPEAKER_BACKEND)
+    find_path(RESPEAKER_INCLUDE_DIR respeaker.h
+        HINTS ENV RESPEAKER_INCLUDE_DIR
+        PATHS /usr/include/respeaker
+              /usr/local/include/respeaker
+              ${CMAKE_CURRENT_SOURCE_DIR}/third_party/respeaker/include/respeaker)
+    find_library(RESPEAKER_LIBRARY NAMES respeaker
+        HINTS ENV RESPEAKER_LIBRARY_DIR
+        PATHS /usr/lib/arm-linux-gnueabihf /usr/local/lib)
+    find_library(SNOWBOY_LIBRARY NAMES snowboy
+        PATHS /usr/lib/arm-linux-gnueabihf /usr/local/lib)
+    find_library(ASOUND_LIBRARY NAMES asound)
+    if(NOT RESPEAKER_INCLUDE_DIR OR NOT RESPEAKER_LIBRARY OR NOT ASOUND_LIBRARY)
+        message(FATAL_ERROR
+            "librespeaker/ALSA not found. Install librespeaker-dev or pass "
+            "-DRESPEAKER_INCLUDE_DIR=... -DRESPEAKER_LIBRARY=...")
     endif()
 endif()
 
@@ -87,7 +117,6 @@ set(XZ_SOURCES
     src/log.cc
     src/log_store.cc
     src/opus_codec.cc
-    src/aec.cc
     src/aec_calib.cc
     src/resampler.cc
     src/vad.cc
@@ -116,8 +145,20 @@ if(ANDROID)
     list(APPEND XZ_SOURCES src/audio_io_opensl.cc)
 endif()
 
+if(XZ_USE_RESPEAKER_BACKEND)
+    list(APPEND XZ_SOURCES src/audio_io_respeaker.cc src/respeaker_rt_shim.cc)
+endif()
+
+if(XZ_USE_WEBRTC_APM)
+    list(APPEND XZ_SOURCES src/aec.cc)
+else()
+    list(APPEND XZ_SOURCES src/aec_stub.cc)
+endif()
+
 if(XZ_BUILD_WAKE_WORD)
     list(APPEND XZ_SOURCES src/wake_word_sherpa.cc)
+else()
+    list(APPEND XZ_SOURCES src/wake_word_stub.cc)
 endif()
 
 add_executable(xiaozhi_cli ${XZ_SOURCES})
@@ -125,6 +166,10 @@ add_executable(xiaozhi_cli ${XZ_SOURCES})
 # Android: OpenSL ES audio backend.
 if(ANDROID)
     target_compile_definitions(xiaozhi_cli PRIVATE XZ_USE_OPENSL_BACKEND)
+endif()
+
+if(XZ_USE_RESPEAKER_BACKEND)
+    target_compile_definitions(xiaozhi_cli PRIVATE XZ_USE_RESPEAKER_BACKEND)
 endif()
 
 # Let src/vad.cc know whether sherpa-onnx (neural VAD) is compiled in.
@@ -139,6 +184,11 @@ target_include_directories(xiaozhi_cli PRIVATE
     ${MINIMP3_INCLUDE_DIR}
 )
 
+if(XZ_USE_RESPEAKER_BACKEND)
+    target_include_directories(xiaozhi_cli PRIVATE ${RESPEAKER_INCLUDE_DIR})
+endif()
+
+if(XZ_USE_WEBRTC_APM)
 if(WEBRTC_APM_USE_PKGCONFIG)
     target_compile_options(xiaozhi_cli PRIVATE ${WEBRTC_APM_CFLAGS_OTHER})
     # webrtc-audio-processing needs abseil headers which meson installs into
@@ -152,6 +202,15 @@ else()
         target_include_directories(xiaozhi_cli PRIVATE ${WEBRTC_APM_ABSL_INCLUDE_DIR})
     endif()
     target_link_libraries(xiaozhi_cli PRIVATE ${WEBRTC_APM_LIBRARY})
+endif()
+endif()
+
+if(XZ_USE_RESPEAKER_BACKEND)
+    target_link_libraries(xiaozhi_cli PRIVATE
+        ${RESPEAKER_LIBRARY} ${ASOUND_LIBRARY} ${CMAKE_DL_LIBS})
+    if(SNOWBOY_LIBRARY)
+        target_link_libraries(xiaozhi_cli PRIVATE ${SNOWBOY_LIBRARY})
+    endif()
 endif()
 
 if(XZ_BUILD_WAKE_WORD)

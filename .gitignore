@@ -45,3 +45,11 @@ third_party/libmad-src/
 third_party/mad-android/
 third_party/mad-prefix/
 test_data/
+
+# ReSpeaker port KWS model (large; fetch via scripts / copy to the board)
+models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/*.onnx
+models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/tokens.txt
+models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/test_wavs/
+# ReSpeaker static helper + build output
+build-respeaker/
+kws_helper

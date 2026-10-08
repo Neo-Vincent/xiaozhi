@@ -63,6 +63,12 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsBool(v)) cfg.use_ns = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "use_audio");
     if (cJSON_IsBool(v)) cfg.use_audio = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "vad_trigger");
+    if (cJSON_IsBool(v)) cfg.vad_trigger = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "kws_always_feed");
+    if (cJSON_IsBool(v)) cfg.kws_always_feed = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "use_keyboard");
+    if (cJSON_IsBool(v)) cfg.use_keyboard = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "mic_gain");
     if (cJSON_IsNumber(v)) cfg.mic_gain_db = v->valueint;
     v = cJSON_GetObjectItem(root, "vad_pre_gate_db");
@@ -112,6 +118,9 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddBoolToObject(root, "use_aec", cfg.use_aec);
     cJSON_AddBoolToObject(root, "use_ns", cfg.use_ns);
     cJSON_AddBoolToObject(root, "use_audio", cfg.use_audio);
+    cJSON_AddBoolToObject(root, "vad_trigger", cfg.vad_trigger);
+    cJSON_AddBoolToObject(root, "kws_always_feed", cfg.kws_always_feed);
+    cJSON_AddBoolToObject(root, "use_keyboard", cfg.use_keyboard);
     cJSON_AddNumberToObject(root, "mic_gain", cfg.mic_gain_db);
     cJSON_AddNumberToObject(root, "vad_pre_gate_db", cfg.vad_pre_gate_db);
     cJSON_AddNumberToObject(root, "vad_threshold", cfg.vad_threshold);
@@ -163,6 +172,7 @@ void PrintUsage(const char* prog) {
             "      --no-aec             disable echo cancellation\n"
             "      --use-ns             enable WebRTC noise suppression only (no AEC3)\n"
             "      --no-audio           run without audio devices (protocol test)\n"
+            "      --vad-trigger        wake on local VAD speech onset (no KWS)\n"
             "      --mic-gain <db>      extra fixed digital mic gain (dB, 0=none)\n"
             "                           for a quiet capture device\n"
             "      --vad-pregate <db>    VAD energy pre-gate threshold (dBFS, default -50)\n"
@@ -269,6 +279,10 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.aec_render_delay_ms = std::atoi(next(arg.c_str()));
         } else if (arg == "--no-audio") {
             cfg.use_audio = false;
+        } else if (arg == "--vad-trigger") {
+            cfg.vad_trigger = true;
+        } else if (arg == "--no-vad-trigger") {
+            cfg.vad_trigger = false;
         } else if (arg == "--dump-wav") {
             cfg.dump_wav_path = next(arg.c_str());
         } else if (arg == "--http-port") {

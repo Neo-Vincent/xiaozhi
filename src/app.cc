@@ -828,10 +828,42 @@ void App::StartWakeWord() {
         PostEvent({AppEvent::kWakeWord});
     });
     wake_word_enabled_ = true;
+    kws_ready_.store(true);
 }
 
 void App::StopWakeWord() {
     wake_word_enabled_ = false;
+    kws_ready_.store(false);
+}
+
+// Event-loop thread: rebuild the wake-word engine with the current config
+// (wake_word / wake_word_model may have changed via the web UI). The capture
+// thread's Feed is serialized by wake_mutex_.
+void App::RestartWakeWord() {
+    std::lock_guard<std::mutex> lock(wake_mutex_);
+    StopWakeWord();
+    wake_word_.reset();
+    if (config_.wake_word_model.empty()) {
+        return;
+    }
+    wake_word_ = WakeWordEngine::Create();
+    if (!wake_word_) {
+        return;
+    }
+    std::vector<std::string> keywords;
+    if (!config_.wake_word.empty()) {
+        keywords.push_back(config_.wake_word);
+    }
+    if (!wake_word_->Init(config_.wake_word_model, config_.sample_rate, keywords)) {
+        fprintf(stderr, "[app] wake word reload failed\n");
+        wake_word_.reset();
+        return;
+    }
+    wake_engine_word_ = config_.wake_word;
+    wake_engine_model_ = config_.wake_word_model;
+    fprintf(stderr, "[app] wake word engine reloaded: %s\n",
+            config_.wake_word.c_str());
+    StartWakeWord();
 }
 
 void App::OpenWavDump() {
@@ -1040,6 +1072,29 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         last_speech_ms_.store(NowMs());
     }
 
+    // VAD-trigger wake (no KWS compiled in): a speech onset in idle/music/
+    // not-connected starts a listening session, hands-free. Debounced so a
+    // single utterance wakes once, and gated on state so the assistant's own
+    // (echo-cancelled) TTS cannot retrigger it.
+    if (config_.vad_trigger && !wake_word_enabled_ &&
+        (State() == DeviceState::kIdle || State() == DeviceState::kMusic ||
+         State() == DeviceState::kNotConnected)) {
+        static constexpr int64_t kVadTriggerCooldownMs = 2000;
+        const bool speaking = vad_.speaking();
+        if (speaking && !vad_was_speaking_) {
+            const int64_t now = NowMs();
+            if (now - last_vad_wake_ms_ > kVadTriggerCooldownMs) {
+                last_vad_wake_ms_ = now;
+                XZ_LOGW("[wake] VAD trigger -> wake (level=%d, state=%d)",
+                        vad_.level(), static_cast<int>(State()));
+                PostEvent({AppEvent::kWakeWord});
+            }
+        }
+        vad_was_speaking_ = speaking;
+    } else {
+        vad_was_speaking_ = vad_.speaking();
+    }
+
     // Idle / not_connected / music / speaking: wake-word detection, VAD-gated
     // with a pre-roll so the neural KWS only runs while there is actual speech
     // (idle CPU drops back to ~10%) without losing the start of the wake word.
@@ -1054,11 +1109,18 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // automatically after ~1.5s of silence following a detection (it tracks
     // trailing blanks).
     const bool kws_unconditional =
+        config_.kws_always_feed ||
         State() == DeviceState::kSpeaking ||
         (State() == DeviceState::kMusic && !config_.use_aec);
     if (wake_word_enabled_ &&
         (State() == DeviceState::kIdle || State() == DeviceState::kNotConnected ||
          State() == DeviceState::kMusic || State() == DeviceState::kSpeaking)) {
+        // Hold wake_mutex_ so a live reload (config save) can't swap the engine
+        // out from under the capture thread.
+        std::lock_guard<std::mutex> wake_lock(wake_mutex_);
+        if (wake_word_ == nullptr) {
+            return;
+        }
         // Keep the pre-roll window fresh on every frame (no inference), so a
         // later onset replays the most recent audio even right after a session
         // or an unconditional speaking segment.
@@ -1304,7 +1366,13 @@ void App::HandleEvent(const AppEvent& ev) {
     switch (ev.type) {
         case AppEvent::kWakeWord:
         case AppEvent::kOkKey:
+            // Count every wake (KWS detection or key) for the status page.
+            vad_wake_count_.fetch_add(1);
+            last_wake_ms_.store(NowMs());
             HandleWakeWord();
+            break;
+        case AppEvent::kRestartWake:
+            RestartWakeWord();
             break;
         case AppEvent::kToggleChat:
             HandleToggleChat();
@@ -1641,6 +1709,14 @@ int App::Run() {
         config_server_->OnConfigSaved([this](const Config& cfg) {
             fprintf(stderr, "\n[config] saved by web UI; server_url=%s\n",
                     cfg.server_url.c_str());
+            // Apply a changed wake word/model live (rebuild the engine on the
+            // event loop; the external kws_helper is relaunched with the new
+            // keyword).
+            if (cfg.wake_word != wake_engine_word_ ||
+                cfg.wake_word_model != wake_engine_model_) {
+                fprintf(stderr, "[config] wake word changed -> reload\n");
+                PostEvent({AppEvent::kRestartWake});
+            }
         });
         config_server_->SetStatusProvider([this](std::string& conn, std::string& sid,
                                                  std::string& detail) {
@@ -1683,20 +1759,28 @@ int App::Run() {
             std::string name = (slash != std::string::npos) ? url.substr(slash + 1) : url;
             return std::string(state) + " · " + name;
         });
-        config_server_->SetInputStatusProvider([this](bool& vad, int& level) {
+        config_server_->SetInputStatusProvider([this](bool& vad, int& level,
+                                                     int& wake_count,
+                                                     int& wake_ago_s,
+                                                     bool& kws_ready) {
             // While the device is playing TTS or streaming a listening session,
             // don't report "someone is speaking": the local VAD decision is
             // meaningless there (in listening the mic bypasses the VAD and goes
             // straight to the server, which does its own ASR). The VAD only
-            // runs for the wake-word gate in idle/music. Exception: a listening
-            // session started over music keeps the VAD running (the 5 s
-            // no-speech -> resume rule), so it is meaningful there.
+            // runs for the wake-word gate in idle/music/not-connected. Exception:
+            // a listening session started over music keeps the VAD running (the
+            // 5 s no-speech -> resume rule), so it is meaningful there.
             DeviceState st = State();
             const bool show_vad = (st == DeviceState::kIdle ||
                                    st == DeviceState::kMusic ||
+                                   st == DeviceState::kNotConnected ||
                                    (st == DeviceState::kListening && music_suspended_));
             vad = show_vad ? vad_.speaking() : false;
             level = vad_.level();
+            wake_count = vad_wake_count_.load();
+            const int64_t lw = last_wake_ms_.load();
+            wake_ago_s = lw > 0 ? static_cast<int>((NowMs() - lw) / 1000) : -1;
+            kws_ready = kws_ready_.load();
         });
         // Key monitor: recent physical key events reported from the foreground
         // activity (framework KeyEvent path, no root).
@@ -1826,6 +1910,8 @@ int App::Run() {
         } else {
             fprintf(stderr, "[app] wake word engine ready: %s\n",
                     config_.wake_word.c_str());
+            wake_engine_word_ = config_.wake_word;
+            wake_engine_model_ = config_.wake_word_model;
             StartWakeWord();
         }
     }

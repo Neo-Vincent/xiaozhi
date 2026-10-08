@@ -62,9 +62,13 @@ public:
     // Fetch music playback state as a short string (e.g. "playing - song.mp3 (70%)").
     void SetMusicStatusProvider(std::function<std::string()> cb);
 
-    // Provides local VAD + mic level for /status: vad_speaking (true when the
-    // mic input is detected as speech) and mic_level (0-100 input volume).
-    void SetInputStatusProvider(std::function<void(bool& vad_speaking, int& mic_level)> cb);
+    // Provides local VAD + mic level + wake status for /status: vad_speaking
+    // (mic input detected as speech), mic_level (0-100), wake_count (total wake
+    // events), wake_ago_s (seconds since the last wake, -1 if never) and
+    // kws_ready (wake-word engine initialized).
+    void SetInputStatusProvider(
+        std::function<void(bool& vad_speaking, int& mic_level, int& wake_count,
+                           int& wake_ago_s, bool& kws_ready)> cb);
 
     // Provides a JSON object describing recent physical key events (reported
     // from the foreground activity via the framework KeyEvent path). Returned
@@ -154,7 +158,7 @@ private:
     std::function<bool(const std::string&)> chat_sender_;
     std::function<std::vector<std::array<std::string, 3>>()> chat_history_provider_;
     std::function<std::string()> music_status_provider_;
-    std::function<void(bool&, int&)> input_status_provider_;
+    std::function<void(bool&, int&, int&, int&, bool&)> input_status_provider_;
     std::function<std::string()> key_monitor_provider_;
     std::function<int()> volume_getter_;
     std::function<void(int)> volume_setter_;
