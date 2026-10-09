@@ -118,8 +118,19 @@ bash respeaker/setup_board_sysroot.sh    # 2. 板端头/库 -> toolchain/board-s
 ```bash
 bash respeaker/deploy.sh            # 交叉编译整个 xiaozhi_cli + 推送二进制/模型/配置
 bash respeaker/deploy.sh --run      # 构建后前台运行
-bash respeaker/deploy.sh --install  # 额外安装 systemd 服务（需要 sudo）
+bash respeaker/deploy.sh --install  # 额外在板端安装 systemd 服务（需要 sudo）
 ```
+
+若想在板子上自己安装（root 直接运行），先让 host 推好文件，然后在板端：
+
+```bash
+sudo bash ~/xiaozhi-cli/respeaker/install.sh            # 就地安装并启动服务
+sudo bash ~/xiaozhi-cli/respeaker/install.sh --user neo # 指定运行服务的普通用户
+sudo bash ~/xiaozhi-cli/respeaker/install.sh --no-start # 只安装不启动
+sudo bash ~/xiaozhi-cli/respeaker/install.sh --uninstall
+```
+
+`deploy.sh --install` 实际上就是推到板上后调用这个 `install.sh`。
 
 `deploy.sh` 会：
 
@@ -204,12 +215,17 @@ bash respeaker/deploy.sh --install  # 额外安装 systemd 服务（需要 sudo�
 
 ## 7. systemd 服务
 
-`respeaker/xiaozhi.service`（`deploy.sh --install` 会替换 `@USER@`/`@REMOTE_DIR@`
-并 `enable --now`）。要点：
+`respeaker/install.sh`（板端、root 运行）会渲染 `respeaker/xiaozhi.service` 的
+`@USER@`/`@GROUP@`/`@REMOTE_DIR@`/`@XDG_RUNTIME_DIR@` 并安装为
+`/etc/systemd/system/xiaozhi.service`，然后 `enable --now`。要点：
 
-- `User=neo`，`Environment=XDG_RUNTIME_DIR=/run/user/1001`（连用户 PulseAudio）；
+- `User=<普通用户>`（默认取部署目录 owner，可用 `--user`/`USER_RUN` 指定），
+  `Environment=XDG_RUNTIME_DIR=/run/user/<uid>`（连该用户 PulseAudio）；
 - `LimitRTPRIO=99`、`LimitMEMLOCK=infinity`（librespeaker 实时调度）；
 - `Restart=on-failure`。
+
+`respeaker/deploy.sh --install` 也会 ssh 过去调用这个 `install.sh`；也可在板端
+直接 `sudo bash respeaker/install.sh` 手动安装/更新（`--uninstall` 卸载服务）。
 
 ## 8. 已验证 / 待办
 

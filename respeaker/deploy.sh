@@ -52,13 +52,10 @@ tar -C "$ROOT" -czf - prompts models/kws-zipformer-wenetspeech-3.3M-MNN \
 ssh "$BOARD" "chmod +x '$REMOTE_DIR'/respeaker/*.sh '$REMOTE_DIR'/build-respeaker/xiaozhi_cli"
 
 if [[ "$DO_INSTALL" == "1" ]]; then
-    echo "== installing config + systemd service (sudo) =="
-    ssh "$BOARD" "install -m644 '$REMOTE_DIR'/respeaker/config.json '$REMOTE_DIR'/config.json"
-    # The service runs as the login user with RT privileges so librespeaker's
-    # SCHED_FIFO setup succeeds (the binary's shim also tolerates EPERM).
-    sed -e "s#@REMOTE_DIR@#$REMOTE_DIR#g" -e "s#@USER@#$(whoami)#g" \
-        "$ROOT/respeaker/xiaozhi.service" \
-        | ssh "$BOARD" "cat > /tmp/xiaozhi.service && sudo cp /tmp/xiaozhi.service /etc/systemd/system/xiaozhi.service && sudo systemctl daemon-reload && sudo systemctl enable --now xiaozhi"
+    echo "== installing config + systemd service on the board (root) =="
+    # The board-side installer owns config placement, user detection and the
+    # systemd unit; it is idempotent, so re-running just refreshes everything.
+    ssh "$BOARD" "sudo bash '$REMOTE_DIR'/respeaker/install.sh"
 fi
 
 if [[ "$DO_RUN" == "1" ]]; then

@@ -6,11 +6,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=@USER@
-Group=@USER@
+Group=@GROUP@
 WorkingDirectory=@REMOTE_DIR@
 # librespeaker captures through PulseAudio; connect to the user session's
 # PulseAudio socket.
-Environment=XDG_RUNTIME_DIR=/run/user/1001
+Environment=XDG_RUNTIME_DIR=@XDG_RUNTIME_DIR@
 # librespeaker sets SCHED_FIFO on its DSP threads. The binary also carries a
 # shim that tolerates EPERM, but granting the RT rlimit here gives real RT
 # scheduling for glitch-free audio.
