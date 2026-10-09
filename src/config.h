@@ -50,6 +50,17 @@ struct Config {
                                // the local VAD is unreliable (e.g. the ReSpeaker
                                // port, where energy-VAD jitter would fragment the
                                // keyword audio). Higher idle CPU.
+    bool full_duplex = true;   // When the capture is echo-cancelled (use_aec, or a
+                               // backend front-end such as the ReSpeaker VEP),
+                               // keep streaming the mic while the assistant speaks
+                               // (realtime mode), let the server hear a barge-in,
+                               // and abort the reply on a local VAD speech onset.
+                               // false forces half-duplex even with AEC available.
+    int session_idle_timeout_s = 0;  // While a session is open and both the user
+                               // and the server have been silent this long, end
+                               // the conversation locally (like the server's
+                               // session.end) instead of waiting for the 120 s
+                               // protocol timeout. 0 = disabled.
     bool use_audio = true;     // set false for headless protocol testing
     int mic_gain_db = 18;      // extra fixed digital gain (dB) for a quiet mic,
                                // applied on the RAW capture BEFORE AEC/VAD/encode

@@ -14,6 +14,8 @@
   "use_audio": true,
   "vad_trigger": false,
   "kws_always_feed": true,
+  "full_duplex": true,
+  "session_idle_timeout_s": 20,
   "use_keyboard": false,
   "mic_gain": 12,
   "vad_pre_gate_db": -50,

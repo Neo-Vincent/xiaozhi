@@ -184,6 +184,8 @@ bash respeaker/deploy.sh --install  # 额外安装 systemd 服务（需要 sudo�
 | `use_aec` / `use_ns` | `false` | AEC/NS 由设备端 VEP 完成 |
 | `kws_always_feed` | `true` | 持续把音频喂给进程内 MNN KWS（不做本地 VAD 门控） |
 | `vad_trigger` | `false` | 用真实 KWS，不用 VAD 触发 |
+| `full_duplex` | `true` | 全双工：VEP 已完成 AEC，播报时麦克风持续上行，本地 VAD 检测到用户说话即打断（无需唤醒词）。`false` 退回半双工 |
+| `session_idle_timeout_s` | `20` | 会话内用户与服务器都静音超过 20s 就在本地结束会话（0=关闭，靠服务器/120s） |
 | `mic_gain` | `12` | 把波束抬到合适电平供 KWS/上行 |
 | `prompt_dir` | `prompts` | 唤醒提示音（“在的”/“网络未连接”） |
 | `input_device` | `alsa_input.platform-sound_0.seeed-8ch` | SDK 采集源（PulseAudio source） |
@@ -225,8 +227,11 @@ bash respeaker/deploy.sh --install  # 额外安装 systemd 服务（需要 sudo�
 待办 / 注意：
 
 - 接入实际 xiaozhi 服务端做完整对话验证（需要 `server_url`/`token`）。
+- **全双工/打断**：已实现。VEP 的 AEC 使 `AudioIO::echo_cancelled()` 返回 true，
+  因此默认 `full_duplex=true` 时 `DefaultListeningMode()` 选 realtime：`kSpeaking`
+  期间麦克风持续上行（服务端可自行 VAD/AEC），本地 VAD 检出持续人声即 `kBargeIn`
+  中止播报并重新聆听（无需唤醒词）。若现场发现 VEP 回声消除不足导致自打断，把
+  `full_duplex` 置 false 即可退回半双工。
 - 唤醒词拼音表（`src/wake_word_keywords.h` 的 `kMap`）未覆盖的汉字会被跳过；
   换词时按需补充（host/进程内均生效）。
-- 如需打断（全双工）：VEP 的 AEC 已支持，可把 `use_aec` 作为“全双工开关”打开
-  （此时 `DefaultListeningMode()` 会选 realtime）。
 - 磁盘：板子根分区约 3.4G，注意 `xiaozhi.log` 增长（已修复重连错误串无限累积的 bug）。

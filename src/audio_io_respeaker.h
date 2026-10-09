@@ -45,6 +45,11 @@ public:
     void SetVolume(int percent) override;
     int Volume() const override { return volume_.load(); }
 
+    // The librespeaker VEP front-end cancels the speaker echo (Alango AEC with
+    // the hardware loopback reference), so the PCM we consume is already clean.
+    // This enables full-duplex / barge-in even though config_.use_aec is false.
+    bool echo_cancelled() const override { return true; }
+
 private:
     bool BuildChain();
     bool OpenPlayback();

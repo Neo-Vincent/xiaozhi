@@ -49,6 +49,13 @@ public:
     // True if PlayDeviceRate() is implemented (music can bypass the app rate).
     virtual bool supports_device_rate() const { return false; }
 
+    // True when the capture is already echo-cancelled by the backend front-end
+    // (e.g. the ReSpeaker's librespeaker VEP Alango AEC), independent of
+    // config_.use_aec (which only controls the WebRTC AEC3). The app uses this
+    // to enable full-duplex streaming / barge-in on platforms where the echo is
+    // cancelled before the PCM reaches us.
+    virtual bool echo_cancelled() const { return false; }
+
     // The playback device's hardware sample rate (after Init()).
     virtual int device_rate() const { return sample_rate_; }
 

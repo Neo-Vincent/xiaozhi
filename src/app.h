@@ -58,6 +58,7 @@ struct AppEvent {
     enum Type {
         kWakeWord,       // wake word detected (audio capture thread)
         kOkKey,          // OK button pressed as a wake key (JNI/UI thread)
+        kBargeIn,        // local VAD speech while kSpeaking, AEC on (capture thread)
         kToggleChat,     // space bar (keyboard thread)
         kStartListening, // wake/keyboard start
         kStopListening,  // keyboard stop
@@ -66,6 +67,9 @@ struct AppEvent {
         kTrackEnded,     // natural track end (decode thread)
         kPromptDone,     // a device-side wake prompt finished playing (prompt thread)
         kRestartWake,    // config saved: reload the wake-word engine (HTTP thread)
+        kLinkUp,         // network thread: server connection established
+        kLinkDown,       // network thread / protocol: connection dropped
+        kServerJson,     // network thread: server JSON message(s) queued
     };
 
     Type type;
@@ -191,6 +195,20 @@ private:
     void UpdateProvisioning();
     void ExitProvisioning();
     void RunEncoderLoop();
+    // Decodes queued server Opus audio and drives audio_->Play on a dedicated
+    // thread (see PendingAudio). Also feeds the AEC render reference.
+    void PlaybackLoop();
+    // Drops queued/playing TTS audio and bumps the generation so the playback
+    // thread discards anything captured before the flush.
+    void FlushAudioPlayback();
+    // Owns the server link: runs Protocol::Connect (with backoff) and
+    // Protocol::Poll, so a slow/blocked network never freezes the event loop.
+    // Delivers parsed JSON and connect/disconnect transitions to the event loop
+    // as events; audio goes straight to the playback queue.
+    void NetLoop();
+    // Monitors the event-loop and playback-thread heartbeats and nudges a
+    // wedged audio output device (the R1 OpenSL stall) if either freezes.
+    void WatchdogLoop();
     void KeyboardLoop();
     void OnMediaState(IMediaPlayer::PlayerState ps);
     // A device-side wake prompt finished playing (or was skipped). Starts the
@@ -228,12 +246,17 @@ private:
 
     // Default listen mode, aligned with xiaozhi-esp32's
     // Application::GetDefaultListeningMode(): realtime (full-duplex, mic keeps
-    // streaming while the assistant speaks) is only valid when client-side AEC
-    // is on; without AEC the device stops sending during kSpeaking, so it must
-    // advertise auto.
+    // streaming while the assistant speaks) is only valid when the capture is
+    // echo-cancelled - either by the client WebRTC AEC3 (use_aec) or by a
+    // backend front-end (e.g. the ReSpeaker VEP) - and full_duplex is on.
+    // Without echo cancellation the device stops sending during kSpeaking, so it
+    // must advertise auto.
     ListeningMode DefaultListeningMode() const {
         std::lock_guard<std::mutex> lock(config_mutex_);
-        return config_.use_aec ? kListeningModeRealtime : kListeningModeAutoStop;
+        const bool echo_cancelled =
+            config_.use_aec || (audio_ && audio_->echo_cancelled());
+        return (config_.full_duplex && echo_cancelled) ? kListeningModeRealtime
+                                                       : kListeningModeAutoStop;
     }
 
     // Copy of the config under config_mutex_. Used by threads other than the
@@ -344,6 +367,13 @@ private:
     // True once any tts:start arrived in the current session. Used at session
     // end to decide whether interrupted music resumes (only if no TTS).
     bool session_had_tts_ = false;
+    // True between a kLinkUp and the next kLinkDown; used only to suppress the
+    // "disconnected" log on failed reconnect attempts (the protocol closes the
+    // socket at the start of every Connect). Event-loop owned.
+    bool link_was_up_ = false;
+    // Local session-idle timeout in ms (0 = disabled), snapshotted from config
+    // when a session starts. Event-loop owned.
+    int64_t session_idle_timeout_ms_ = 0;
 
     // Music that was playing when the session started and we paused it: only
     // resumed at session end when the session produced no TTS (or after the 5 s
@@ -375,6 +405,10 @@ private:
     // wakes once. Only the capture thread touches these.
     bool vad_was_speaking_ = false;
     int64_t last_vad_wake_ms_ = 0;
+    // Local barge-in (AEC on) while kSpeaking: the capture thread times the VAD
+    // speech onset and posts kBargeIn once it is sustained. Capture-thread only.
+    int64_t barge_speech_start_ms_ = 0;
+    int64_t last_barge_in_ms_ = 0;
     // Total wake events since start (KWS detection or VAD trigger), exposed on
     // /api/status together with the time of the last one.
     std::atomic<int> vad_wake_count_{0};
@@ -441,8 +475,40 @@ private:
     std::thread event_thread_;
     std::thread keyboard_thread_;
 
-    // Playback side (server audio -> decoder -> audio out).
-    std::mutex decoder_mutex_;
+    // Network thread + its lifecycle signaling. The thread owns
+    // Protocol::Connect/Poll; stopping it just clears running_ and notifies
+    // net_cv_ so a backoff sleep aborts immediately.
+    std::thread net_thread_;
+    std::mutex net_mutex_;
+    std::condition_variable net_cv_;
+    // Server JSON messages serialized by the network thread and parsed on the
+    // event loop (HandleServerJson mutates state, so it must stay single-owner).
+    std::mutex server_json_mutex_;
+    std::deque<std::string> server_json_queue_;
+
+    // Heartbeats updated by the event loop and playback thread; the watchdog
+    // thread logs a stall and nudges the output device (OpenSL stall recovery).
+    std::atomic<int64_t> event_heartbeat_ms_{0};
+    std::atomic<int64_t> playback_heartbeat_ms_{0};
+    std::thread watchdog_thread_;
+
+    // Playback side (server audio -> decoder -> audio out). The event loop only
+    // enqueues the raw Opus packet (OnIncomingAudio); decoding and audio_->Play
+    // run on playback_thread_ so a stalled output device (Play() can block a few
+    // seconds) never freezes the state machine / timeouts / reconnect.
+    struct PendingAudio {
+        uint64_t generation;
+        std::unique_ptr<AudioStreamPacket> packet;
+    };
+    std::thread playback_thread_;
+    std::mutex playback_mutex_;
+    std::condition_variable playback_cv_;
+    std::deque<PendingAudio> playback_queue_;
+    // Bumped on every flush/interrupt. Audio enqueued before the flush carries
+    // the old generation and is dropped by the playback thread, so it can never
+    // play after the speaker was already cut.
+    std::atomic<uint64_t> playback_generation_{0};
+    // Decoder + PCM scratch owned exclusively by playback_thread_.
     std::unique_ptr<OpusCodec> decode_codec_;
     std::vector<int16_t> decode_pcm_;
 
