@@ -232,7 +232,16 @@ private:
     // is on; without AEC the device stops sending during kSpeaking, so it must
     // advertise auto.
     ListeningMode DefaultListeningMode() const {
+        std::lock_guard<std::mutex> lock(config_mutex_);
         return config_.use_aec ? kListeningModeRealtime : kListeningModeAutoStop;
+    }
+
+    // Copy of the config under config_mutex_. Used by threads other than the
+    // HTTP writer (event loop, audio capture, encoder, MCP worker) so no reader
+    // ever races the /config POST handler's writes.
+    Config SnapshotConfig() const {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        return config_;
     }
 
     // Map a device state onto the LED scene (mcp/led.h). The LED is a visual
@@ -255,6 +264,12 @@ private:
     // reconnect/disconnect and listening-stop paths so music keeps running.
     DeviceState IdleOrMusic() const;
 
+    // config_ is written by the HTTP thread (POST /config, WiFi credentials,
+    // AEC calibration persistence) and read by the event loop, audio capture,
+    // encoder and MCP threads. All cross-thread reads take config_mutex_ (via
+    // SnapshotConfig() or a short locked read); the HTTP writer uses the same
+    // mutex (ConfigServer::SetConfigMutex).
+    mutable std::mutex config_mutex_;
     Config config_;
     std::unique_ptr<AudioIO> audio_;
     std::unique_ptr<Aec> aec_;
@@ -409,10 +424,18 @@ private:
     std::mutex render_mutex_;
     std::deque<int16_t> render_queue_;
     std::vector<int16_t> aec_render_buf_;
+    // Deferred AEC reset. WebRTC APM is not thread-safe and the render/capture
+    // calls live on the capture thread, so event-loop paths (tts:stop, wake
+    // interrupt) only raise this flag; the capture callback performs the reset
+    // before its next ProcessCapture.
+    std::atomic<bool> aec_reset_pending_{false};
 
-    // Audio thread -> encoder queue.
+    // Audio thread -> encoder queue. std::deque so the encoder thread pops the
+    // front in O(1) instead of memmoving the whole backlog on every sample
+    // (the old std::vector erase(begin()) was O(n) per sample and could stall
+    // the capture thread under a large backlog).
     std::mutex pcm_mutex_;
-    std::vector<int16_t> pcm_queue_;
+    std::deque<int16_t> pcm_queue_;
     std::thread encoder_thread_;
 
     std::thread event_thread_;

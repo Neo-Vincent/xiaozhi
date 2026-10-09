@@ -54,7 +54,9 @@ private:
     void HandleClient(int fd);
 
     int port_;
-    int listen_fd_ = -1;
+    // Written by Stop()/Start(), read by the listen thread's accept loop: use
+    // atomic load/exchange so Stop()'s close can't race the accept() load.
+    std::atomic<int> listen_fd_{-1};
     std::atomic<bool> running_{false};
     std::thread thread_;
     std::map<std::string, HttpHandler> get_handlers_;

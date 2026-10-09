@@ -45,7 +45,7 @@ void Protocol::AddTextFontCapabilities(cJSON* root) {
 std::string Protocol::GetHelloMessage() const {
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "hello");
-    cJSON_AddNumberToObject(root, "version", version_);
+    cJSON_AddNumberToObject(root, "version", version_.load());
     cJSON* features = cJSON_CreateObject();
     cJSON_AddBoolToObject(features, "aec", true);  // server-side AEC supported
     cJSON_AddBoolToObject(features, "mcp", true);
@@ -96,11 +96,12 @@ bool Protocol::Connect(const std::string& url, const std::string& token,
             ws_.SetHeader("Authorization", token_);
         }
     }
-    ws_.SetHeader("Protocol-Version", std::to_string(version_));
+    ws_.SetHeader("Protocol-Version", std::to_string(version_.load()));
     ws_.SetHeader("Device-Id", device_id_);
     ws_.SetHeader("Client-Id", client_id_);
 
-    fprintf(stderr, "[protocol] connecting to %s (version %d)\n", url.c_str(), version_);
+    fprintf(stderr, "[protocol] connecting to %s (version %d)\n", url.c_str(),
+            version_.load());
     if (!ws_.Connect(url, timeout_ms)) {
         fprintf(stderr, "[protocol] ws connect error: %s\n", ws_.last_error().c_str());
         if (on_network_error_) {
@@ -147,7 +148,12 @@ bool Protocol::Poll(int timeout_ms) {
     if (!ws_.Poll(timeout_ms)) {
         return false;
     }
-    return connected_ && !error_occurred_;
+    return connected_.load() && !error_occurred_.load();
+}
+
+std::string Protocol::session_id() const {
+    std::lock_guard<std::mutex> lock(session_mutex_);
+    return session_id_;
 }
 
 bool Protocol::SendText(const std::string& text) {
@@ -161,13 +167,13 @@ bool Protocol::SendText(const std::string& text) {
 }
 
 bool Protocol::SendAudio(std::unique_ptr<AudioStreamPacket> packet) {
-    if (!connected_ || error_occurred_) {
+    if (!connected_.load() || error_occurred_.load()) {
         return false;
     }
-    if (version_ == 2) {
+    if (version_.load() == 2) {
         std::string serialized(sizeof(BinaryProtocol2) + packet->payload.size(), '\0');
         auto* bp2 = reinterpret_cast<BinaryProtocol2*>(&serialized[0]);
-        bp2->version = htons(static_cast<uint16_t>(version_));
+        bp2->version = htons(static_cast<uint16_t>(version_.load()));
         bp2->type = 0;
         bp2->reserved = 0;
         bp2->timestamp = htonl(packet->timestamp);
@@ -175,7 +181,7 @@ bool Protocol::SendAudio(std::unique_ptr<AudioStreamPacket> packet) {
         std::memcpy(bp2->payload, packet->payload.data(), packet->payload.size());
         return ws_.SendBinary(reinterpret_cast<const uint8_t*>(serialized.data()),
                               serialized.size());
-    } else if (version_ == 3) {
+    } else if (version_.load() == 3) {
         std::string serialized(sizeof(BinaryProtocol3) + packet->payload.size(), '\0');
         auto* bp3 = reinterpret_cast<BinaryProtocol3*>(&serialized[0]);
         bp3->type = 0;
@@ -205,8 +211,8 @@ bool Protocol::ValidV3Frame(size_t len, uint16_t psize) {
 }
 
 void Protocol::HandleBinaryMessage(const uint8_t* data, size_t len) {
-    XZ_LOGD("recv binary frame: len=%zu version=%d", len, version_);
-    if (version_ == 2) {
+    XZ_LOGD("recv binary frame: len=%zu version=%d", len, version_.load());
+    if (version_.load() == 2) {
         if (len < sizeof(BinaryProtocol2)) {
             return;
         }
@@ -225,7 +231,7 @@ void Protocol::HandleBinaryMessage(const uint8_t* data, size_t len) {
             packet->payload.assign(bp2->payload, bp2->payload + psize);
             on_incoming_audio_(std::move(packet));
         }
-    } else if (version_ == 3) {
+    } else if (version_.load() == 3) {
         if (len < sizeof(BinaryProtocol3)) {
             return;
         }
@@ -281,9 +287,10 @@ void Protocol::ParseServerHello(const cJSON* root) {
     const cJSON* transport = cJSON_GetObjectItem(root, "transport");
     if (transport != nullptr && cJSON_IsString(transport) &&
         std::strcmp(transport->valuestring, "websocket") == 0) {
-        const cJSON* session_id = cJSON_GetObjectItem(root, "session_id");
-        if (cJSON_IsString(session_id)) {
-            session_id_ = session_id->valuestring;
+        const cJSON* session_id_item = cJSON_GetObjectItem(root, "session_id");
+        if (cJSON_IsString(session_id_item)) {
+            std::lock_guard<std::mutex> lock(session_mutex_);
+            session_id_ = session_id_item->valuestring;
         }
         const cJSON* audio_params = cJSON_GetObjectItem(root, "audio_params");
         if (cJSON_IsObject(audio_params)) {
@@ -298,13 +305,13 @@ void Protocol::ParseServerHello(const cJSON* root) {
         }
         handshake_ok_ = true;
         fprintf(stderr, "[protocol] server hello ok, session=%s rate=%d dur=%dms\n",
-                session_id_.c_str(), server_sample_rate_, server_frame_duration_);
+                session_id().c_str(), server_sample_rate_, server_frame_duration_);
     }
 }
 
 bool Protocol::SendStartListening(ListeningMode mode) {
     cJSON* root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "session_id", session_id_.c_str());
+    cJSON_AddStringToObject(root, "session_id", session_id().c_str());
     cJSON_AddStringToObject(root, "type", "listen");
     cJSON_AddStringToObject(root, "state", "start");
     const char* mode_str = "auto";
@@ -323,7 +330,7 @@ bool Protocol::SendStartListening(ListeningMode mode) {
 
 bool Protocol::SendStopListening() {
     cJSON* root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "session_id", session_id_.c_str());
+    cJSON_AddStringToObject(root, "session_id", session_id().c_str());
     cJSON_AddStringToObject(root, "type", "listen");
     cJSON_AddStringToObject(root, "state", "stop");
     char* str = cJSON_PrintUnformatted(root);
@@ -335,7 +342,7 @@ bool Protocol::SendStopListening() {
 
 bool Protocol::SendAbortSpeaking(int reason) {
     cJSON* root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "session_id", session_id_.c_str());
+    cJSON_AddStringToObject(root, "session_id", session_id().c_str());
     cJSON_AddStringToObject(root, "type", "abort");
     cJSON_AddStringToObject(root, "reason",
                             reason == 1 ? "wake_word_detected" : "user_interrupt");
@@ -348,7 +355,7 @@ bool Protocol::SendAbortSpeaking(int reason) {
 
 bool Protocol::SendWakeWordDetected(const std::string& wake_word) {
     cJSON* root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "session_id", session_id_.c_str());
+    cJSON_AddStringToObject(root, "session_id", session_id().c_str());
     cJSON_AddStringToObject(root, "type", "listen");
     cJSON_AddStringToObject(root, "state", "detect");
     cJSON_AddStringToObject(root, "text", wake_word.c_str());
@@ -363,7 +370,7 @@ bool Protocol::SendTextMessage(const std::string& text) {
     // Same wire format as wake-word detection: the server treats `text` as a
     // recognized utterance and runs the intent + LLM flow.
     cJSON* root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "session_id", session_id_.c_str());
+    cJSON_AddStringToObject(root, "session_id", session_id().c_str());
     cJSON_AddStringToObject(root, "type", "listen");
     cJSON_AddStringToObject(root, "state", "detect");
     cJSON_AddStringToObject(root, "text", text.c_str());
@@ -376,7 +383,7 @@ bool Protocol::SendTextMessage(const std::string& text) {
 
 bool Protocol::SendMcpMessage(const std::string& message) {
     cJSON* root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "session_id", session_id_.c_str());
+    cJSON_AddStringToObject(root, "session_id", session_id().c_str());
     cJSON_AddStringToObject(root, "type", "mcp");
     cJSON* payload = cJSON_Parse(message.c_str());
     if (payload != nullptr) {

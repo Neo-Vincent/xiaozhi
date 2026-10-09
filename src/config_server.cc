@@ -10,7 +10,14 @@ namespace {
 int ClampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 double ClampDouble(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
 float ClampFloat(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// Lock the App's shared config mutex while cfg_ is read/written. The pointer is
+// null in standalone tests, in which case this is a no-op lock.
+std::unique_lock<std::mutex> LockConfig(std::mutex* m) {
+    return m != nullptr ? std::unique_lock<std::mutex>(*m)
+                        : std::unique_lock<std::mutex>();
 }
+}  // namespace
 
 ConfigServer::ConfigServer(const std::string& config_path, Config& cfg)
     : config_path_(config_path), cfg_(cfg) {}
@@ -103,6 +110,10 @@ void ConfigServer::Attach(HttpServer& server) {
         if (aec_calib_status_) {
             aec_calib_status_(aec_calibrating, aec_calib_result, aec_calib_error);
         }
+        // Volume read before taking cfg_mutex_ (it may call into Java/JNI).
+        const int cur_volume = CurrentVolume();
+        // Serialize cfg_ reads against the engine's writers/readers.
+        auto cfg_lock = LockConfig(cfg_mutex_);
         cJSON* root = cJSON_CreateObject();
         cJSON_AddStringToObject(root, "server_url", cfg_.server_url.c_str());
         cJSON_AddStringToObject(root, "connection", conn_state.c_str());
@@ -122,7 +133,7 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddNumberToObject(root, "mem_used_mb", sys.mem_used_mb);
         cJSON_AddNumberToObject(root, "mem_total_mb", sys.mem_total_mb);
         cJSON_AddNumberToObject(root, "uptime_seconds", sys.uptime_seconds);
-        cJSON_AddNumberToObject(root, "volume", CurrentVolume());
+        cJSON_AddNumberToObject(root, "volume", cur_volume);
         cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg_.aec_render_delay_ms);
         cJSON_AddBoolToObject(root, "aec_calibrating", aec_calibrating);
         cJSON_AddNumberToObject(root, "aec_calib_result", aec_calib_result);
@@ -172,6 +183,7 @@ void ConfigServer::Attach(HttpServer& server) {
 
 void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
     (void)req;
+    auto cfg_lock = LockConfig(cfg_mutex_);
     std::ostringstream html;
     html << "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
          << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -329,6 +341,7 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
 
 void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
     (void)req;
+    auto cfg_lock = LockConfig(cfg_mutex_);
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "server_url", cfg_.server_url.c_str());
     cJSON_AddStringToObject(root, "token", cfg_.token.c_str());
@@ -354,6 +367,7 @@ void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
 }
 
 void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
+    auto cfg_lock = LockConfig(cfg_mutex_);
     auto set_str = [&](const char* key) {
         auto it = req.form.find(key);
         if (it != req.form.end()) {
@@ -417,9 +431,13 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
         cfg_.kws_preroll_frames = ClampInt(std::atoi(set_str("kws_preroll_frames").c_str()), 1, 50);
     }
 
-    bool ok = SaveConfigFile(config_path_, cfg_);
+    // Snapshot under the lock, then release before disk I/O and the user
+    // callback (which posts an event) so neither runs holding config_mutex_.
+    Config snapshot = cfg_;
+    cfg_lock.unlock();
+    bool ok = SaveConfigFile(config_path_, snapshot);
     if (on_config_saved_) {
-        on_config_saved_(cfg_);
+        on_config_saved_(snapshot);
     }
     res.content_type = "application/json";
     if (ok) {
@@ -541,15 +559,24 @@ void ConfigServer::HandlePostWifiConnect(const HttpRequest& req, HttpResponse& r
         return;
     }
     // Remember the credentials in config.json so the web page can show them on
-    // the next visit (the system store owns the real network config).
-    cfg_.wifi_ssid = ssid;
-    if (req.form.count("password")) {
-        cfg_.wifi_password = get("password");
+    // the next visit (the system store owns the real network config). The
+    // mutation is snapshotted under the config mutex and the (potentially
+    // blocking) connect callback runs after it is released.
+    Config snapshot;
+    std::string password;
+    {
+        auto cfg_lock = LockConfig(cfg_mutex_);
+        cfg_.wifi_ssid = ssid;
+        if (req.form.count("password")) {
+            cfg_.wifi_password = get("password");
+        }
+        password = cfg_.wifi_password;
+        snapshot = cfg_;
     }
-    if (!cfg_.config_path.empty()) {
-        SaveConfigFile(cfg_.config_path, cfg_);
+    if (!config_path_.empty()) {
+        SaveConfigFile(config_path_, snapshot);
     }
-    std::string err = wifi_connect_cb_(ssid, cfg_.wifi_password, false);
+    std::string err = wifi_connect_cb_(ssid, password, false);
     if (!err.empty()) {
         res.body = "{\"ok\":false,\"error\":\"" + err + "\"}";
         return;

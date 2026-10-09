@@ -147,7 +147,10 @@ void MediaPlayer::FeedAecReference(const int16_t* data, size_t samples) {
 
 bool MediaPlayer::Play(const std::string& url) {
     Stop();
-    current_url_ = url;
+    {
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        current_url_ = url;
+    }
     // Open the stream synchronously (bounded by the HTTP timeout) so an
     // immediate failure can be reported to the MCP music.play caller instead
     // of failing silently in the decode thread.

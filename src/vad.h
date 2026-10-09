@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,11 @@ public:
     int level() const { return level_.load(); }
 
 private:
+    // Process() runs on the audio-capture thread; Reset() is called from the
+    // event-loop thread (session end / AEC handling). All neural/LSTM state and
+    // the frame counters are therefore guarded by this mutex. level_/speaking_
+    // stay atomic because they are read lock-free from other threads.
+    std::mutex mutex_;
     std::atomic<bool> speaking_{false};
     std::atomic<int> level_{0};
 

@@ -231,7 +231,22 @@ SSID/密码 →「保存并连接 WiFi」→ R1 通过 `WifiManager.addNetwork +
 cmake -B build-tests -S tests && cmake --build build-tests && ctest --test-dir build-tests
 ```
 
-覆盖：Opus 编解码往返、协议 v2/v3 二进制帧结构、WebSocket 握手（见 `scripts/` 下的集成测试）。
+覆盖：Opus 编解码往返、协议 v2/v3 二进制帧边界（含 32 位溢出回归）、状态机转移表、
+resampler、日志环形缓冲、MCP JSON-RPC、音乐播放（本地 HTTP 服务）、VAD 能量回退
+与 `Process()/Reset()` 并发、`MediaPlayer::CurrentUrl()` 读写并发、`ConfigServer`
+配置写入与引擎读取并发（共享配置锁）。
+
+并发相关用例的竞态需用 **ThreadSanitizer** 才能真正判定，提供可选开关：
+
+```sh
+cmake -B build-tests-tsan -S tests -DXZ_TEST_TSAN=ON
+cmake --build build-tests-tsan
+# 部分内核/ASLR 配置下需关闭地址随机化：
+setarch "$(uname -m)" -R ./build-tests-tsan/vad_test
+```
+
+线程安全 / 编码队列 / AEC 打断的修复说明见
+[`docs/thread-safety-and-queue-fixes.md`](docs/thread-safety-and-queue-fixes.md)。
 
 ## 交叉编译 ARMv7 Android（斐讯 R1）
 

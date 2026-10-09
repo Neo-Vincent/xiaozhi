@@ -3,6 +3,7 @@
 
 #include <array>
 #include <functional>
+#include <mutex>
 #include <string>
 
 #include "config.h"
@@ -39,6 +40,11 @@ struct LedControl {
 class ConfigServer {
 public:
     ConfigServer(const std::string& config_path, Config& cfg);
+
+    // Shares the App's config_mutex_ so the HTTP thread's writes to cfg_ are
+    // serialized with the engine's cross-thread reads. Must be set before the
+    // HTTP server starts serving requests.
+    void SetConfigMutex(std::mutex* m) { cfg_mutex_ = m; }
 
     void Attach(HttpServer& server);
 
@@ -152,6 +158,7 @@ private:
 
     std::string config_path_;
     Config& cfg_;
+    std::mutex* cfg_mutex_ = nullptr;  // borrowed from the App; may be null
     SystemMonitor system_monitor_;
     std::function<void(const Config&)> on_config_saved_;
     std::function<void(std::string&, std::string&, std::string&)> status_provider_;

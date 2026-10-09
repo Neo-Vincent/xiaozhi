@@ -484,18 +484,26 @@ void App::EnterProvisioning() {
     if (wifi_ == nullptr || !wifi_->Available()) {
         return;
     }
+    // Read the SSID under config_mutex_ BEFORE taking provision_mutex_ so the
+    // two locks are never nested (avoids a lock-order inversion with the HTTP
+    // thread's WiFi-connect handler).
+    std::string ap_ssid;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        ap_ssid = config_.ap_ssid;
+    }
     std::lock_guard<std::mutex> lock(provision_mutex_);
     if (ap_provision_active_) {
         return;
     }
-    if (!wifi_->EnableAp(config_.ap_ssid)) {
+    if (!wifi_->EnableAp(ap_ssid)) {
         XZ_LOGW("[wifi] provisioning: enable AP failed");
         return;
     }
     ap_provision_active_ = true;
     ap_provision_started_ms_ = NowMs();
     fprintf(stderr, "[wifi] provisioning hotspot \"%s\" up (open, http://%s:8080)\n",
-            config_.ap_ssid.c_str(), wifi_->ApIp().c_str());
+            ap_ssid.c_str(), wifi_->ApIp().c_str());
 }
 
 // Called from the event-loop thread while not connected to drive the auto
@@ -505,7 +513,14 @@ void App::UpdateProvisioning() {
     if (wifi_ == nullptr || !wifi_->Available()) {
         return;
     }
-    if (!config_.ap_provision) {
+    bool ap_provision = false;
+    int ap_provision_timeout = 0;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        ap_provision = config_.ap_provision;
+        ap_provision_timeout = config_.ap_provision_timeout;
+    }
+    if (!ap_provision) {
         return;
     }
     const int64_t now = NowMs();
@@ -532,10 +547,10 @@ void App::UpdateProvisioning() {
         return;
     }
     // Active: back off after the configured window if nothing connected.
-    const int timeout_ms = config_.ap_provision_timeout * 1000;
+    const int timeout_ms = ap_provision_timeout * 1000;
     if (timeout_ms > 0 && now - ap_provision_started_ms_ >= timeout_ms) {
         fprintf(stderr, "[wifi] provisioning window (%d s) expired; hotspot off\n",
-                config_.ap_provision_timeout);
+                ap_provision_timeout);
         ap_provision_auto_blocked_ = true;
         lock.unlock();
         ExitProvisioning();
@@ -738,9 +753,10 @@ void App::HandleServerJson(const cJSON* root) {
                         std::lock_guard<std::mutex> lock(render_mutex_);
                         render_queue_.clear();
                     }
-                    if (aec_) {
-                        aec_->Reset();
-                    }
+                    // Reset the AEC on the capture thread (not here): the
+                    // WebRTC APM is not thread-safe. Cleared render reference
+                    // plus the reset stop the "ghost far-end" suppression.
+                    aec_reset_pending_.store(true);
                     if (audio_) {
                         audio_->FlushPlayback();
                     }
@@ -840,10 +856,29 @@ void App::StopWakeWord() {
 // (wake_word / wake_word_model may have changed via the web UI). The capture
 // thread's Feed is serialized by wake_mutex_.
 void App::RestartWakeWord() {
+    // Snapshot the config and release config_mutex_ before taking wake_mutex_,
+    // so this path never nests the two (the capture thread holds wake_mutex_
+    // while AppendKwsPreroll briefly takes config_mutex_).
+    std::string model, word;
+    int sample_rate = 0;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        model = config_.wake_word_model;
+        word = config_.wake_word;
+        sample_rate = config_.sample_rate;
+    }
     std::lock_guard<std::mutex> lock(wake_mutex_);
+    // OnConfigSaved now posts this event unconditionally (the comparison used
+    // to race on wake_engine_word_ from the HTTP thread); skip the expensive
+    // model reload when nothing actually changed.
+    if (model == wake_engine_model_ && word == wake_engine_word_) {
+        return;
+    }
     StopWakeWord();
     wake_word_.reset();
-    if (config_.wake_word_model.empty()) {
+    if (model.empty()) {
+        wake_engine_word_.clear();
+        wake_engine_model_.clear();
         return;
     }
     wake_word_ = WakeWordEngine::Create();
@@ -851,18 +886,17 @@ void App::RestartWakeWord() {
         return;
     }
     std::vector<std::string> keywords;
-    if (!config_.wake_word.empty()) {
-        keywords.push_back(config_.wake_word);
+    if (!word.empty()) {
+        keywords.push_back(word);
     }
-    if (!wake_word_->Init(config_.wake_word_model, config_.sample_rate, keywords)) {
+    if (!wake_word_->Init(model, sample_rate, keywords)) {
         fprintf(stderr, "[app] wake word reload failed\n");
         wake_word_.reset();
         return;
     }
-    wake_engine_word_ = config_.wake_word;
-    wake_engine_model_ = config_.wake_word_model;
-    fprintf(stderr, "[app] wake word engine reloaded: %s\n",
-            config_.wake_word.c_str());
+    wake_engine_word_ = word;
+    wake_engine_model_ = model;
+    fprintf(stderr, "[app] wake word engine reloaded: %s\n", word.c_str());
     StartWakeWord();
 }
 
@@ -928,12 +962,24 @@ void App::FeedAecRender() {
     if (fs == 0) {
         return;
     }
+    // Read the (HTTP-writable) delay/rate before taking render_mutex_ so the
+    // two locks are not nested.
+    int delay_ms = 0;
+    int sample_rate = 0;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        delay_ms = config_.aec_render_delay_ms;
+        sample_rate = config_.sample_rate;
+    }
+    if (delay_ms < 0) delay_ms = 0;
+    if (sample_rate <= 0) {
+        return;
+    }
+    const size_t delay = static_cast<size_t>(delay_ms) * sample_rate / 1000;
     aec_render_buf_.resize(fs);
     size_t got = 0;
     {
         std::lock_guard<std::mutex> lock(render_mutex_);
-        const size_t delay =
-            static_cast<size_t>(config_.aec_render_delay_ms) * config_.sample_rate / 1000;
         // Feed the OLDEST render samples past the `delay` reserve: those are the
         // frames decoded `delay` ms ago, i.e. the ones the speaker is playing now
         // (their echo is arriving in this capture frame).
@@ -977,6 +1023,31 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         return;
     }
 
+    // Deferred AEC reset requested by the event loop (tts:stop / wake
+    // interrupt). Must run here, on the capture thread, because the WebRTC APM
+    // is not thread-safe (the render/capture calls also run on this thread).
+    if (aec_reset_pending_.exchange(false) && aec_) {
+        aec_->Reset();
+    }
+
+    // Snapshot the HTTP-writable tuning fields once per capture frame (the
+    // audio callback must not race a concurrent POST /config write).
+    int mic_gain_db = 0;
+    int sample_rate = 0;
+    int frame_duration_ms = 0;
+    bool vad_trigger = false;
+    bool kws_always_feed = false;
+    bool use_aec = false;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        mic_gain_db = config_.mic_gain_db;
+        sample_rate = config_.sample_rate;
+        frame_duration_ms = config_.frame_duration_ms;
+        vad_trigger = config_.vad_trigger;
+        kws_always_feed = config_.kws_always_feed;
+        use_aec = config_.use_aec;
+    }
+
     // Debug: append the (echo-cancelled) mic PCM to the WAV dump, and the raw
     // pre-AEC capture to the raw dump for comparison.
     if (dump_raw_wav_ != nullptr) {
@@ -989,8 +1060,8 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // normal speech level, so boost the RAW capture BEFORE AEC/VAD/encode
     // (saturating): the AEC then models the echo on the amplified signal and the
     // upload stays at full level even when AEC is disabled.
-    if (config_.mic_gain_db > 0) {
-        const double g = std::pow(10.0, config_.mic_gain_db / 20.0);
+    if (mic_gain_db > 0) {
+        const double g = std::pow(10.0, mic_gain_db / 20.0);
         for (auto& s : buf) {
             int32_t v = static_cast<int32_t>(static_cast<double>(s) * g);
             if (v > 32767) v = 32767;
@@ -1053,7 +1124,7 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         std::lock_guard<std::mutex> lock(pcm_mutex_);
         if (pcm_queue_.size() + buf.size() > kMaxPcmQueueSamples) {
             const size_t frame_sz =
-                static_cast<size_t>(config_.sample_rate) * config_.frame_duration_ms / 1000;
+                static_cast<size_t>(sample_rate) * frame_duration_ms / 1000;
             const size_t excess = pcm_queue_.size() + buf.size() - kMaxPcmQueueSamples;
             const size_t drop = (excess / frame_sz) * frame_sz;
             pcm_queue_.erase(pcm_queue_.begin(), pcm_queue_.begin() + drop);
@@ -1076,7 +1147,7 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // not-connected starts a listening session, hands-free. Debounced so a
     // single utterance wakes once, and gated on state so the assistant's own
     // (echo-cancelled) TTS cannot retrigger it.
-    if (config_.vad_trigger && !wake_word_enabled_ &&
+    if (vad_trigger && !wake_word_enabled_ &&
         (State() == DeviceState::kIdle || State() == DeviceState::kMusic ||
          State() == DeviceState::kNotConnected)) {
         static constexpr int64_t kVadTriggerCooldownMs = 2000;
@@ -1109,9 +1180,9 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // automatically after ~1.5s of silence following a detection (it tracks
     // trailing blanks).
     const bool kws_unconditional =
-        config_.kws_always_feed ||
+        kws_always_feed ||
         State() == DeviceState::kSpeaking ||
-        (State() == DeviceState::kMusic && !config_.use_aec);
+        (State() == DeviceState::kMusic && !use_aec);
     if (wake_word_enabled_ &&
         (State() == DeviceState::kIdle || State() == DeviceState::kNotConnected ||
          State() == DeviceState::kMusic || State() == DeviceState::kSpeaking)) {
@@ -1150,9 +1221,21 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
 // audio-capture thread; no allocation churn beyond the bounded vector.
 void App::AppendKwsPreroll(const int16_t* data, size_t samples) {
     kws_preroll_.insert(kws_preroll_.end(), data, data + samples);
+    int sample_rate = 0;
+    int frame_duration_ms = 0;
+    int preroll_frames = 0;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        sample_rate = config_.sample_rate;
+        frame_duration_ms = config_.frame_duration_ms;
+        preroll_frames = config_.kws_preroll_frames;
+    }
     const size_t frame_samples =
-        static_cast<size_t>(config_.sample_rate) * config_.frame_duration_ms / 1000;
-    const int frames = config_.kws_preroll_frames > 0 ? config_.kws_preroll_frames : 1;
+        static_cast<size_t>(sample_rate) * frame_duration_ms / 1000;
+    if (frame_samples == 0) {
+        return;
+    }
+    const int frames = preroll_frames > 0 ? preroll_frames : 1;
     const size_t max_samples = static_cast<size_t>(frames) * frame_samples;
     while (kws_preroll_.size() > max_samples) {
         kws_preroll_.erase(kws_preroll_.begin(), kws_preroll_.begin() + frame_samples);
@@ -1160,8 +1243,18 @@ void App::AppendKwsPreroll(const int16_t* data, size_t samples) {
 }
 
 void App::RunEncoderLoop() {
+    int sample_rate = 0;
+    int frame_duration_ms = 0;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        sample_rate = config_.sample_rate;
+        frame_duration_ms = config_.frame_duration_ms;
+    }
     const size_t frame_samples =
-        static_cast<size_t>(config_.sample_rate) * config_.frame_duration_ms / 1000;
+        static_cast<size_t>(sample_rate) * frame_duration_ms / 1000;
+    if (frame_samples == 0) {
+        return;
+    }
     std::vector<int16_t> frame;
     frame.reserve(frame_samples);
 
@@ -1173,8 +1266,10 @@ void App::RunEncoderLoop() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
+            // O(1) pop: pcm_queue_ is a std::deque (the old vector erase(begin())
+            // was O(n) per sample and stalled the capture thread under backlog).
             sample = pcm_queue_.front();
-            pcm_queue_.erase(pcm_queue_.begin());
+            pcm_queue_.pop_front();
         }
         frame.push_back(sample);
         if (frame.size() == frame_samples) {
@@ -1182,8 +1277,8 @@ void App::RunEncoderLoop() {
                 std::vector<uint8_t> opus;
                 if (encoder_->Encode(frame.data(), frame.size(), opus) && !opus.empty()) {
                     auto packet = std::make_unique<AudioStreamPacket>();
-                    packet->sample_rate = config_.sample_rate;
-                    packet->frame_duration = config_.frame_duration_ms;
+                    packet->sample_rate = sample_rate;
+                    packet->frame_duration = frame_duration_ms;
                     packet->timestamp = 0;
                     packet->payload = std::move(opus);
                     protocol_->SendAudio(std::move(packet));
@@ -1226,7 +1321,17 @@ void App::HandleStartListening(ListeningMode mode) {
     // session ends.
     TouchServerActivity();
     if (State() == DeviceState::kSpeaking) {
+        // Interrupting the assistant mid-TTS (wake word / space): abort the
+        // speech, drop the buffered AEC render reference and request an AEC
+        // reset (mirrors the tts:stop path). Without this the ~670 ms of
+        // already-queued far-end samples keep the echo canceller suppressing
+        // the user's voice for the first 1-2 s of the new utterance.
         protocol_->SendAbortSpeaking();
+        {
+            std::lock_guard<std::mutex> lock(render_mutex_);
+            render_queue_.clear();
+        }
+        aec_reset_pending_.store(true);
     }
     // Wake/space over playing music: suspend it for the session. The Pause()
     // observer may move kMusic -> kListening; we record the suspension after so
@@ -1279,14 +1384,19 @@ void App::HandleWakeWord() {
     // server link to start a session with, and once connected the user must
     // wake again.
     const DeviceState st = State();
-    const bool prompt_on = prompt_ != nullptr && !config_.prompt_dir.empty();
+    std::string prompt_dir;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        prompt_dir = config_.prompt_dir;
+    }
+    const bool prompt_on = prompt_ != nullptr && !prompt_dir.empty();
     switch (st) {
         case DeviceState::kIdle:
             if (!prompt_on) {
                 HandleStartListening(DefaultListeningMode());
             } else {
                 SetState(DeviceState::kPrompting);
-                if (prompt_->Play(config_.prompt_dir + "/wake.wav", "wake")) {
+                if (prompt_->Play(prompt_dir + "/wake.wav", "wake")) {
                     wake_prompt_pending_ = true;
                 } else {
                     // No usable prompt audio: start the session directly.
@@ -1307,7 +1417,7 @@ void App::HandleWakeWord() {
             last_speech_ms_.store(NowMs());
             if (!prompt_on) {
                 HandleStartListening(DefaultListeningMode());
-            } else if (prompt_->Play(config_.prompt_dir + "/wake.wav", "wake")) {
+            } else if (prompt_->Play(prompt_dir + "/wake.wav", "wake")) {
                 wake_prompt_pending_ = true;
             } else {
                 HandleStartListening(DefaultListeningMode());
@@ -1328,7 +1438,7 @@ void App::HandleWakeWord() {
             if (wifi_ && wifi_->Available()) {
                 EnterProvisioning();
             } else if (prompt_on) {
-                prompt_->Play(config_.prompt_dir + "/network.wav", "network");
+                prompt_->Play(prompt_dir + "/network.wav", "network");
             }
             break;
         case DeviceState::kListening:
@@ -1472,9 +1582,14 @@ int App::RunAecCalibration(std::string* error) {
         return -1;
     }
 
-    config_.aec_render_delay_ms = delay;
-    if (!config_.config_path.empty()) {
-        SaveConfigFile(config_.config_path, config_);
+    std::string config_path;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        config_.aec_render_delay_ms = delay;
+        config_path = config_.config_path;
+    }
+    if (!config_path.empty()) {
+        SaveConfigFile(config_path, SnapshotConfig());
     }
     XZ_LOGI("[aec-calib] measured echo-path delay %d ms (saved)", delay);
     fprintf(stderr, "[aec-calib] measured echo-path delay %d ms\n", delay);
@@ -1616,15 +1731,27 @@ void App::EventLoop() {
         }
         // Not connected (initial connect failed, or was dropped): retry.
         if (running_) {
-            fprintf(stderr, "[app] reconnecting to %s...\n", config_.server_url.c_str());
+            // Snapshot the connection parameters (the HTTP thread may rewrite
+            // them via POST /config at any moment). Connect() then runs without
+            // holding config_mutex_ (it blocks for seconds).
+            std::string server_url, token, device_id, client_id;
+            int protocol_version = 1;
+            {
+                std::lock_guard<std::mutex> lock(config_mutex_);
+                server_url = config_.server_url;
+                token = config_.token;
+                device_id = config_.device_id;
+                client_id = config_.client_id;
+                protocol_version = config_.protocol_version;
+            }
+            fprintf(stderr, "[app] reconnecting to %s...\n", server_url.c_str());
             SetState(DeviceState::kNotConnected);
             // AP provisioning auto-trigger (open hotspot when there is no
             // server link and no saved network to connect to).
             UpdateProvisioning();
             std::this_thread::sleep_for(std::chrono::seconds(3));
-            if (running_ && protocol_->Connect(config_.server_url, config_.token,
-                                               config_.device_id, config_.client_id,
-                                               config_.protocol_version)) {
+            if (running_ && protocol_->Connect(server_url, token, device_id, client_id,
+                                               protocol_version)) {
                 fprintf(stderr, "[app] reconnected\n");
                 TouchServerActivity();
                 // A network is up: leave provisioning mode (turn the hotspot
@@ -1704,18 +1831,17 @@ int App::Run() {
         http_server_ = std::make_unique<HttpServer>(config_.http_port);
         log_store_ = std::make_unique<LogStore>();
         config_server_ = std::make_unique<ConfigServer>(config_.config_path, config_);
+        config_server_->SetConfigMutex(&config_mutex_);
         config_server_->SetLogStore(log_store_.get());
         config_server_->Attach(*http_server_);
         config_server_->OnConfigSaved([this](const Config& cfg) {
             fprintf(stderr, "\n[config] saved by web UI; server_url=%s\n",
                     cfg.server_url.c_str());
-            // Apply a changed wake word/model live (rebuild the wake-word
-            // engine on the event loop with the new keyword/model).
-            if (cfg.wake_word != wake_engine_word_ ||
-                cfg.wake_word_model != wake_engine_model_) {
-                fprintf(stderr, "[config] wake word changed -> reload\n");
-                PostEvent({AppEvent::kRestartWake});
-            }
+            // Always let the event loop re-evaluate the wake word/model and
+            // reload the engine only if it actually changed. Comparing against
+            // the event-loop-owned wake_engine_word_/model_ here (HTTP thread)
+            // would be a data race.
+            PostEvent({AppEvent::kRestartWake});
         });
         config_server_->SetStatusProvider([this](std::string& conn, std::string& sid,
                                                  std::string& detail) {
@@ -1926,7 +2052,7 @@ int App::Run() {
     // boot) and owns every state transition.
     event_thread_ = std::thread(&App::EventLoop, this);
     encoder_thread_ = std::thread(&App::RunEncoderLoop, this);
-    if (config_.use_keyboard) {
+    if (SnapshotConfig().use_keyboard) {
         keyboard_thread_ = std::thread(&App::KeyboardLoop, this);
     }
 

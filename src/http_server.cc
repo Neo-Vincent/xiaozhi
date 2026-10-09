@@ -111,30 +111,32 @@ void HttpServer::OnPost(const std::string& path, HttpHandler handler) {
 }
 
 bool HttpServer::Start() {
-    listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_fd_ < 0) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
         return false;
     }
     int one = 1;
-    setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 
     sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons(static_cast<uint16_t>(port_));
-    if (bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
         perror("http bind");
-        close(listen_fd_);
-        listen_fd_ = -1;
+        close(fd);
         return false;
     }
-    if (listen(listen_fd_, 8) < 0) {
+    if (listen(fd, 8) < 0) {
         perror("http listen");
-        close(listen_fd_);
-        listen_fd_ = -1;
+        close(fd);
         return false;
     }
+    // Publish the fd before the listen thread starts so it observes a valid
+    // value, and use atomic exchange in Stop() to avoid a data race with the
+    // accept() loop.
+    listen_fd_.store(fd);
     running_ = true;
     thread_ = std::thread(&HttpServer::ListenLoop, this);
     return true;
@@ -142,10 +144,10 @@ bool HttpServer::Start() {
 
 void HttpServer::Stop() {
     running_ = false;
-    if (listen_fd_ >= 0) {
-        shutdown(listen_fd_, SHUT_RDWR);
-        close(listen_fd_);
-        listen_fd_ = -1;
+    const int fd = listen_fd_.exchange(-1);
+    if (fd >= 0) {
+        shutdown(fd, SHUT_RDWR);
+        close(fd);
     }
     if (thread_.joinable()) {
         thread_.join();
@@ -154,9 +156,13 @@ void HttpServer::Stop() {
 
 void HttpServer::ListenLoop() {
     while (running_) {
+        const int listen_fd = listen_fd_.load();
+        if (listen_fd < 0) {
+            break;
+        }
         sockaddr_in peer;
         socklen_t peer_len = sizeof(peer);
-        int fd = accept(listen_fd_, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        int fd = accept(listen_fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
         if (fd < 0) {
             if (!running_) {
                 break;

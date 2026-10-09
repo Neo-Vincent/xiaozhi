@@ -82,6 +82,9 @@ void VadDetector::Process(const int16_t* data, size_t samples) {
     if (data == nullptr || samples == 0) {
         return;
     }
+    // Serialize against Reset() (event-loop thread). UpdateLevel() only touches
+    // the atomic level_ and is called below without re-locking (no recursion).
+    std::lock_guard<std::mutex> lock(mutex_);
 
     UpdateLevel(data, samples);
 
@@ -150,6 +153,7 @@ void VadDetector::Process(const int16_t* data, size_t samples) {
 }
 
 void VadDetector::Reset() {
+    std::lock_guard<std::mutex> lock(mutex_);
 #if defined(XZ_USE_MNN_VAD) && XZ_USE_MNN_VAD
     if (neural_ready_) {
         neural_vad_.Reset();

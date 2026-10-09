@@ -2,8 +2,12 @@
 // On 32-bit (ARMv7) the old `sizeof(BinaryProtocol2) + psize > len` expression
 // wraps for psize = 0xFFFFFFF0, so a malformed frame passed the check and read
 // out of bounds. The subtractive form must reject it on every word size.
+#include <atomic>
 #include <cstdio>
 #include <cstdint>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include "protocol.h"
 
@@ -20,7 +24,41 @@ static int failures = 0;
         }                                                                    \
     } while (0)
 
+// Default (disconnected) state and lock-free access to the getters that are now
+// atomic / mutex-guarded (connected_, error_occurred_, version_, session_id_).
+// The reader stress runs concurrently with Close() to smoke-test the accessors.
+static void TestProtocolGetters() {
+    Protocol p;
+    CHECK(!p.IsConnected());
+    CHECK(!p.IsAudioChannelOpened());
+    CHECK(p.version() == 1);
+    CHECK(p.session_id().empty());
+
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> readers;
+    for (int i = 0; i < 4; i++) {
+        readers.emplace_back([&] {
+            while (!stop.load()) {
+                (void)p.IsConnected();
+                (void)p.IsAudioChannelOpened();
+                (void)p.version();
+                (void)p.session_id();
+            }
+        });
+    }
+    for (int i = 0; i < 2000; i++) {
+        p.Close();
+    }
+    stop.store(true);
+    for (auto& t : readers) {
+        t.join();
+    }
+    CHECK(true);  // no crash / no TSan report
+}
+
 int main() {
+    TestProtocolGetters();
+
     const size_t hdr2 = sizeof(BinaryProtocol2);
     const size_t hdr3 = sizeof(BinaryProtocol3);
 

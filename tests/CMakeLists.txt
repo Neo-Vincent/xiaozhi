@@ -4,6 +4,15 @@ project(xiaozhi_cli_tests C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 
+# Opt-in ThreadSanitizer build for the cross-thread regression tests
+# (concurrent Process/Reset, CurrentUrl writers vs readers, config saves vs
+# engine reads). Configure with: cmake -B build-tests-tsan -S tests -DXZ_TEST_TSAN=ON
+option(XZ_TEST_TSAN "Build the test suite with ThreadSanitizer" OFF)
+if(XZ_TEST_TSAN)
+    add_compile_options(-fsanitize=thread -g -O1)
+    add_link_options(-fsanitize=thread)
+endif()
+
 find_package(Threads REQUIRED)
 
 find_path(OPUS_INCLUDE_DIR opus.h
@@ -108,4 +117,43 @@ if(WEBRTC_APM_HOST_LIBRARY)
     target_include_directories(aec_rtl_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/webrtc-apm-prefix/include)
 endif()
+
+# VAD: energy-fallback decision + Process()/Reset() cross-thread serialization.
+add_executable(vad_test vad_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/vad.cc)
+target_include_directories(vad_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(vad_test PRIVATE Threads::Threads)
+add_test(NAME vad_test COMMAND vad_test)
+
+# MediaPlayer::CurrentUrl(): writer (Play) vs readers (status/decode) under
+# url_mutex_, plus the atomic abort_ flag.
+if(MINIMP3_TEST_INCLUDE_DIR)
+    add_executable(media_player_url_test media_player_url_test.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/media_player_impl.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/http_stream.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/led.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/resampler.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.cc)
+    target_include_directories(media_player_url_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+        ${MINIMP3_TEST_INCLUDE_DIR})
+    target_link_libraries(media_player_url_test PRIVATE Threads::Threads)
+    add_test(NAME media_player_url_test COMMAND media_player_url_test)
+endif()
+
+# ConfigServer: POST /config (HTTP thread) vs an engine-style reader taking the
+# same shared config mutex.
+add_executable(config_server_concurrency_test config_server_concurrency_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/config_server.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/http_server.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/config.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/log_store.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/system_info.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON/cJSON.c)
+target_include_directories(config_server_concurrency_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON)
+target_link_libraries(config_server_concurrency_test PRIVATE Threads::Threads)
+add_test(NAME config_server_concurrency_test COMMAND config_server_concurrency_test)
 

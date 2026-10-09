@@ -32,7 +32,10 @@ public:
     void Resume() override;
     void Stop() override;
     IMediaPlayer::PlayerState State() const override { return state_; }
-    std::string CurrentUrl() const override { return current_url_; }
+    std::string CurrentUrl() const override {
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        return current_url_;
+    }
     bool Active() const override { return state_ != IMediaPlayer::PlayerState::kIdle; }
     void SetStateObserver(IMediaPlayer::StateObserver cb) override {
         state_observer_ = std::move(cb);
@@ -76,13 +79,19 @@ private:
     std::thread decode_thread_;
     std::thread output_thread_;
     std::atomic<IMediaPlayer::PlayerState> state_{IMediaPlayer::PlayerState::kIdle};
+    // current_url_ is written by Play() (event loop / MCP worker) and read by
+    // CurrentUrl() from the HTTP status thread and the decode thread, so it is
+    // guarded rather than copied unsynchronized.
+    mutable std::mutex url_mutex_;
     std::string current_url_;
     IMediaPlayer::StateObserver state_observer_;
     IMediaPlayer::TrackEndedCallback track_ended_cb_;
     IMediaPlayer::LevelObserver level_observer_;
     IMediaPlayer::RenderReferenceCallback render_ref_cb_;
 
-    bool abort_ = false;
+    // Written by Stop() (event loop / MCP worker / destructor) and read by the
+    // decode + output threads: must be atomic (see the class contract above).
+    std::atomic<bool> abort_{false};
 
     // The HTTP stream, opened synchronously by Play() (so immediate failures
     // can be reported to the MCP caller) and consumed by DecodeLoop.

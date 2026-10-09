@@ -1,6 +1,7 @@
 #ifndef XIAOZHI_CLI_PROTOCOL_H
 #define XIAOZHI_CLI_PROTOCOL_H
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -70,13 +71,17 @@ public:
     static bool ValidV2Frame(size_t len, uint32_t psize);
     static bool ValidV3Frame(size_t len, uint16_t psize);
 
-    bool IsConnected() const { return connected_; }
-    bool IsAudioChannelOpened() const { return connected_ && !error_occurred_; }
+    bool IsConnected() const { return connected_.load(); }
+    bool IsAudioChannelOpened() const {
+        return connected_.load() && !error_occurred_.load();
+    }
 
     int server_sample_rate() const { return server_sample_rate_; }
     int server_frame_duration() const { return server_frame_duration_; }
-    const std::string& session_id() const { return session_id_; }
-    int version() const { return version_; }
+    // Returns a copy: session_id_ is written on the poll thread (server hello)
+    // and read from the HTTP/MCP threads, so it is guarded by session_mutex_.
+    std::string session_id() const;
+    int version() const { return version_.load(); }
 
     // Callbacks. Invoked from Poll().
     void OnIncomingAudio(std::function<void(std::unique_ptr<AudioStreamPacket>)> cb);
@@ -116,16 +121,20 @@ private:
     static void AddTextFontCapabilities(cJSON* root);
 
     WebSocket ws_;
-    bool connected_ = false;
-    bool error_occurred_ = false;
-    bool handshake_ok_ = false;
-    int version_ = 1;
+    // connected_/error_occurred_/handshake_ok_/version_ are read from the
+    // encoder thread (SendAudio), HTTP/MCP threads (IsConnected) and written on
+    // the poll thread, so they are atomic.
+    std::atomic<bool> connected_{false};
+    std::atomic<bool> error_occurred_{false};
+    std::atomic<bool> handshake_ok_{false};
+    std::atomic<int> version_{1};
     std::string device_id_;
     std::string client_id_;
     std::string token_;
 
     int server_sample_rate_ = 16000;
     int server_frame_duration_ = 60;
+    mutable std::mutex session_mutex_;
     std::string session_id_;
 
     std::function<void(std::unique_ptr<AudioStreamPacket>)> on_incoming_audio_;
