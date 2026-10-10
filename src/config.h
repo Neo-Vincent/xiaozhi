@@ -53,9 +53,18 @@ struct Config {
     bool full_duplex = true;   // When the capture is echo-cancelled (use_aec, or a
                                // backend front-end such as the ReSpeaker VEP),
                                // keep streaming the mic while the assistant speaks
-                               // (realtime mode), let the server hear a barge-in,
-                               // and abort the reply on a local VAD speech onset.
+                               // (realtime mode) and let the server hear a barge-in.
                                // false forces half-duplex even with AEC available.
+    bool barge_in = false;     // Local VAD barge-in: abort the assistant's reply on
+                               // a sustained local VAD speech onset while speaking
+                               // (interrupt by just talking, no wake word). Off by
+                               // default: on the R1 the speaker echo is not fully
+                               // cancelled, so the VAD fires on the assistant's own
+                               // voice and every reply is interrupted
+                               // ("[wake] local VAD barge-in while speaking"). With
+                               // this off, only the wake word (KWS) interrupts the
+                               // assistant. Requires an echo-cancelled capture
+                               // (effective full_duplex) to be meaningful.
     int session_idle_timeout_s = 0;  // While a session is open and both the user
                                // and the server have been silent this long, end
                                // the conversation locally (like the server's
@@ -83,6 +92,11 @@ struct Config {
                                    // 16k mono 16-bit WAV (compare vs post-AEC)
     std::string input_device;  // capture device name (ignored by OpenSL ES)
     std::string output_device; // playback device name (ignored by OpenSL ES)
+    // Capture backend on Android: "opensl" (default; system audio HAL) or
+    // "uni4mic" (R1 only: open card1 (RK_MA4) directly and run the on-device
+    // Unisound 4-mic front-end -> beamformed 16k mono; bypasses AudioFlinger).
+    // Playback / AEC render stay on OpenSL in both modes.
+    std::string capture_backend = "opensl";
 
     // VAD gate tuning (idle wake-word KWS gating, see README "唤醒词 KWS CPU
     // 优化"). These replace the old hardcoded constants in src/vad.cc.

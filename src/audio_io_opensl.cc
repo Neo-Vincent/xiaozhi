@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "log.h"
+#include "uni4mic_capture.h"
 
 namespace xzcli {
 
@@ -23,6 +24,9 @@ SLDataFormat_PCM CreatePcmFormat(int sample_rate, int channels) {
 }  // namespace
 
 OpenSlAudioIO::OpenSlAudioIO() = default;
+
+OpenSlAudioIO::OpenSlAudioIO(bool use_uni4mic_capture, std::string uni4mic_helper_path)
+    : use_uni4mic_(use_uni4mic_capture), uni4mic_helper_path_(std::move(uni4mic_helper_path)) {}
 
 OpenSlAudioIO::~OpenSlAudioIO() {
     Stop();
@@ -49,12 +53,23 @@ bool OpenSlAudioIO::Init(int sample_rate, size_t frame_samples) {
     if (!InitEngine() || !InitPlayer()) {
         return false;
     }
-    // Recorder is optional: on devices/apps without RECORD_AUDIO the engine
-    // still plays (music/volume); only capture/KWS/AEC are unavailable.
-    if (InitRecorder()) {
-        fprintf(stderr, "[opensl] recorder ready: %d Hz mono\n", sample_rate_);
-    } else {
-        fprintf(stderr, "[opensl] recorder unavailable; playback only\n");
+    if (use_uni4mic_) {
+        // Direct R1 4-mic front-end via the root helper's localhost socket. If
+        // the helper is not running, fall back to the OpenSL recorder.
+        uni4mic_ = std::make_unique<Uni4MicCapture>();
+        if (!uni4mic_->Open(sample_rate_, frame_samples_, 12800, uni4mic_helper_path_)) {
+            fprintf(stderr, "[opensl] uni4mic helper unreachable; falling back to OpenSL\n");
+            uni4mic_.reset();
+        }
+    }
+    if (!uni4mic_) {
+        // Recorder is optional: on devices/apps without RECORD_AUDIO the engine
+        // still plays (music/volume); only capture/KWS/AEC are unavailable.
+        if (InitRecorder()) {
+            fprintf(stderr, "[opensl] recorder ready: %d Hz mono\n", sample_rate_);
+        } else {
+            fprintf(stderr, "[opensl] recorder unavailable; playback only\n");
+        }
     }
     return true;
 }
@@ -307,7 +322,11 @@ bool OpenSlAudioIO::Start() {
         return false;
     }
     running_ = true;
-    if (recorder_queue_ != nullptr && recorder_ != nullptr) {
+    if (uni4mic_) {
+        uni4mic_->Start([this](const int16_t* data, size_t samples) {
+            if (capture_cb_ && running_) capture_cb_(data, samples);
+        });
+    } else if (recorder_queue_ != nullptr && recorder_ != nullptr) {
         SLresult res = (*recorder_queue_)->Enqueue(
             recorder_queue_, rec_bufs_[0].data(),
             static_cast<SLuint32>(frame_samples_ * sizeof(int16_t)));
@@ -438,6 +457,10 @@ void OpenSlAudioIO::KeepPlaybackAlive() {
 
 void OpenSlAudioIO::Stop() {
     running_ = false;
+    if (uni4mic_) {
+        uni4mic_->Stop();
+        uni4mic_.reset();
+    }
     if (recorder_ != nullptr) {
         (*recorder_)->SetRecordState(recorder_, SL_RECORDSTATE_STOPPED);
     }

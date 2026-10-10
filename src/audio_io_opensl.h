@@ -17,6 +17,9 @@
 
 namespace xzcli {
 
+// Optional direct capture from the R1's RK_MA4 4-mic array (see uni4mic_capture.h).
+class Uni4MicCapture;
+
 // OpenSL ES audio I/O for Android. This is the "normal" app audio path (the
 // audio HAL routes to the mic/speaker), so it needs no root / /dev/snd access
 // and works for any standard Android app.
@@ -33,6 +36,7 @@ namespace xzcli {
 class OpenSlAudioIO : public AudioIO {
 public:
     OpenSlAudioIO();
+    OpenSlAudioIO(bool use_uni4mic_capture, std::string uni4mic_helper_path);
     ~OpenSlAudioIO() override;
 
     bool Init(int sample_rate, size_t frame_samples) override;
@@ -67,7 +71,6 @@ private:
     static void PlayerCallback(SLAndroidSimpleBufferQueueItf queue, void* ctx);
 
     static const int kNumPlayBufs = 4;
-
     SLObjectItf engine_obj_ = nullptr;
     SLEngineItf engine_ = nullptr;
     SLObjectItf output_mix_obj_ = nullptr;
@@ -82,6 +85,12 @@ private:
     std::vector<int16_t> rec_bufs_[2];
     int rec_idx_ = 0;
     std::atomic<bool> running_{false};
+
+    // When true, capture comes from the R1's direct card1 + 4-mic front-end
+    // (uni4mic_) instead of the OpenSL recorder; playback is unchanged.
+    bool use_uni4mic_ = false;
+    std::unique_ptr<Uni4MicCapture> uni4mic_;
+    std::string uni4mic_helper_path_;
 
     // Playback: pending mono PCM + buffers handed to OpenSL. play_pending_dev_
     // holds music PCM already at the device rate; play_pending_ holds app-rate

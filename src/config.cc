@@ -69,6 +69,8 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsBool(v)) cfg.kws_always_feed = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "full_duplex");
     if (cJSON_IsBool(v)) cfg.full_duplex = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "barge_in");
+    if (cJSON_IsBool(v)) cfg.barge_in = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "session_idle_timeout_s");
     if (cJSON_IsNumber(v)) cfg.session_idle_timeout_s = v->valueint;
     v = cJSON_GetObjectItem(root, "use_keyboard");
@@ -91,6 +93,8 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsString(v)) cfg.input_device = v->valuestring;
     v = cJSON_GetObjectItem(root, "output_device");
     if (cJSON_IsString(v)) cfg.output_device = v->valuestring;
+    v = cJSON_GetObjectItem(root, "capture_backend");
+    if (cJSON_IsString(v)) cfg.capture_backend = v->valuestring;
     v = cJSON_GetObjectItem(root, "log_level");
     if (cJSON_IsNumber(v)) cfg.log_level = v->valueint;
     v = cJSON_GetObjectItem(root, "ap_provision");
@@ -125,6 +129,7 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddBoolToObject(root, "vad_trigger", cfg.vad_trigger);
     cJSON_AddBoolToObject(root, "kws_always_feed", cfg.kws_always_feed);
     cJSON_AddBoolToObject(root, "full_duplex", cfg.full_duplex);
+    cJSON_AddBoolToObject(root, "barge_in", cfg.barge_in);
     cJSON_AddNumberToObject(root, "session_idle_timeout_s", cfg.session_idle_timeout_s);
     cJSON_AddBoolToObject(root, "use_keyboard", cfg.use_keyboard);
     cJSON_AddNumberToObject(root, "mic_gain", cfg.mic_gain_db);
@@ -136,6 +141,7 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddStringToObject(root, "dump_raw_wav_path", cfg.dump_raw_wav_path.c_str());
     cJSON_AddStringToObject(root, "input_device", cfg.input_device.c_str());
     cJSON_AddStringToObject(root, "output_device", cfg.output_device.c_str());
+    cJSON_AddStringToObject(root, "capture_backend", cfg.capture_backend.c_str());
     cJSON_AddNumberToObject(root, "log_level", cfg.log_level);
     cJSON_AddBoolToObject(root, "ap_provision", cfg.ap_provision);
     cJSON_AddNumberToObject(root, "ap_provision_timeout", cfg.ap_provision_timeout);
@@ -283,6 +289,8 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.kws_preroll_frames = std::atoi(next(arg.c_str()));
         } else if (arg == "--aec-delay") {
             cfg.aec_render_delay_ms = std::atoi(next(arg.c_str()));
+        } else if (arg == "--capture-backend") {
+            cfg.capture_backend = next(arg.c_str());
         } else if (arg == "--no-audio") {
             cfg.use_audio = false;
         } else if (arg == "--vad-trigger") {

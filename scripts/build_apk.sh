@@ -19,6 +19,8 @@ BT="${ANDROID_BUILD_TOOLS:-/home/neo/android-14}"
 ANDROID_JAR="${ANDROID_PLATFORM_JAR:-/home/neo/android-5.1.1/android.jar}"
 ABI="${XZ_ABI:-armeabi-v7a}"     # override with XZ_ABI=arm64-v8a
 API="${XZ_API:-22}"              # override with XZ_API=22..36 (d8 --min-api)
+CAPTURE_BACKEND="${CAPTURE_BACKEND:-opensl}"  # default capture backend in the
+                                 # bundled config.json ("opensl" | "uni4mic")
 
 APP="$ROOT/android/app"
 OUT="$ROOT/android/out"
@@ -150,7 +152,13 @@ cp -r "$ROOT/models/kws-zipformer-wenetspeech-3.3M-MNN" "$ASSETS/models/"
 cp "$ROOT/models/silero_vad.mnn" "$ASSETS/models/"
 # Device-side wake prompts ("在的" / "网络未连接"), 16k mono WAV.
 cp "$ROOT"/prompts/*.wav "$ASSETS/prompts/"
-cat > "$ASSETS/config.json" << 'EOF'
+# 4-mic root helper (started via su by the native engine for capture_backend
+# "uni4mic"). Extracted to the app data dir and chmod +x on launch.
+echo "[apk] building uni4mic_helper..."
+HELPER_CC="$TOOLCHAIN/bin/armv7a-linux-androideabi${API}-clang"
+[ "$ABI" = "arm64-v8a" ] && HELPER_CC="$TOOLCHAIN/bin/aarch64-linux-android${API}-clang"
+"$HELPER_CC" -O2 -o "$ASSETS/uni4mic_helper" "$ROOT/tools/uni4mic_helper.c" -ldl
+cat > "$ASSETS/config.json" << EOF
 {
   "server_url": "ws://192.168.9.100:8001/xiaozhi/v1/",
   "token": "",
@@ -163,12 +171,15 @@ cat > "$ASSETS/config.json" << 'EOF'
   "frame_duration_ms": 60,
   "use_aec": false,
   "use_ns": true,
+  "full_duplex": true,
+  "barge_in": false,
   "use_audio": true,
   "mic_gain": 18,
   "vad_pre_gate_db": -50,
   "vad_threshold": 0.25,
   "kws_preroll_frames": 10,
-  "aec_render_delay_ms": 670
+  "aec_render_delay_ms": 670,
+  "capture_backend": "${CAPTURE_BACKEND}"
 }
 EOF
 

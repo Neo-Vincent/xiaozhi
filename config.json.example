@@ -12,6 +12,7 @@
   "use_aec": false,
   "use_ns": true,
   "full_duplex": true,
+  "barge_in": false,
   "session_idle_timeout_s": 0,
   "use_audio": true,
   "mic_gain": 18,
@@ -22,6 +23,9 @@
   "ap_provision": true,
   "ap_provision_timeout": 600,
   "ap_ssid": "XiaozhiR1",
+  "input_device": "",
+  "output_device": "",
+  "capture_backend": "opensl",
   "wifi_ssid": "",
   "wifi_password": ""
 }

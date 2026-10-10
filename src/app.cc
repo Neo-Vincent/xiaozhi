@@ -350,7 +350,17 @@ void App::InitAudio() {
         fprintf(stderr, "[app] audio disabled; running headless\n");
         return;
     }
-    audio_ = CreateAudioIO();
+    std::string uni4mic_helper;
+    {
+        // Derive the helper path from the prompt dir (both live next to the
+        // app's config/models in filesDir on Android).
+        const std::string& pd = config_.prompt_dir;
+        const size_t slash = pd.find_last_of('/');
+        if (slash != std::string::npos) {
+            uni4mic_helper = pd.substr(0, slash) + "/uni4mic_helper";
+        }
+    }
+    audio_ = CreateAudioIO(config_.capture_backend, uni4mic_helper);
     if (!config_.input_device.empty() || !config_.output_device.empty()) {
         audio_->SetDevices(config_.input_device, config_.output_device);
     }
@@ -1053,6 +1063,7 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     bool kws_always_feed = false;
     bool aec_active = false;
     bool full_duplex = false;
+    bool barge_in = false;
     int session_idle_timeout_s = 0;
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
@@ -1066,6 +1077,7 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         // set use_aec. Full-duplex additionally requires the config switch.
         aec_active = config_.use_aec || (audio_ != nullptr && audio_->echo_cancelled());
         full_duplex = aec_active && config_.full_duplex;
+        barge_in = config_.barge_in;
         session_idle_timeout_s = config_.session_idle_timeout_s;
     }
 
@@ -1186,7 +1198,13 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // over the reply. Abort the speech and re-listen (same effect as a wake
     // word, but it does not require one). Off without echo cancellation, where
     // the TTS echo would make the VAD fire immediately and self-interrupt.
-    if (full_duplex && State() == DeviceState::kSpeaking) {
+    //
+    // Additionally gated on config_.barge_in (off by default on the R1): there
+    // the AEC3 does not fully cancel the speaker echo, so the VAD fires on the
+    // assistant's own voice (log: "[wake] local VAD barge-in while speaking")
+    // and every reply is cut off. With barge_in off, only the wake word (KWS)
+    // interrupts the assistant.
+    if (barge_in && full_duplex && State() == DeviceState::kSpeaking) {
         static constexpr int64_t kBargeInSustainMs = 250;
         static constexpr int64_t kBargeInCooldownMs = 1500;
         const int64_t now = NowMs();

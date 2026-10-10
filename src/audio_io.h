@@ -90,8 +90,13 @@ protected:
     size_t frame_samples_ = 0;
 };
 
-// Factory: ALSA on Linux, OpenSL ES on Android.
-std::unique_ptr<AudioIO> CreateAudioIO();
+// Factory: ALSA on Linux, OpenSL ES on Android. `backend` selects the Android
+// capture path: "uni4mic" uses the R1's 4-mic front-end via a root helper (see
+// uni4mic_capture.h); anything else uses the system audio HAL via OpenSL ES.
+// `uni4mic_helper` is the path to that helper binary (for su auto-start).
+// Ignored on non-Android builds.
+std::unique_ptr<AudioIO> CreateAudioIO(const std::string& backend = "opensl",
+                                       const std::string& uni4mic_helper = "");
 
 }  // namespace xzcli
 

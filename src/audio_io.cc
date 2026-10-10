@@ -29,12 +29,17 @@ public:
 #endif
 }  // namespace
 
-std::unique_ptr<AudioIO> CreateAudioIO() {
+std::unique_ptr<AudioIO> CreateAudioIO(const std::string& backend, const std::string& uni4mic_helper) {
 #if defined(XZ_USE_RESPEAKER_BACKEND)
+    (void)backend;
+    (void)uni4mic_helper;
     return std::make_unique<RespeakerAudioIO>();
 #elif defined(XZ_USE_OPENSL_BACKEND)
-    return std::make_unique<OpenSlAudioIO>();
+    const bool uni4mic = (backend == "uni4mic");
+    return std::make_unique<OpenSlAudioIO>(uni4mic, uni4mic_helper);
 #else
+    (void)backend;
+    (void)uni4mic_helper;
     return std::make_unique<NullAudioIO>();
 #endif
 }

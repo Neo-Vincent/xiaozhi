@@ -29,6 +29,11 @@ public class AssetExtractor {
         if (!cfg.exists()) {
             copyFile(ctx.getAssets(), "config.json", cfg);
         }
+        // Root helper for the R1 4-mic capture (started via su by the native
+        // engine when capture_backend=="uni4mic"). Must be executable.
+        File helper = new File(filesDir, "uni4mic_helper");
+        copyFile(ctx.getAssets(), "uni4mic_helper", helper);
+        helper.setExecutable(true, false);
     }
 
     private static void copyTree(AssetManager am, String assetPath, File destDir) {

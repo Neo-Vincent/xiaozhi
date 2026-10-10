@@ -328,6 +328,7 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 | AEC 一键校准 | ✅ 内置校准（MCP `aec.calibrate` / HTTP 按钮）实测 611ms 并自动写回配置 |
 | 唤醒词 | ✅ MNN 模型在 R1 上加载并运行 |
 | 音频播放 | ✅ AK7755 扬声器输出，麦克风可拾取（回声路径确认） |
+| 4 麦波束成形采集（可选） | ✅ `capture_backend:"uni4mic"`：出厂 HAL 走 `use_4mic=0` 不用 4 麦算法；改用 root helper 直开 card1 + 云知声 4 麦前端（`unpack_es_v2` → 波束/降噪）→ 16k 单声道经本地 TCP 给 app，连不上自动回退 OpenSL。详见 [`docs/r1-builtin-aec-and-mic-reuse.md`](docs/r1-builtin-aec-and-mic-reuse.md) 与 [`r1-deploy/uni4mic/`](r1-deploy/uni4mic/README.md) |
 
 > 说明：官方服务器 `wss://api.xiaozhi.me` 会对未激活设备返回 404，属正常；使用自己的
 > xiaozhi 服务器或完成设备激活后即可正常对话。

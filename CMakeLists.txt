@@ -148,7 +148,7 @@ set(XZ_SOURCES
 )
 
 if(ANDROID)
-    list(APPEND XZ_SOURCES src/audio_io_opensl.cc)
+    list(APPEND XZ_SOURCES src/audio_io_opensl.cc src/uni4mic_capture.cc)
 endif()
 
 if(XZ_USE_RESPEAKER_BACKEND)
@@ -269,5 +269,5 @@ target_link_libraries(xiaozhi_cli PRIVATE Threads::Threads)
 
 # Android: link OpenSL ES.
 if(ANDROID)
-    target_link_libraries(xiaozhi_cli PRIVATE OpenSLES log)
+    target_link_libraries(xiaozhi_cli PRIVATE OpenSLES log dl)
 endif()

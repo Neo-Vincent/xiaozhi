@@ -36,6 +36,7 @@ set(SOURCES
     ${XZ_SRC_DIR}/key_monitor.cc
     ${XZ_SRC_DIR}/audio_io.cc
     ${XZ_SRC_DIR}/audio_io_opensl.cc
+    ${XZ_SRC_DIR}/uni4mic_capture.cc
     ${XZ_SRC_DIR}/mcp/mcp_server.cc
     ${XZ_SRC_DIR}/mcp/http_stream.cc
     ${XZ_SRC_DIR}/mcp/media_player_impl.cc
