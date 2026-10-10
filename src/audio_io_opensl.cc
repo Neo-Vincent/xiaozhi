@@ -215,8 +215,20 @@ void OpenSlAudioIO::PlayerCallback(SLAndroidSimpleBufferQueueItf queue, void* ct
 // buffers exist. Music (play_pending_dev_) is already at the device rate and is
 // only widened + volume-scaled; TTS (play_pending_) is resampled to the device
 // rate first.
+//
+// NOTE: PlayerCallback releases play_mutex_ before calling PumpPlayback(), and
+// KeepPlaybackAlive() calls PumpPlaybackLocked() while already holding it. This
+// assumes the OpenSL Enqueue/Clear/SetPlayState calls below never invoke the
+// buffer-queue callback synchronously on the calling thread (the callback runs
+// on the AudioTrack thread on Android). If a backend ever did, PlayerCallback
+// would re-enter play_mutex_ and self-deadlock.
 void OpenSlAudioIO::PumpPlayback() {
     std::lock_guard<std::mutex> lock(play_mutex_);
+    PumpPlaybackLocked();
+}
+
+// Assumes play_mutex_ is already held by the caller.
+void OpenSlAudioIO::PumpPlaybackLocked() {
     if (!running_ || player_queue_ == nullptr) {
         return;
     }
@@ -414,7 +426,7 @@ void OpenSlAudioIO::KeepPlaybackAlive() {
         if (player_queue_ != nullptr) {
             (*player_queue_)->Clear(player_queue_);
         }
-        PumpPlayback();
+        PumpPlaybackLocked();
         (*player_)->SetPlayState(player_, SL_PLAYSTATE_PLAYING);
         XZ_LOGE("[opensl] playback device stalled; reset queue");
     }

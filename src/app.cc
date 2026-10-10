@@ -1320,34 +1320,37 @@ void App::RunEncoderLoop() {
     }
     std::vector<int16_t> frame;
     frame.reserve(frame_samples);
-
+    // Drain the whole queue in one lock (swap is O(1)) and process it outside
+    // the lock. The old code locked/unlocked per sample and slept 5 ms while
+    // still holding pcm_mutex_, which competed with the capture thread.
+    std::deque<int16_t> batch;
     while (running_) {
-        int16_t sample;
+        batch.clear();
         {
             std::lock_guard<std::mutex> lock(pcm_mutex_);
-            if (pcm_queue_.empty()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                continue;
-            }
-            // O(1) pop: pcm_queue_ is a std::deque (the old vector erase(begin())
-            // was O(n) per sample and stalled the capture thread under backlog).
-            sample = pcm_queue_.front();
-            pcm_queue_.pop_front();
+            batch.swap(pcm_queue_);
         }
-        frame.push_back(sample);
-        if (frame.size() == frame_samples) {
-            if (encoder_) {
-                std::vector<uint8_t> opus;
-                if (encoder_->Encode(frame.data(), frame.size(), opus) && !opus.empty()) {
-                    auto packet = std::make_unique<AudioStreamPacket>();
-                    packet->sample_rate = sample_rate;
-                    packet->frame_duration = frame_duration_ms;
-                    packet->timestamp = 0;
-                    packet->payload = std::move(opus);
-                    protocol_->SendAudio(std::move(packet));
+        if (batch.empty()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
+        for (int16_t sample : batch) {
+            frame.push_back(sample);
+            if (frame.size() == frame_samples) {
+                if (encoder_) {
+                    std::vector<uint8_t> opus;
+                    if (encoder_->Encode(frame.data(), frame.size(), opus) &&
+                        !opus.empty()) {
+                        auto packet = std::make_unique<AudioStreamPacket>();
+                        packet->sample_rate = sample_rate;
+                        packet->frame_duration = frame_duration_ms;
+                        packet->timestamp = 0;
+                        packet->payload = std::move(opus);
+                        protocol_->SendAudio(std::move(packet));
+                    }
                 }
+                frame.clear();
             }
-            frame.clear();
         }
     }
 }

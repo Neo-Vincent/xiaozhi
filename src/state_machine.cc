@@ -33,7 +33,10 @@ const char* StateName(DeviceState s) {
 //                   (tts:start over music) / idle (session end) / prompting
 //                   (wake over music: paused, prompt plays before listening)
 //   kPrompting  -> listening (prompt finished -> start the session) / idle
-//                   (aborted) / not_connected (connection dropped mid-prompt)
+//                   (aborted) / not_connected (connection dropped mid-prompt) /
+//                   music, speaking (a music.play or proactive tts:start races
+//                   the wake prompt; without these edges the transition would
+//                   be rejected and the device could stick in kPrompting)
 bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) const {
     if (from == to) {
         return true;
@@ -57,7 +60,8 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
                    to == DeviceState::kIdle || to == DeviceState::kPrompting;
         case DeviceState::kPrompting:
             return to == DeviceState::kListening || to == DeviceState::kIdle ||
-                   to == DeviceState::kNotConnected;
+                   to == DeviceState::kNotConnected || to == DeviceState::kMusic ||
+                   to == DeviceState::kSpeaking;
     }
     return false;
 }

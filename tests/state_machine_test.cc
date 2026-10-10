@@ -67,10 +67,11 @@ static void TestTransitionTable() {
                                     DeviceState::kSpeaking, DeviceState::kIdle,
                                     DeviceState::kPrompting};
     const DeviceState kPromptingTo[] = {DeviceState::kListening, DeviceState::kIdle,
-                                        DeviceState::kNotConnected};
+                                        DeviceState::kNotConnected, DeviceState::kMusic,
+                                        DeviceState::kSpeaking};
     const DeviceState* kAll[] = {kNotConnectedTo, kIdleTo, kListeningTo, kSpeakingTo,
                                  kMusicTo, kPromptingTo};
-    const int kAllSizes[] = {2, 5, 4, 4, 5, 3};
+    const int kAllSizes[] = {2, 5, 4, 4, 5, 5};
     const DeviceState kStates[] = {DeviceState::kNotConnected, DeviceState::kIdle,
                                    DeviceState::kListening, DeviceState::kSpeaking,
                                    DeviceState::kMusic, DeviceState::kPrompting};
@@ -120,6 +121,29 @@ static void TestMusicReconnectEdge() {
     CHECK(sm.GetState() == DeviceState::kMusic);
 }
 
+// A music.play / proactive tts:start that races the wake prompt must be able to
+// leave kPrompting (a rejected transition there would strand the device in
+// "prompting"). Regression guard for the missing kPrompting -> kMusic/kSpeaking
+// edges.
+static void TestPromptingEdges() {
+    DeviceStateMachine sm;
+    CHECK(sm.TransitionTo(DeviceState::kIdle));
+    CHECK(sm.TransitionTo(DeviceState::kPrompting));
+    CHECK(sm.CanTransitionTo(DeviceState::kMusic));
+    CHECK(sm.CanTransitionTo(DeviceState::kSpeaking));
+
+    // Take the kMusic edge and confirm it sticks.
+    CHECK(sm.TransitionTo(DeviceState::kMusic));
+    CHECK(sm.GetState() == DeviceState::kMusic);
+
+    // Fresh prompt -> speaking.
+    DeviceStateMachine sm2;
+    CHECK(sm2.TransitionTo(DeviceState::kIdle));
+    CHECK(sm2.TransitionTo(DeviceState::kPrompting));
+    CHECK(sm2.TransitionTo(DeviceState::kSpeaking));
+    CHECK(sm2.GetState() == DeviceState::kSpeaking);
+}
+
 static void TestListener() {
     DeviceStateMachine sm;
     int calls = 0;
@@ -154,6 +178,7 @@ int main() {
     TestSameStateNoop();
     TestTransitionTable();
     TestMusicReconnectEdge();
+    TestPromptingEdges();
     TestListener();
 
     if (g_failures == 0) {

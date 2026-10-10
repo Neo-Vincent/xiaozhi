@@ -55,7 +55,11 @@ private:
     bool InitEngine();
     bool InitRecorder();
     bool InitPlayer();
+    // Fill the device queue. PumpPlayback() takes play_mutex_; the *Locked
+    // variant is for callers that already hold it (KeepPlaybackAlive), so the
+    // non-recursive mutex is never locked twice on the same thread.
     void PumpPlayback();
+    void PumpPlaybackLocked();
     void PushPcm(std::deque<int16_t>& pending, size_t max_pending,
                  const int16_t* data, size_t samples);
 

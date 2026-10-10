@@ -101,6 +101,13 @@ target_include_directories(state_machine_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 add_test(NAME state_machine_test COMMAND state_machine_test)
 
+# OpenSL playback locking discipline (Android-only backend, so this inspects the
+# source to guard against re-introducing the KeepPlaybackAlive self-deadlock).
+add_executable(opensl_lock_discipline_test opensl_lock_discipline_test.cc)
+add_test(NAME opensl_lock_discipline_test
+    COMMAND opensl_lock_discipline_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/audio_io_opensl.cc)
+
 # AEC echo-suppression test (requires webrtc-audio-processing; run on host with
 # captured mic+ref files, or on the R1 with echo_cap.raw + ref.raw).
 add_executable(aec_rtl_test aec_rtl_test.cc
