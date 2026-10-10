@@ -245,6 +245,10 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
     html << "</div></div><div class=\"row\"><div>";
     html << "<label><input type=\"checkbox\" name=\"use_audio\""
          << (cfg_.use_audio ? " checked" : "") << "> 启用音频</label>";
+    html << "</div><div>";
+    html << "<label><input type=\"checkbox\" name=\"barge_in\""
+         << (cfg_.barge_in ? " checked" : "") << "> 允许说话打断助手 (本地VAD)</label>";
+    html << "<br><small class=\"hint\">默认关闭：R1 回声未完全消除时，扬声器声音会被 VAD 误判为说话而打断播报。关闭后仅“唤醒词”可打断（推荐）</small>";
     html << "</div></div>";
 
     html << "<div class=\"row\" style=\"margin-top:6px\"><div>";
@@ -355,6 +359,7 @@ void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
     cJSON_AddBoolToObject(root, "use_aec", cfg_.use_aec);
     cJSON_AddBoolToObject(root, "use_ns", cfg_.use_ns);
     cJSON_AddBoolToObject(root, "use_audio", cfg_.use_audio);
+    cJSON_AddBoolToObject(root, "barge_in", cfg_.barge_in);
     cJSON_AddNumberToObject(root, "mic_gain", cfg_.mic_gain_db);
     cJSON_AddNumberToObject(root, "vad_pre_gate_db", cfg_.vad_pre_gate_db);
     cJSON_AddNumberToObject(root, "vad_threshold", cfg_.vad_threshold);
@@ -415,6 +420,7 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
     cfg_.use_aec = req.form.count("use_aec") > 0;
     cfg_.use_ns = req.form.count("use_ns") > 0;
     cfg_.use_audio = req.form.count("use_audio") > 0;
+    cfg_.barge_in = req.form.count("barge_in") > 0;
 
     if (req.form.count("mic_gain")) {
         cfg_.mic_gain_db = ClampInt(std::atoi(set_str("mic_gain").c_str()), -20, 40);
