@@ -85,6 +85,8 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsNumber(v)) cfg.kws_preroll_frames = v->valueint;
     v = cJSON_GetObjectItem(root, "aec_render_delay_ms");
     if (cJSON_IsNumber(v)) cfg.aec_render_delay_ms = v->valueint;
+    v = cJSON_GetObjectItem(root, "tx_resume_guard_ms");
+    if (cJSON_IsNumber(v)) cfg.tx_resume_guard_ms = v->valueint;
     v = cJSON_GetObjectItem(root, "dump_wav_path");
     if (cJSON_IsString(v)) cfg.dump_wav_path = v->valuestring;
     v = cJSON_GetObjectItem(root, "dump_raw_wav_path");
@@ -137,6 +139,7 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddNumberToObject(root, "vad_threshold", cfg.vad_threshold);
     cJSON_AddNumberToObject(root, "kws_preroll_frames", cfg.kws_preroll_frames);
     cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg.aec_render_delay_ms);
+    cJSON_AddNumberToObject(root, "tx_resume_guard_ms", cfg.tx_resume_guard_ms);
     cJSON_AddStringToObject(root, "dump_wav_path", cfg.dump_wav_path.c_str());
     cJSON_AddStringToObject(root, "dump_raw_wav_path", cfg.dump_raw_wav_path.c_str());
     cJSON_AddStringToObject(root, "input_device", cfg.input_device.c_str());
@@ -193,6 +196,9 @@ void PrintUsage(const char* prog) {
             "                           (default 10 x 60 ms = 600ms)\n"
             "      --aec-delay <ms>     AEC echo-path render delay (ms); OpenSL\n"
             "                           playback buffers audio, tune to match\n"
+            "      --tx-guard <ms>      after the speaker is cut (tts:stop), hold\n"
+            "                           the mic uplink this many ms so the TTS tail\n"
+            "                           is not sent as speech (default 400; 0=off)\n"
             "      --dump-wav <file>    write (echo-cancelled) mic PCM to a\n"
             "                           16k mono WAV for sampling diagnostics\n"
             "      --http-port <port>   start HTTP config server on port (0=off)\n"
@@ -289,6 +295,8 @@ bool LoadConfig(int argc, char** argv, Config& cfg) {
             cfg.kws_preroll_frames = std::atoi(next(arg.c_str()));
         } else if (arg == "--aec-delay") {
             cfg.aec_render_delay_ms = std::atoi(next(arg.c_str()));
+        } else if (arg == "--tx-guard") {
+            cfg.tx_resume_guard_ms = std::atoi(next(arg.c_str()));
         } else if (arg == "--capture-backend") {
             cfg.capture_backend = next(arg.c_str());
         } else if (arg == "--no-audio") {

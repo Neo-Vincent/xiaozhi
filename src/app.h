@@ -171,6 +171,13 @@ private:
     void AudioCaptureHandler(const int16_t* data, size_t samples);
     void AppendKwsPreroll(const int16_t* data, size_t samples);
     void FeedAecRender();
+    // Arm the post-playback uplink guard (see tx_resume_at_ms_). Event-loop
+    // thread only.
+    void ArmTxResumeGuard();
+    // Pop the downlink timestamp of the audio the speaker is currently playing,
+    // for the server-side AEC alignment field of an uplink packet. 0 when
+    // nothing is playing. Encoder thread only.
+    uint32_t PopUplinkTimestamp();
     void OpenWavDump();
     void CloseWavDump();
     // Event loop. Runs on the poll/event thread: drives the protocol poll,
@@ -471,6 +478,24 @@ private:
     std::mutex pcm_mutex_;
     std::deque<int16_t> pcm_queue_;
     std::thread encoder_thread_;
+
+    // Server-side AEC uplink timestamps. The server cancels the echo of its own
+    // TTS by aligning it with the downlink audio the device is currently
+    // playing, which the uplink carries in the v2 frame's `timestamp` field
+    // (upstream xiaozhi-esp32 audio_service.cc does the same with its
+    // timestamp_queue_). The playback thread pushes the server timestamp of
+    // each TTS frame it hands to the speaker; the encoder thread pops one per
+    // uplinked frame. Bounded (drop oldest) and cleared whenever playback is
+    // flushed. Empty/0 while nothing plays.
+    std::mutex uplink_ts_mutex_;
+    std::deque<uint32_t> uplink_ts_queue_;
+
+    // Post-playback uplink guard (steady-clock ms). Armed by the event loop
+    // (tts:stop / wake interrupt) as `now + tx_resume_guard_ms`: the capture
+    // callback keeps delivering samples recorded while the speaker was still
+    // sounding, so the kListening uplink is suppressed until then to keep the
+    // TTS tail out of the server ASR. Read on the capture thread.
+    std::atomic<int64_t> tx_resume_at_ms_{0};
 
     std::thread event_thread_;
     std::thread keyboard_thread_;

@@ -275,6 +275,14 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
          << "<div class=\"hint\">VAD 门控下的 KWS 预滚帧数（60ms/帧），默认 10=600ms</div>";
     html << "</div></div>";
 
+    html << "<div class=\"row\"><div>";
+    html << "<label for=\"tx_resume_guard_ms\">播报尾巴抑制 (ms)</label>"
+         << "<input type=\"text\" id=\"tx_resume_guard_ms\" name=\"tx_resume_guard_ms\" value=\""
+         << cfg_.tx_resume_guard_ms << "\">"
+         << "<div class=\"hint\">TTS 结束/被打断后，屏蔽麦克风上行的时间：等扬声器尾音离开采集链路，"
+            "避免服务器把设备自己的声音当成用户（默认 400，0=关闭）。尾巴仍被识别就调大，回复后第一个字被吃掉就调小</div>";
+    html << "</div><div></div></div>";
+
     // WiFi provisioning: AP hotspot status + target network form. Shown only
     // when the WiFi bridge is available (Android APK). The phone reaches this
     // page over the open hotspot, enters the target SSID/password, and the
@@ -364,6 +372,7 @@ void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
     cJSON_AddNumberToObject(root, "vad_pre_gate_db", cfg_.vad_pre_gate_db);
     cJSON_AddNumberToObject(root, "vad_threshold", cfg_.vad_threshold);
     cJSON_AddNumberToObject(root, "kws_preroll_frames", cfg_.kws_preroll_frames);
+    cJSON_AddNumberToObject(root, "tx_resume_guard_ms", cfg_.tx_resume_guard_ms);
     char* str = cJSON_Print(root);
     res.content_type = "application/json";
     res.body = str ? str : "{}";
@@ -435,6 +444,10 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
     }
     if (req.form.count("kws_preroll_frames")) {
         cfg_.kws_preroll_frames = ClampInt(std::atoi(set_str("kws_preroll_frames").c_str()), 1, 50);
+    }
+    if (req.form.count("tx_resume_guard_ms")) {
+        cfg_.tx_resume_guard_ms =
+            ClampInt(std::atoi(set_str("tx_resume_guard_ms").c_str()), 0, 2000);
     }
 
     // Snapshot under the lock, then release before disk I/O and the user

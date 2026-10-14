@@ -76,6 +76,14 @@ public:
         return connected_.load() && !error_occurred_.load();
     }
 
+    // Declare (or not) the server-side AEC capability in the hello message.
+    // Semantics match xiaozhi-esp32: `features.aec=true` means the *server*
+    // runs the echo canceller (the device must then send the downlink timestamp
+    // with each uplink frame so the server can align its echo reference), and it
+    // is mutually exclusive with the device-side AEC. Call before Connect();
+    // read on the network thread while building the hello.
+    void SetServerAec(bool enabled) { server_aec_.store(enabled); }
+
     int server_sample_rate() const { return server_sample_rate_; }
     int server_frame_duration() const { return server_frame_duration_; }
     // Returns a copy: session_id_ is written on the poll thread (server hello)
@@ -128,6 +136,10 @@ private:
     std::atomic<bool> error_occurred_{false};
     std::atomic<bool> handshake_ok_{false};
     std::atomic<int> version_{1};
+    // Whether the hello advertises the server-side AEC feature (see
+    // SetServerAec). Set on the network thread before Connect, read while
+    // building the hello on the same thread; atomic for safety.
+    std::atomic<bool> server_aec_{false};
     std::string device_id_;
     std::string client_id_;
     std::string token_;

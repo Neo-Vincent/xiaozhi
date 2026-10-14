@@ -47,7 +47,15 @@ std::string Protocol::GetHelloMessage() const {
     cJSON_AddStringToObject(root, "type", "hello");
     cJSON_AddNumberToObject(root, "version", version_.load());
     cJSON* features = cJSON_CreateObject();
-    cJSON_AddBoolToObject(features, "aec", true);  // server-side AEC supported
+    // Server-side AEC: only advertised when the device is NOT running its own
+    // echo canceller (see App::NetLoop / Protocol::SetServerAec). Upstream
+    // xiaozhi-esp32 also treats device AEC and server AEC as mutually exclusive,
+    // and only then does the uplink carry the downlink timestamp this server AEC
+    // needs. Hardcoding `true` here made the server run a (mis-aligned) second
+    // AEC even when the device one was active.
+    if (server_aec_.load()) {
+        cJSON_AddBoolToObject(features, "aec", true);  // server-side AEC engaged
+    }
     cJSON_AddBoolToObject(features, "mcp", true);
     cJSON_AddItemToObject(root, "features", features);
     AddTextFontCapabilities(root);

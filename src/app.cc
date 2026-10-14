@@ -31,6 +31,11 @@ constexpr size_t kMaxPcmQueueSamples = 16000 * 10;  // ~10 s of backlog
 // output device can't grow the queue without limit; oldest packets are dropped.
 constexpr size_t kMaxPlaybackQueuePackets = 200;
 
+// Max downlink timestamps held for server-side AEC alignment (see
+// App::uplink_ts_queue_). Bounded in case uplinking is paused (half-duplex)
+// while TTS plays; oldest are dropped and the queue is cleared on every flush.
+constexpr size_t kMaxUplinkTsQueue = 128;
+
 // Reconnect backoff for the network thread (exponential, capped), replacing the
 // old fixed 3 s sleep that ran on the event loop.
 constexpr int kReconnectMinMs = 1000;
@@ -784,6 +789,9 @@ void App::HandleServerJson(const cJSON* root) {
                     if (audio_) {
                         FlushAudioPlayback();
                     }
+                    // Hold the mic uplink until the speaker tail has left the
+                    // capture path (the server must not hear the last TTS).
+                    ArmTxResumeGuard();
                     if (music_paused_by_tts_) {
                         // The track the TTS interrupted resumes.
                         music_paused_by_tts_ = false;
@@ -1152,6 +1160,16 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         if (led_) {
             led_->SetLevel(vad_.level() / 100.0f);
         }
+        // Speaker-drain guard: right after a tts:stop / wake interrupt the mic
+        // still delivers samples captured while the speaker was sounding (the
+        // OpenSL playback buffers + HAL + AudioFlinger input latency), so hold
+        // the uplink until the tail has passed instead of sending the device's
+        // own voice to the server as if it were the user (see ArmTxResumeGuard).
+        // The VAD/level above still run so the meter and silence clocks stay
+        // live during the guard.
+        if (NowMs() < tx_resume_at_ms_.load()) {
+            return;
+        }
         std::lock_guard<std::mutex> lock(pcm_mutex_);
         if (pcm_queue_.size() + buf.size() > kMaxPcmQueueSamples) {
             const size_t frame_sz =
@@ -1323,6 +1341,48 @@ void App::AppendKwsPreroll(const int16_t* data, size_t samples) {
     }
 }
 
+// Arm the post-playback uplink guard. Called on the event-loop thread when the
+// speaker is cut (tts:stop / wake interrupt). The capture callback compares
+// against tx_resume_at_ms_ and skips the uplink until it elapses, so the samples
+// that were recorded while the speaker was still sounding are not sent to the
+// server as user speech.
+void App::ArmTxResumeGuard() {
+    bool device_aec = false;
+    int guard_ms = 0;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        device_aec = config_.use_aec || (audio_ && audio_->echo_cancelled());
+        guard_ms = config_.tx_resume_guard_ms;
+    }
+    // With a device-side echo canceller (WebRTC AEC3 or a backend front-end)
+    // the TTS tail is cancelled in the capture path, so the guard would only
+    // delay the user's next utterance. It exists for the no-AEC default, where
+    // the tail would otherwise reach the server ASR, so skip it when AEC runs.
+    if (device_aec || guard_ms <= 0) {
+        tx_resume_at_ms_.store(0);
+        return;
+    }
+    // Extend (never shorten) an existing guard so overlapping stops keep the
+    // full drain window.
+    const int64_t until = NowMs() + guard_ms;
+    if (until > tx_resume_at_ms_.load()) {
+        tx_resume_at_ms_.store(until);
+    }
+}
+
+uint32_t App::PopUplinkTimestamp() {
+    // Server-side AEC: the uplink carries the server timestamp of the downlink
+    // frame the speaker is playing right now, so the server can align its echo
+    // reference. FIFO of the frames handed to the speaker; 0 if none.
+    std::lock_guard<std::mutex> lock(uplink_ts_mutex_);
+    if (uplink_ts_queue_.empty()) {
+        return 0;
+    }
+    const uint32_t ts = uplink_ts_queue_.front();
+    uplink_ts_queue_.pop_front();
+    return ts;
+}
+
 void App::RunEncoderLoop() {
     int sample_rate = 0;
     int frame_duration_ms = 0;
@@ -1362,7 +1422,7 @@ void App::RunEncoderLoop() {
                         auto packet = std::make_unique<AudioStreamPacket>();
                         packet->sample_rate = sample_rate;
                         packet->frame_duration = frame_duration_ms;
-                        packet->timestamp = 0;
+                        packet->timestamp = PopUplinkTimestamp();
                         packet->payload = std::move(opus);
                         protocol_->SendAudio(std::move(packet));
                     }
@@ -1421,6 +1481,18 @@ void App::PlaybackLoop() {
         }
         XZ_LOGD("[app] decoded %zu samples -> audio_->Play", decode_pcm_.size());
         audio_->Play(decode_pcm_.data(), decode_pcm_.size());
+        // Server-side AEC alignment: remember the server timestamp of the
+        // downlink frame now handed to the speaker, so the uplink can tell the
+        // server which of its own TTS frames the mic is echoing right now (see
+        // PopUplinkTimestamp). Mirrors xiaozhi-esp32's output-task timestamp
+        // queue. Only v2 carries a downlink timestamp; v1/v3 stay 0.
+        if (item.packet->timestamp > 0) {
+            std::lock_guard<std::mutex> lock(uplink_ts_mutex_);
+            if (uplink_ts_queue_.size() >= kMaxUplinkTsQueue) {
+                uplink_ts_queue_.pop_front();
+            }
+            uplink_ts_queue_.push_back(item.packet->timestamp);
+        }
         // Drive the LED level while the assistant speaks (kSpeaking).
         if (led_) {
             led_->SetLevel(PcmRmsLevel01(decode_pcm_.data(), decode_pcm_.size()));
@@ -1444,6 +1516,13 @@ void App::FlushAudioPlayback() {
         std::lock_guard<std::mutex> lock(playback_mutex_);
         playback_queue_.clear();
         playback_generation_.fetch_add(1);
+    }
+    // Dropped audio can no longer be echoed, so its server timestamps are stale:
+    // without this the server would align its reference to a frame that is not
+    // playing (half-duplex never drains the queue while TTS plays).
+    {
+        std::lock_guard<std::mutex> lock(uplink_ts_mutex_);
+        uplink_ts_queue_.clear();
     }
     if (audio_) {
         audio_->FlushPlayback();
@@ -1498,6 +1577,10 @@ void App::HandleStartListening(ListeningMode mode) {
             render_queue_.clear();
         }
         aec_reset_pending_.store(true);
+        // Same speaker-drain guard as the tts:stop path: the mic keeps delivering
+        // samples recorded while the reply was still sounding, so hold the
+        // uplink briefly before the new utterance is streamed.
+        ArmTxResumeGuard();
     }
     // Wake/space over playing music: suspend it for the session. The Pause()
     // observer may move kMusic -> kListening; we record the suspension after so
@@ -1977,6 +2060,7 @@ void App::NetLoop() {
         // via POST /config at any moment).
         std::string server_url, token, device_id, client_id;
         int protocol_version = 1;
+        bool server_aec = false;
         {
             std::lock_guard<std::mutex> lock(config_mutex_);
             server_url = config_.server_url;
@@ -1984,7 +2068,16 @@ void App::NetLoop() {
             device_id = config_.device_id;
             client_id = config_.client_id;
             protocol_version = config_.protocol_version;
+            // Server-side AEC is engaged exactly when the device is NOT running
+            // its own echo canceller (WebRTC AEC3 via use_aec, or a backend
+            // front-end such as the ReSpeaker VEP). Upstream xiaozhi-esp32
+            // treats device AEC and server AEC as mutually exclusive; always
+            // declaring `features.aec=true` made the server run a second,
+            // mis-aligned AEC. This also tells the server to use the downlink
+            // timestamp the uplink now carries (see PopUplinkTimestamp).
+            server_aec = !(config_.use_aec || (audio_ && audio_->echo_cancelled()));
         }
+        protocol_->SetServerAec(server_aec);
         fprintf(stderr, "[app] connecting to %s...\n", server_url.c_str());
         if (protocol_->Connect(server_url, token, device_id, client_id, protocol_version)) {
             fprintf(stderr, "[app] connected\n");

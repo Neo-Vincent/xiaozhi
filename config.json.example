@@ -20,6 +20,7 @@
   "vad_threshold": 0.25,
   "kws_preroll_frames": 10,
   "aec_render_delay_ms": 670,
+  "tx_resume_guard_ms": 400,
   "ap_provision": true,
   "ap_provision_timeout": 600,
   "ap_ssid": "XiaozhiR1",

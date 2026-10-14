@@ -858,8 +858,17 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
    走同一 `aec_render_delay_ms` 对齐，若真机对齐不佳（唤醒仍失败）可退化为无条件喂 KWS。
 2. **自播抑制**: 设备自己播放 TTS（`kSpeaking`）时，状态页不上报 `vad_speaking`（设备知道自己
    在说话，麦克风听到的是自己）；麦克风电平表仍显示真实输入。
-3. **服务端 AEC**: `protocol_version=2` 时每个上行音频帧携带毫秒级时间戳，xiaozhi 服务器可据此做
-   二次 AEC。hello 消息中声明 `"features": {"aec": true}`。
+3. **服务端 AEC**: `protocol_version=2` 时每个上行音频帧携带**正在播放的下行 TTS 帧的服务端
+   时间戳**（`PopUplinkTimestamp()`，与 xiaozhi-esp32 的 timestamp 队列一致），服务器据此对齐
+   回声参考做二次 AEC。hello 中的 `features.aec` 只在**设备端 AEC 未运行**时声明（
+   `use_aec=false` 且后端未做 AEC），与上游「设备 AEC / 服务端 AEC 二选一」的语义一致——
+   避免服务端在设备已消回声时再叠一层（此前硬编码 `true`）。
+4. **播报尾巴抑制**: `tts:stop` / 唤醒打断时，扬声器已被切断，但采集回调里还排着「当时扬声器
+   还在响」时录到的采样（OpenSL 播放缓冲 + HAL + AudioFlinger 输入延迟）。这段时间
+   （`tx_resume_guard_ms`，默认 400ms）内**不上行麦克风**，避免服务器把设备的尾音当成用户说话。
+   期间 VAD/电平照常运行；**设备端 AEC 生效时（`use_aec` 或后端已消回声）跳过该保护**（尾巴本
+   就被消掉，避免多余地吞掉用户下一个字）；设为 0 关闭。不同采集后端延迟不同（`uni4mic` 比
+   AudioFlinger 短），尾巴仍漏就调大，回复后第一个字被吃掉就调小。
 
 ### OpenSL 通路重新校准（2026-08 实测）
 
@@ -930,6 +939,7 @@ tools/aec_calib/build.sh -a $ANDROID_NDK -b $ANDROID_BUILD_TOOLS -j $ANDROID_PLA
 - `aec_render_delay_ms`（回声路径延迟）和 `mic_gain`（麦克风增益）与具体设备相关：R1 实测
   670ms / +18dB，换设备后可用内置校准（`aec.calibrate` 或状态页按钮）重新测量延迟；增益需按
   WAV dump 电平手工调整（太小唤醒词 VAD 门控会饿死 KWS，建议人声峰值 -12~-18dBFS）。
+  `tx_resume_guard_ms`（播报尾巴抑制窗口，默认 400ms，`--tx-guard`）同理与采集后端相关。
 - **AEC 默认关闭**（`use_aec:false`）。开启本地 AEC3 时注意：近端人声可能被过度压制导致 ASR
   漏识别，且 AEC 会占用额外 CPU（空闲 ~12%）；R1 上的回声主要靠**自播抑制**（`kSpeaking` 时
   不上报 VAD）+ 服务端 AEC 兜底。

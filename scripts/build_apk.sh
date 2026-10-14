@@ -179,6 +179,7 @@ cat > "$ASSETS/config.json" << EOF
   "vad_threshold": 0.25,
   "kws_preroll_frames": 10,
   "aec_render_delay_ms": 670,
+  "tx_resume_guard_ms": 400,
   "capture_backend": "${CAPTURE_BACKEND}"
 }
 EOF

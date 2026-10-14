@@ -86,6 +86,19 @@ struct Config {
                                // + OpenSL queue + HAL), so the reference must be
                                // delayed by roughly that latency to align with
                                // the echo in the capture. Tuned for the R1.
+    int tx_resume_guard_ms = 400;  // After the speaker is cut (tts:stop / wake
+                               // interrupt) the capture callback keeps receiving
+                               // samples that were recorded while the speaker was
+                               // still sounding (OpenSL playback buffers + HAL +
+                               // AudioFlinger input latency). Uplinking resumes
+                               // only after this many ms so the server does not
+                               // receive that TTS/music tail as user speech.
+                               // Skipped when a device-side AEC is active (the
+                               // tail is cancelled anyway). 0 = disable. Raise
+                               // if the tail still leaks; lower if the first
+                               // word after a reply is lost. Latency differs per
+                               // capture backend (the uni4mic helper has a
+                               // shorter path than AudioFlinger).
     std::string dump_wav_path; // debug: write the (echo-cancelled) mic PCM to a
                                // 16k mono 16-bit WAV for sampling-quality checks
     std::string dump_raw_wav_path; // debug: write the RAW (pre-AEC) mic PCM to a
