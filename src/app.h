@@ -25,6 +25,8 @@
 #include "prompt.h"
 #include "protocol.h"
 #include "state_machine.h"
+#include "system_info.h"
+#include "timer.h"
 #include "wake_word.h"
 #include "mcp/mcp_server.h"
 #include "mcp/media_player.h"
@@ -106,6 +108,10 @@ public:
     // End the current conversation session (called by the server's session.end
     // MCP tool). Decides whether the music interrupted by the wake resumes.
     void EndConversation();
+
+    // Interrupt the assistant's current reply (self.session.stop_speaking):
+    // abort the TTS and return to listening within the same session.
+    void StopSpeaking();
 
     // Send a text message to the server (chat). Returns false if not connected.
     bool SendChatText(const std::string& text);
@@ -218,9 +224,10 @@ private:
     void WatchdogLoop();
     void KeyboardLoop();
     void OnMediaState(IMediaPlayer::PlayerState ps);
-    // A device-side wake prompt finished playing (or was skipped). Starts the
-    // deferred session start (idle/music wake).
-    void HandlePromptDone();
+    // A device-side prompt finished playing (or was skipped). Starts the
+    // deferred session start (idle/music wake); for the "alarm" slot it resumes
+    // the music an alarm paused.
+    void HandlePromptDone(const std::string& slot);
     // Fired on natural track end (decode thread): notify the server
     // (music.finished) so it can decide the next track / continue talking.
     void OnTrackEnded();
@@ -239,6 +246,21 @@ private:
     // playback volume (CLI/host, where there is no AudioManager context).
     int CurrentVolume() const;
     void SetCurrentVolume(int vol);
+
+    // Mute: remembers the pre-mute volume and restores it on unmute. Setting a
+    // non-zero volume implicitly unmutes (volume keys / web slider).
+    bool Muted() const { return muted_.load(); }
+    void SetMuted(bool muted);
+
+    // Aggregate JSON for the self.get_device_status / self.get_system_info tools.
+    std::string DeviceStatusJson();
+    std::string SystemInfoJson();
+
+    // Event-loop: ring due timers (self.timer.*), notify the server and play a
+    // device-side alarm prompt.
+    void HandleTimerFired(const TimerInfo& t);
+    // Persist the current timers into config and the config file (guarded).
+    void PersistTimers();
 
     // True when running on the event-loop thread. Media / protocol callbacks
     // that fire on this thread are handled inline (preserving the synchronous
@@ -334,6 +356,22 @@ private:
     // System-volume controller: Android APK -> AudioManager MUSIC stream (real
     // speaker volume); host/CLI -> stub (engine falls back to software volume).
     std::unique_ptr<IVolumeController> volume_;
+    // Device-side timers/alarms (self.timer.*); created in the ctor from the
+    // persisted config and polled by the event loop.
+    std::unique_ptr<TimerScheduler> timer_;
+    // System monitor for self.get_system_info / self.get_device_status (a
+    // separate instance from the HTTP status page's so the CPU deltas are not
+    // mixed between callers). Guarded: get_device_status runs on the async
+    // worker while get_system_info can run on the event loop.
+    SystemMonitor sys_monitor_;
+    std::mutex sys_monitor_mutex_;
+    // Playback mute state (event-loop / HTTP / MCP accessed -> atomic). The
+    // pre-mute volume is remembered for unmute.
+    std::atomic<bool> muted_{false};
+    std::atomic<int> mute_saved_volume_{50};
+    // Event-loop owned: whether music was paused for an alarm chime (resumed
+    // when the prompt finishes).
+    bool alarm_paused_music_ = false;
     // Rolling log fed by state transitions + protocol traffic, served by the
     // web UI at /log (see log_store.h).
     std::unique_ptr<LogStore> log_store_;

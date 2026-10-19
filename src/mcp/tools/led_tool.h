@@ -8,9 +8,10 @@
 
 namespace xzcli {
 
-// Registers the led.* MCP tools on a McpServer. The LED controller is injected
-// (dependency injection) so the MCP module stays decoupled from the core. The
-// tools let the assistant turn the LED feature on/off and query its status.
+// Registers the self.led.* MCP tools on a McpServer. The LED controller is
+// injected (dependency injection) so the MCP module stays decoupled from the
+// core. Tools: enable/disable, read status, and manual color / brightness /
+// mode (auto|manual|off).
 class LedTools {
 public:
     // led is borrowed; must outlive the server that holds these tools.
@@ -20,9 +21,6 @@ public:
     void Register(McpServer& server);
 
 private:
-    McpTool* MakeEnableTool(bool enable);
-    McpTool* MakeStatusTool();
-
     ILedController* led_;
     std::function<LedScene()> scene_of_;
 };

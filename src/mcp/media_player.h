@@ -59,6 +59,10 @@ public:
     virtual PlayerState State() const = 0;
     virtual std::string CurrentUrl() const = 0;
 
+    // Approximate playback position in ms (0 when idle). A live HTTP MP3 stream
+    // has no known total duration, so only the position is reported.
+    virtual int PositionMs() const = 0;
+
     // True while a track is being fetched/decoded (i.e. not idle).
     virtual bool Active() const = 0;
 };

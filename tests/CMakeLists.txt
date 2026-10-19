@@ -45,10 +45,17 @@ target_include_directories(log_store_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 add_test(NAME log_store_test COMMAND log_store_test)
 
-# MCP server + music tools test.
+# MCP server + tools test.
 add_executable(mcp_test mcp_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/mcp_server.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/tools/music_tool.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/tools/volume_tool.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/tools/led_tool.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/tools/device_tool.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/tools/session_tool.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/tools/wifi_tool.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/mcp/tools/timer_tool.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/timer.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON/cJSON.c)
 target_include_directories(mcp_test PRIVATE
@@ -56,6 +63,16 @@ target_include_directories(mcp_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON)
 add_test(NAME mcp_test COMMAND mcp_test)
+
+# TimerScheduler (self.timer.* backing store).
+add_executable(timer_test timer_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/timer.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON/cJSON.c)
+target_include_directories(timer_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cJSON)
+add_test(NAME timer_test COMMAND timer_test)
 
 # Music player test (needs minimp3).
 find_path(MINIMP3_TEST_INCLUDE_DIR minimp3.h

@@ -109,6 +109,21 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsString(v)) cfg.wifi_ssid = v->valuestring;
     v = cJSON_GetObjectItem(root, "wifi_password");
     if (cJSON_IsString(v)) cfg.wifi_password = v->valuestring;
+    v = cJSON_GetObjectItem(root, "timers");
+    if (cJSON_IsArray(v)) {
+        const cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, v) {
+            if (!cJSON_IsObject(item)) continue;
+            PersistedTimer t;
+            const cJSON* d = cJSON_GetObjectItem(item, "daily");
+            if (cJSON_IsBool(d)) t.daily = cJSON_IsTrue(d);
+            const cJSON* f = cJSON_GetObjectItem(item, "fire_at_ms");
+            if (cJSON_IsNumber(f)) t.fire_at_ms = static_cast<long long>(f->valuedouble);
+            const cJSON* l = cJSON_GetObjectItem(item, "label");
+            if (cJSON_IsString(l)) t.label = l->valuestring;
+            cfg.timers.push_back(t);
+        }
+    }
     cJSON_Delete(root);
     return true;
 }
@@ -151,6 +166,15 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddStringToObject(root, "ap_ssid", cfg.ap_ssid.c_str());
     cJSON_AddStringToObject(root, "wifi_ssid", cfg.wifi_ssid.c_str());
     cJSON_AddStringToObject(root, "wifi_password", cfg.wifi_password.c_str());
+    cJSON* timers = cJSON_CreateArray();
+    for (const auto& t : cfg.timers) {
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddBoolToObject(item, "daily", t.daily);
+        cJSON_AddNumberToObject(item, "fire_at_ms", static_cast<double>(t.fire_at_ms));
+        cJSON_AddStringToObject(item, "label", t.label.c_str());
+        cJSON_AddItemToArray(timers, item);
+    }
+    cJSON_AddItemToObject(root, "timers", timers);
     char* str = cJSON_Print(root);
     bool ok = false;
     if (str != nullptr) {

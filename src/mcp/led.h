@@ -64,6 +64,13 @@ public:
     // Return to automatic (state-driven) behavior.
     virtual bool SetAuto() = 0;
 
+    // Current manual-mode parameters (used to change just the color or just the
+    // brightness while preserving the other). Valid in auto mode too: they hold
+    // the last manual values. Thread-safe.
+    virtual uint32_t ManualRgb() const = 0;
+    virtual int ManualBrightness() const = 0;
+    virtual bool Auto() const = 0;
+
     // Current LED state as a JSON object for /api/led:
     //   {"available":true,"enabled":true,"mode":"auto","scene":"idle",
     //    "color":"FFB878","brightness":5}

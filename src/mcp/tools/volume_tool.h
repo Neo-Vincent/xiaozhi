@@ -1,30 +1,38 @@
 #ifndef XIAOZHI_CLI_VOLUME_TOOL_H
 #define XIAOZHI_CLI_VOLUME_TOOL_H
 
-#include "audio_io.h"
+#include <functional>
+
 #include "mcp/mcp_server.h"
-#include "volume.h"
 
 namespace xzcli {
 
-// Registers the volume.* MCP tools on a McpServer. The volume backends are
-// injected (dependency injection) so the MCP module stays decoupled from the
-// core. When a system-volume controller is available (Android APK) it drives
-// the actual system volume; otherwise it falls back to the AudioIO software
-// playback volume. Both are measured in percent (0-100).
+// Registers the self.audio_speaker.* MCP tools on a McpServer. The volume
+// backend is injected via callbacks (dependency injection) so the MCP module
+// stays decoupled from the core: the app wires them to the effective playback
+// volume (Android system volume on the APK, AudioIO software volume on the
+// host) and its own mute bookkeeping. Both are measured in percent (0-100).
 class VolumeTools {
 public:
-    // sys_volume and audio are borrowed; must outlive the server.
-    VolumeTools(IVolumeController* sys_volume, AudioIO* audio);
+    using IntGetter = std::function<int()>;
+    using IntSetter = std::function<void(int)>;
+    using BoolGetter = std::function<bool()>;
+    using BoolSetter = std::function<void(bool)>;
+
+    VolumeTools(IntGetter get_volume, IntSetter set_volume, BoolGetter get_mute,
+                BoolSetter set_mute)
+        : get_volume_(std::move(get_volume)),
+          set_volume_(std::move(set_volume)),
+          get_mute_(std::move(get_mute)),
+          set_mute_(std::move(set_mute)) {}
 
     void Register(McpServer& server);
 
 private:
-    McpTool* MakeSetTool();
-    McpTool* MakeGetTool();
-
-    IVolumeController* sys_volume_;
-    AudioIO* audio_;
+    IntGetter get_volume_;
+    IntSetter set_volume_;
+    BoolGetter get_mute_;
+    BoolSetter set_mute_;
 };
 
 }  // namespace xzcli

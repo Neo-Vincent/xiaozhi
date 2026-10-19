@@ -1,5 +1,8 @@
 #include "mcp_server.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <sstream>
 
 #include "log.h"
@@ -11,11 +14,95 @@ namespace xzcli {
 // ---------------------------------------------------------------------------
 void McpTool::AddParam(const std::string& name, const std::string& type,
                        const std::string& desc, bool required) {
+    Param p;
+    p.type = type;
+    p.desc = desc;
+    p.required = required;
     param_names_.push_back(name);
-    params_.push_back({type, desc, required});
+    params_.push_back(std::move(p));
     if (required) {
         required_.push_back(name);
     }
+}
+
+void McpTool::AddIntParam(const std::string& name, const std::string& desc, int min,
+                          int max, bool required) {
+    Param p;
+    p.type = "integer";
+    p.desc = desc;
+    p.required = required;
+    p.has_min = true;
+    p.min = min;
+    p.has_max = true;
+    p.max = max;
+    param_names_.push_back(name);
+    params_.push_back(std::move(p));
+    if (required) {
+        required_.push_back(name);
+    }
+}
+
+void McpTool::AddBoolParam(const std::string& name, const std::string& desc,
+                           bool required) {
+    AddParam(name, "boolean", desc, required);
+}
+
+void McpTool::AddEnumParam(const std::string& name, const std::string& desc,
+                           std::vector<std::string> values, bool required) {
+    Param p;
+    p.type = "string";
+    p.desc = desc;
+    p.required = required;
+    p.is_enum = true;
+    p.enum_values = std::move(values);
+    param_names_.push_back(name);
+    params_.push_back(std::move(p));
+    if (required) {
+        required_.push_back(name);
+    }
+}
+
+std::string McpTool::Validate(const std::map<std::string, McpArg>& args) const {
+    for (size_t i = 0; i < params_.size(); i++) {
+        const Param& p = params_[i];
+        const std::string& name = param_names_[i];
+        auto it = args.find(name);
+        if (it == args.end()) {
+            if (p.required) {
+                return "missing required argument: " + name;
+            }
+            continue;
+        }
+        const McpArg& a = it->second;
+        if (p.type == "string") {
+            if (!a.is_string) {
+                return "invalid type for argument " + name + ": expected string";
+            }
+            if (p.is_enum &&
+                std::find(p.enum_values.begin(), p.enum_values.end(), a.str) ==
+                    p.enum_values.end()) {
+                return "invalid value for argument " + name + ": expected one of the enum";
+            }
+        } else if (p.type == "boolean") {
+            if (!a.is_bool) {
+                return "invalid type for argument " + name + ": expected boolean";
+            }
+        } else if (p.type == "integer" || p.type == "number") {
+            if (!a.is_number) {
+                return "invalid type for argument " + name + ": expected number";
+            }
+            if (p.type == "integer" && a.num != std::floor(a.num)) {
+                return "invalid type for argument " + name + ": expected integer";
+            }
+            if (p.has_min && a.num < p.min) {
+                return "argument " + name + " below minimum " + std::to_string(p.min);
+            }
+            if (p.has_max && a.num > p.max) {
+                return "argument " + name + " above maximum " + std::to_string(p.max);
+            }
+        }
+    }
+    return "";
 }
 
 std::string McpTool::ToJson() const {
@@ -30,6 +117,19 @@ std::string McpTool::ToJson() const {
         cJSON* p = cJSON_CreateObject();
         cJSON_AddStringToObject(p, "type", params_[i].type.c_str());
         cJSON_AddStringToObject(p, "description", params_[i].desc.c_str());
+        if (params_[i].is_enum) {
+            cJSON* en = cJSON_CreateArray();
+            for (const auto& v : params_[i].enum_values) {
+                cJSON_AddItemToArray(en, cJSON_CreateString(v.c_str()));
+            }
+            cJSON_AddItemToObject(p, "enum", en);
+        }
+        if (params_[i].has_min) {
+            cJSON_AddNumberToObject(p, "minimum", params_[i].min);
+        }
+        if (params_[i].has_max) {
+            cJSON_AddNumberToObject(p, "maximum", params_[i].max);
+        }
         cJSON_AddItemToObject(props, param_names_[i].c_str(), p);
     }
     cJSON_AddItemToObject(schema, "properties", props);
@@ -56,19 +156,43 @@ void McpServer::RegisterTool(McpTool* tool) {
     tools_.emplace_back(tool);
 }
 
-std::string McpServer::BuildToolsList() const {
-    cJSON* arr = cJSON_CreateArray();
+std::string McpServer::BuildToolsList(const std::string& cursor, bool with_user_tools,
+                                      std::string* next_cursor) const {
+    // Cap a page at 8 KB like xiaozhi-esp32's GetToolsList, so a client that
+    // follows the upstream pagination contract is not handed an oversized page.
+    const size_t kMaxPayload = 8000;
+    std::string json = "[";
+    bool found_cursor = cursor.empty();
+    bool first = true;
     for (const auto& t : tools_) {
-        cJSON* item = cJSON_Parse(t->ToJson().c_str());
-        if (item) {
-            cJSON_AddItemToArray(arr, item);
+        if (!found_cursor) {
+            if (t->name() == cursor) {
+                found_cursor = true;  // include this tool (cursor = first of page)
+            } else {
+                continue;
+            }
         }
+        if (!with_user_tools && t->user_only()) {
+            continue;
+        }
+        std::string item = t->ToJson();
+        if (!first && json.size() + item.size() + 1 > kMaxPayload) {
+            if (next_cursor) {
+                *next_cursor = t->name();
+            }
+            break;
+        }
+        if (!first) {
+            json += ",";
+        }
+        json += item;
+        first = false;
     }
-    char* str = cJSON_PrintUnformatted(arr);
-    std::string out = str ? str : "[]";
-    if (str) cJSON_free(str);
-    cJSON_Delete(arr);
-    return out;
+    json += "]";
+    if (next_cursor && first) {
+        next_cursor->clear();
+    }
+    return json;
 }
 
 void McpServer::SendJson(int id, const cJSON* result_obj, const cJSON* error_obj) {
@@ -105,9 +229,9 @@ void McpServer::SendResult(int id, const McpResult& result) {
     cJSON_Delete(res);
 }
 
-void McpServer::SendError(int id, const std::string& message) {
+void McpServer::SendError(int id, int code, const std::string& message) {
     cJSON* err = cJSON_CreateObject();
-    cJSON_AddNumberToObject(err, "code", -32000);
+    cJSON_AddNumberToObject(err, "code", code);
     cJSON_AddStringToObject(err, "message", message.c_str());
     SendJson(id, nullptr, err);
     cJSON_Delete(err);
@@ -121,8 +245,14 @@ void McpServer::HandleInitialize(const cJSON* payload) {
     cJSON* res = cJSON_CreateObject();
     cJSON_AddStringToObject(res, "protocolVersion", "2024-11-05");
     cJSON* caps = cJSON_CreateObject();
-    cJSON_AddBoolToObject(caps, "tools", true);
+    // capabilities.tools is an object (may carry "listChanged"); {} matches the
+    // spec / xiaozhi-esp32 (a bare `true` is not spec-shaped).
+    cJSON_AddItemToObject(caps, "tools", cJSON_CreateObject());
     cJSON_AddItemToObject(res, "capabilities", caps);
+    cJSON* info = cJSON_CreateObject();
+    cJSON_AddStringToObject(info, "name", server_name_.c_str());
+    cJSON_AddStringToObject(info, "version", server_version_.c_str());
+    cJSON_AddItemToObject(res, "serverInfo", info);
     SendJson(id->valueint, res, nullptr);
     cJSON_Delete(res);
 }
@@ -132,9 +262,27 @@ void McpServer::HandleToolsList(const cJSON* payload) {
     if (id == nullptr || !cJSON_IsNumber(id)) {
         return;
     }
+    std::string cursor;
+    bool with_user_tools = false;
+    const cJSON* params = cJSON_GetObjectItem(payload, "params");
+    if (cJSON_IsObject(params)) {
+        const cJSON* c = cJSON_GetObjectItem(params, "cursor");
+        if (cJSON_IsString(c)) {
+            cursor = c->valuestring;
+        }
+        const cJSON* w = cJSON_GetObjectItem(params, "withUserTools");
+        if (cJSON_IsBool(w)) {
+            with_user_tools = cJSON_IsTrue(w);
+        }
+    }
+    std::string next;
+    std::string arr = BuildToolsList(cursor, with_user_tools, &next);
     cJSON* res = cJSON_CreateObject();
-    cJSON* tools = cJSON_Parse(BuildToolsList().c_str());
+    cJSON* tools = cJSON_Parse(arr.c_str());
     cJSON_AddItemToObject(res, "tools", tools ? tools : cJSON_CreateArray());
+    if (!next.empty()) {
+        cJSON_AddStringToObject(res, "nextCursor", next.c_str());
+    }
     SendJson(id->valueint, res, nullptr);
     cJSON_Delete(res);
 }
@@ -212,7 +360,7 @@ void McpServer::HandleToolsCall(const cJSON* payload) {
     const cJSON* params = cJSON_GetObjectItem(payload, "params");
     const cJSON* name = params ? cJSON_GetObjectItem(params, "name") : nullptr;
     if (name == nullptr || !cJSON_IsString(name)) {
-        SendError(id->valueint, "missing tool name");
+        SendError(id->valueint, -32602, "missing tool name");
         return;
     }
 
@@ -224,7 +372,7 @@ void McpServer::HandleToolsCall(const cJSON* payload) {
         }
     }
     if (tool == nullptr) {
-        SendError(id->valueint, "unknown tool: " + std::string(name->valuestring));
+        SendError(id->valueint, -32602, "unknown tool: " + std::string(name->valuestring));
         return;
     }
 
@@ -240,12 +388,9 @@ void McpServer::HandleToolsCall(const cJSON* payload) {
             } else if (cJSON_IsNumber(a)) {
                 arg.is_number = true;
                 arg.num = a->valuedouble;
-            } else if (cJSON_IsTrue(a)) {
-                arg.is_string = true;
-                arg.str = "true";
-            } else if (cJSON_IsFalse(a)) {
-                arg.is_string = true;
-                arg.str = "false";
+            } else if (cJSON_IsBool(a)) {
+                arg.is_bool = true;
+                arg.boolean = cJSON_IsTrue(a);
             } else {
                 // Nested object/array: serialize compactly.
                 char* s = cJSON_PrintUnformatted(a);
@@ -256,6 +401,13 @@ void McpServer::HandleToolsCall(const cJSON* payload) {
             args[a->string] = arg;
             a = a->next;
         }
+    }
+
+    // Schema validation (missing / wrong type / out of range / bad enum).
+    std::string verr = tool->Validate(args);
+    if (!verr.empty()) {
+        SendError(id->valueint, -32602, verr);
+        return;
     }
 
     if (tool->async()) {
@@ -275,6 +427,10 @@ void McpServer::HandleMessage(const cJSON* payload) {
     if (payload == nullptr) {
         return;
     }
+    const cJSON* jr = cJSON_GetObjectItem(payload, "jsonrpc");
+    if (jr != nullptr && (!cJSON_IsString(jr) || std::strcmp(jr->valuestring, "2.0") != 0)) {
+        return;  // not JSON-RPC 2.0
+    }
     const cJSON* method = cJSON_GetObjectItem(payload, "method");
     if (method == nullptr || !cJSON_IsString(method)) {
         // Notifications have no id; ignore non-method frames.
@@ -292,7 +448,7 @@ void McpServer::HandleMessage(const cJSON* payload) {
     } else {
         const cJSON* id = cJSON_GetObjectItem(payload, "id");
         if (cJSON_IsNumber(id)) {
-            SendError(id->valueint, "method not supported: " + m);
+            SendError(id->valueint, -32601, "method not supported: " + m);
         }
     }
 }

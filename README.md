@@ -18,7 +18,7 @@ C++ 命令行客户端。使用自研的最小 RFC6455 WebSocket 客户端、Opu
   服务端 AEC。**默认关闭**（`use_aec:false`）：本地 AEC3 在部分设备上会把近端人声一起压制，
   需要时可显式开启。**已针对 OpenSL ES 通路重新校准**：渲染参考延迟缓冲对齐回声路径
   （`aec_render_delay_ms`，实测 R1 约 670ms）、渲染参考按扬声器音量缩放、渲染/采集在
-  单线程串行调用（详见「回声抑制说明」）。内置**一键校准**（MCP `aec.calibrate` + 状态页按钮），
+  单线程串行调用（详见「回声抑制说明」）。内置**一键校准**（MCP `self.aec.calibrate` + 状态页按钮），
   换设备可重新测量并自动写回配置。
 - **麦克风增益**: 软件固定增益（`mic_gain`，R1 实测 **+18dB**）。R1 4 麦阵列经 OpenSL 采集的信号
   比正常语音低约 20-28dB，若不放大则服务器 ASR 识别质量很差、且 VAD 门控会饿死唤醒词 KWS；
@@ -38,7 +38,7 @@ C++ 命令行客户端。使用自研的最小 RFC6455 WebSocket 客户端、Opu
 - **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。**R1 的 OK 键也是唤醒键**
   （App 前台焦点时按下 OK = 一次唤醒，与唤醒词走同一分派：未连接播「网络未连接」反馈、已连接
   idle/music 播「在的」后进会话、播报中直接打断）。**音量键控制播放音量**：音量加减键每按
-  一次调整 **5%**（按住连续调整，范围 0-100，与网页滑块 / `volume.*` MCP 工具是同一份音量）。
+  一次调整 **5%**（按住连续调整，范围 0-100，与网页滑块 / `self.audio_speaker.*` MCP 工具是同一份音量）。
   **APK 下该音量就是 Android 系统音量**（AudioManager MUSIC 流，实际扬声器音量）；CLI/host
   无 Java 上下文时回退为设备内软件音量。**唤醒优先级最高**：除
   `kListening`（麦克风已直连服务器）外，其余状态都可唤醒并打断当前任务——`kSpeaking`
@@ -325,7 +325,7 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 | 音频采集 | ✅ 4 麦阵列 48kHz 采集 → 重采样 16k → Opus 编码 → 网络上传 |
 | 麦克风增益 | ✅ 原始采集峰值约 -28dBFS，`mic_gain=+18dB` 后约 -12dBFS，ASR 由乱码变为完整识别 |
 | AEC3 回声抑制 | ✅ 针对 OpenSL 通路重新校准：回声路径延迟实测 ~670ms，渲染参考延迟对齐 + 音量匹配 + 单线程串行调用（修复 AEC 导致麦克风录音断断续续的问题）；扬声器 440Hz 回波实测 **ERLE = 28.6 dB** |
-| AEC 一键校准 | ✅ 内置校准（MCP `aec.calibrate` / HTTP 按钮）实测 611ms 并自动写回配置 |
+| AEC 一键校准 | ✅ 内置校准（MCP `self.aec.calibrate` / HTTP 按钮）实测 611ms 并自动写回配置 |
 | 唤醒词 | ✅ MNN 模型在 R1 上加载并运行 |
 | 音频播放 | ✅ AK7755 扬声器输出，麦克风可拾取（回声路径确认） |
 | 4 麦波束成形采集（可选） | ✅ `capture_backend:"uni4mic"`：出厂 HAL 走 `use_4mic=0` 不用 4 麦算法；改用 root helper 直开 card1 + 云知声 4 麦前端（`unpack_es_v2` → 波束/降噪）→ 16k 单声道经本地 TCP 给 app，连不上自动回退 OpenSL。详见 [`docs/r1-builtin-aec-and-mic-reuse.md`](docs/r1-builtin-aec-and-mic-reuse.md) 与 [`r1-deploy/uni4mic/`](r1-deploy/uni4mic/README.md) |
@@ -475,33 +475,79 @@ MCP 框架独立成模块，与 xiaozhi 核心解耦（依赖注入）：
 
 ```
 src/mcp/
-  mcp_server.{h,cc}       JSON-RPC 2.0 框架（tools/list、tools/call、结果/错误）
+  mcp_server.{h,cc}       JSON-RPC 2.0 框架（initialize、tools/list 分页、
+                          tools/call、schema 校验、user-only、结果/错误）
   media_player.{h,cc}     IMediaPlayer 接口（注入给 MCP 工具）
-  media_player_impl.{h,cc} minimp3 MP3 流式解码 + 环形缓冲
+  media_player_impl.{h,cc} minimp3 MP3 流式解码 + 环形缓冲（含播放进度）
   http_stream.{h,cc}      HTTP GET 流（支持 302 重定向、分段读取）
   led.{h,cc}              ILedController 接口 + sysfs 实现（呼吸线程、状态/电平驱动）
   tools/
-    music_tool.{h,cc}     music.* 工具集
-    volume_tool.{h,cc}    volume.* 工具集（音响音量）
-    aec_tool.{h,cc}       aec.calibrate（回声延迟校准）
-    led_tool.{h,cc}       led.enable / led.disable / led.status（灯光总开关）
-    bluetooth_tool.{h,cc} bt.* 工具集
+    tool_args.h           参数读取小工具（ArgStr/ArgInt/ArgBool）
+    music_tool.{h,cc}     self.music.* 工具集
+    volume_tool.{h,cc}    self.audio_speaker.* 工具集（音量/静音）
+    aec_tool.{h,cc}       self.aec.calibrate（回声延迟校准，user-only）
+    led_tool.{h,cc}       self.led.*（开关/状态/颜色/亮度/模式）
+    bluetooth_tool.{h,cc} self.bluetooth.* 工具集（pair/unpair 为 user-only）
+    wifi_tool.{h,cc}      self.wifi.get_status
+    device_tool.{h,cc}    self.get_device_status / self.get_system_info
+    session_tool.{h,cc}   self.session.end / self.session.stop_speaking
+    timer_tool.{h,cc}     self.timer.*（定时器/闹钟）
 ```
+
+### 工具命名与分层
+
+遵循 xiaozhi 生态约定：**`self.<子系统>.<动作>`**，读取类用 `get_`（如
+`self.get_device_status`、`self.audio_speaker.set_volume`、`self.led.get_status`）。
+
+- **user-only 工具**（`McpTool::SetUserOnly`）默认对 AI 隐藏，仅在 `tools/list`
+  传 `params.withUserTools=true` 时列出，供配套 App/用户直接触发，避免 AI 被
+  提示注入而自主调用：`self.aec.calibrate`、`self.bluetooth.pair` /
+  `self.bluetooth.unpair`。
+- **schema 校验**：`AddIntParam`/`AddEnumParam`/`AddBoolParam` 会把
+  `minimum`/`maximum`/`enum` 写进 inputSchema，并在 `tools/call` 时校验，
+  非法参数返回 JSON-RPC `-32602`。
+- `initialize` 返回 `serverInfo`（`xiaozhi-cli` + 固件版本）；`tools/list`
+  支持 `cursor`/`nextCursor` 分页（单页上限 8 KB，对齐上游）。
+
+### 工具总览
+
+| 子系统 | 工具 | 说明 |
+|--------|------|------|
+| 设备 | `self.get_device_status` | 聚合实时状态（音量/静音、音乐、灯光、蓝牙、WiFi、系统负载、固件） |
+| 设备 | `self.get_system_info` | 型号、固件版本、设备 ID、uptime、内存/CPU |
+| 音量 | `self.audio_speaker.set_volume` / `get_volume` | 设置/查询音量 0-100 |
+| 音量 | `self.audio_speaker.adjust_volume` | 相对增减（"大声点/小声点"） |
+| 音量 | `self.audio_speaker.set_mute` / `get_mute` | 静音/取消（记住静音前音量） |
+| 音乐 | `self.music.play/pause/resume/stop` | 播放控制 |
+| 音乐 | `self.music.get_status` | state/url/position_ms |
+| 灯光 | `self.led.set_enabled` / `get_status` | 开关、状态 |
+| 灯光 | `self.led.set_color` / `set_brightness` / `set_mode` | 颜色 RRGGBB、亮度、模式 auto/manual/off |
+| 蓝牙 | `self.bluetooth.get_status` / `set_enabled` | 状态、开关 |
+| 蓝牙 | `self.bluetooth.set_discoverable` / `scan` | 可发现、扫描 |
+| 蓝牙 | `self.bluetooth.disconnect` | 断开连接 |
+| 蓝牙 | `self.bluetooth.pair` / `unpair` *(user-only)* | 配对/解除配对 |
+| WiFi | `self.wifi.get_status` | 连接状态/SSID/IP/配网热点 |
+| 定时 | `self.timer.set_timer` | 倒计时（"X 分钟后提醒我"） |
+| 定时 | `self.timer.set_alarm` | 闹钟 "HH:MM"，可 `daily` 每天重复 |
+| 定时 | `self.timer.list` / `cancel` / `cancel_all` | 查询/取消 |
+| 会话 | `self.session.end` | 结束会话（用户说再见） |
+| 会话 | `self.session.stop_speaking` | 打断播报（"别说了/停一下"） |
+| 校准 | `self.aec.calibrate` *(user-only)* | AEC 回声延迟校准 |
 
 ### 音乐工具
 
 | 工具 | 说明 |
 |------|------|
-| `music.play(url)` | 播放 mp3 URL（HTTP 拉流，minimp3 解码）；**同步打开流**，失败向服务器返回错误 |
-| `music.pause` / `music.resume` | 暂停 / 继续 |
-| `music.stop` | 停止并清空缓冲 |
-| `music.get_status` | 返回 state/url |
+| `self.music.play(url)` | 播放 mp3 URL（HTTP 拉流，minimp3 解码）；**同步打开流**，失败向服务器返回错误 |
+| `self.music.pause` / `self.music.resume` | 暂停 / 继续 |
+| `self.music.stop` | 停止并清空缓冲 |
+| `self.music.get_status` | 返回 state/url/position_ms（position_ms 为估算播放进度） |
 
 特性：
 - **TTS/音乐互斥**（R1 单扬声器）：`tts:start` 暂停正在播放的音乐，`tts:stop` 恢复；服务器保证
-  TTS 先于 MCP 音乐指令，故 `music.play` 到达时通常已回 `kListening`，不会与播报重叠
-- **音乐是会话内状态**：`music.play` 结束当前聆听进入 `kMusic`；歌曲自然播完发 `music.finished`
-  并回到 `kListening` 等待服务器；`music.stop/pause` 同样回 `kListening`
+  TTS 先于 MCP 音乐指令，故 `self.music.play` 到达时通常已回 `kListening`，不会与播报重叠
+- **音乐是会话内状态**：`self.music.play` 结束当前聆听进入 `kMusic`；歌曲自然播完发 `music.finished`
+  并回到 `kListening` 等待服务器；`self.music.stop/pause` 同样回 `kListening`
 - **音乐期唤醒（临时打断）**：音乐播放时说「你好小智」→ 暂停当前歌进入聆听（记 `music_suspended_`）；
   若 **5s 无说话**（本地 Silero VAD 判决，见下）则自动结束会话、**无条件恢复被打断的歌**
   （`kMusicInterruptSilenceMs`，不依赖服务器 TTS 规则）；若 5s 内说话则走正常连续会话流程。
@@ -509,7 +555,7 @@ src/mcp/
   （音乐期低 CPU）。AEC 关闭时设备在音乐期对 KWS **无条件喂帧**保证能唤醒，代价是音乐期
   CPU 明显升高（见「唤醒词 KWS CPU 优化」）。5s 静音检测在聆听态运行本地 VAD（音乐已暂停，
   麦克风干净，与 AEC 无关）。
-- **音量统一控制**：播放器不做内部音量缩放，音量统一由 `volume.*` 工具控制
+- **音量统一控制**：播放器不做内部音量缩放，音量统一由 `self.audio_speaker.*` 工具控制
   （APK → Android 系统音量 AudioManager MUSIC 流；CLI/host → AudioIO 软件音量），
   作用于 TTS/音乐等所有播放通路
 - **依赖注入**：MCP 工具通过 `IMediaPlayer` 接口访问播放器，MCP 模块不触碰核心实现
@@ -554,7 +600,7 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
 
 - **会话**：唤醒（或空格）→ `listen:start realtime` 连续流式会话。`tts:stop` **回到 kListening
   继续对话**，不结束会话。会话结束只由三件事决定：
-  1. 服务器调用 MCP **`session.end`**（用户说再见/拜拜）；
+  1. 服务器调用 MCP **`self.session.end`**（用户说再见/拜拜）；
   2. **120 s 无服务器数据**（对齐 ESP32 `Protocol::IsTimeout`；仅 kListening/kSpeaking 生效，
      kMusic 播放中不触发）；
   3. 断线。
@@ -562,7 +608,7 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
   服务器挂死（如音乐搜索流程卡住），直接结束会话回 idle（唤醒打断的音乐一并恢复），不再死等
   120 s 超时。正常 TTS 音频连续下发，不会触发。
 - **音乐规则**：唤醒打断正在播的音乐（暂停并记 `music_suspended_`）；会话结束时若**没有 TTS**
-  （假唤醒/静默）则恢复音乐，否则保持暂停（"有 TTS 则停止播放"）。会话中 `music.play` 播放的新歌
+  （假唤醒/静默）则恢复音乐，否则保持暂停（"有 TTS 则停止播放"）。会话中 `self.music.play` 播放的新歌
   由服务器 MCP 管理。
 - 已移除 `--vad-trigger` / `--always-stream`（原为调试用的非连续模式，统一为唤醒 → 连续会话）。
 
@@ -570,15 +616,16 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
 
 服务器与设备之间新增两个 MCP 端点，用于「会话结束」和「音乐播完」的协作。**需要服务器配合实现**。
 
-**1. `session.end`（服务器 → 设备工具）**
+**1. `self.session.end`（服务器 → 设备工具）**
 
 用户明确说再见/拜拜时，服务器调用该工具结束对话会话，设备回到待机（并按音乐规则决定是否恢复
-被打断的音乐）。调用格式（走标准 `tools/call`）：
+被打断的音乐）。若用户在助手播报中说"别说了/停一下"，服务器可调用 `self.session.stop_speaking`
+打断当前播报并回到聆听（不结束会话）。调用格式（走标准 `tools/call`）：
 
 ```json
 {"type":"mcp","payload":{
   "jsonrpc":"2.0","method":"tools/call","id":1,
-  "params":{"name":"session.end","arguments":{}}
+  "params":{"name":"self.session.end","arguments":{}}
 }}
 ```
 
@@ -595,7 +642,7 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
 
 **2. `music.finished`（设备 → 服务器通知）**
 
-歌曲**自然播完**时设备主动通知服务器，由服务器决定：播放下一首（再发 `music.play`）、继续对话
+歌曲**自然播完**时设备主动通知服务器，由服务器决定：播放下一首（再发 `self.music.play`）、继续对话
 （发 TTS），或无动作（保持，随后 120 s 超时收尾）：
 
 ```json
@@ -605,7 +652,7 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
 }}
 ```
 
-服务器若希望设备端报错更及时：`music.play` 打开流失败时，设备在 `tools/call` 的结果里返回
+服务器若希望设备端报错更及时：`self.music.play` 打开流失败时，设备在 `tools/call` 的结果里返回
 `{"isError":true,"content":[...]}`，服务器可据此回复用户「播放失败」。
 
 **3. `music.playing`（设备 → 服务器心跳）**
@@ -623,6 +670,27 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
 > **服务器必须配合**：在收到设备发来的 MCP `method`（含 `music.playing`、`music.finished`）时刷新
 > `conn.last_activity_time = time.time() * 1000`，否则无语音超时仍会触发断连（设备侧已加保险：
 > 断连时不再打断正在播放的音乐，但会话仍会重置）。
+
+### 定时器 / 闹钟工具（self.timer.*）
+
+设备本地定时器（不依赖服务器，离线也能响铃）：
+
+| 工具 | 说明 |
+|------|------|
+| `self.timer.set_timer(duration_s, label?)` | 倒计时，用于"X 分钟后提醒我" |
+| `self.timer.set_alarm(time, daily?, label?)` | 闹钟，`time` 为 24 小时制 `"HH:MM"`，取下一次到来时刻；`daily=true` 每天重复 |
+| `self.timer.list` | 列出所有定时器/闹钟（含 `remaining_s`） |
+| `self.timer.cancel(id)` / `self.timer.cancel_all` | 取消 |
+
+要点：
+
+- **持久化**：写入 `config.json` 的 `timers` 数组（绝对触发时刻），重启不丢。一次性且已过期的在
+  启动时丢弃，`daily` 的自动滚动到下一次。
+- **触发**：事件循环轮询到期（`TimerScheduler::PopDue`）→ 暂停正在播放的音乐（响铃后恢复）→
+  播放 `prompt_dir/alarm.wav`（缺失时回退 `wake.wav`），并向服务器发
+  `notifications/timer`（`{"id","type","daily","label"}`），由服务器决定是否让助手播报。
+  若响铃时助手正在播报，先 `abort_speaking` 再响。
+- **提示音**：`prompts/alarm.wav`（16k 单声道三声双音提示）。
 
 ### 音乐播放音质（R1 真机解决过程，2026-08-04）
 
@@ -646,19 +714,21 @@ R1 音乐播放最初音质差（杂音/吱吱声/快进）。逐层排查后最
 
 | 工具 | 说明 |
 |------|------|
-| `volume.set(volume)` | 设置播放音量（0-100） |
-| `volume.get` | 查询当前播放音量（0-100） |
+| `self.audio_speaker.set_volume(volume)` | 设置播放音量（0-100） |
+| `self.audio_speaker.get_volume` | 查询当前播放音量（0-100）与静音状态 |
+| `self.audio_speaker.adjust_volume(delta)` | 相对增减（-100..100，用于"大声一点/小声一点"） |
+| `self.audio_speaker.set_mute(muted)` / `get_mute` | 静音/取消静音（记住静音前音量，设为非零音量自动解除静音） |
 
 通过注入的 `IVolumeController`（Android APK → `AudioManager` 系统音量）或 `AudioIO` 软件音量
 （CLI/host 回退）接口控制**播放音量**，与 web 状态页音量滑块、物理音量键是同一份音量。APK 下
 调节的是 Android 系统 MUSIC 流音量（0-100%），状态页滑块即真实扬声器音量；此时设备内部软件
-音量固定为 100%（避免双重衰减），系统音量变化也会被 `volume.get` 如实返回。`--no-audio`
+音量固定为 100%（避免双重衰减），系统音量变化也会被 `self.audio_speaker.get_volume` 如实返回。`--no-audio`
 无音频设备时返回当前设定值不落盘。依赖注入与 `IMediaPlayer` 一致，MCP 模块不触碰核心实现。
 实现：`src/volume.{h,cc}` 接口 + 工厂，`src/volume_jni.cc`（APK JNI → Java `VolumeBridge.java` ->
 `AudioManager`），`src/volume_stub.cc`（CLI/host）；`VolumeBridge` 在 `XzService` 启动时
 `init()`（与 `WifiBridge`/`BluetoothBridge` 同模式）。
 
-### 蓝牙工具（bt.*）
+### 蓝牙工具（self.bluetooth.*）
 
 让 AI 助手通过 MCP 控制 R1 的蓝牙：配对、扫描、可发现模式。典型场景是**手机连接 R1 播放
 音乐**（R1 作为蓝牙音箱，A2DP sink 接收手机音频），也支持 R1 主动与外部蓝牙设备配对
@@ -678,13 +748,13 @@ android/app/src/main/java/com/xiaozhi/cli/BluetoothBridge.java
 
 | 工具 | 说明 |
 |------|------|
-| `bt.status` | 蓝牙适配器状态、已配对/已连接设备（JSON） |
-| `bt.enable` / `bt.disable` | 开启 / 关闭蓝牙 |
-| `bt.discoverable(seconds)` | 进入可发现状态（供手机配对；0=不限时） |
-| `bt.scan(timeout_ms)` | 扫描附近蓝牙设备 |
-| `bt.pair(mac)` | 与指定 MAC 配对 |
-| `bt.unpair(mac)` | 解除配对 |
-| `bt.disconnect(mac)` | 断开连接 |
+| `self.bluetooth.get_status` | 蓝牙适配器状态、已配对/已连接设备（JSON） |
+| `self.bluetooth.set_enabled(enabled)` | 开启 / 关闭蓝牙 |
+| `self.bluetooth.set_discoverable(seconds)` | 进入可发现状态（供手机配对；0=不限时） |
+| `self.bluetooth.scan(timeout_ms)` | 扫描附近蓝牙设备 |
+| `self.bluetooth.disconnect(mac)` | 断开连接 |
+| `self.bluetooth.pair(mac)` *(user-only)* | 与指定 MAC 配对 |
+| `self.bluetooth.unpair(mac)` *(user-only)* | 解除配对 |
 
 要点：
 
@@ -697,7 +767,7 @@ android/app/src/main/java/com/xiaozhi/cli/BluetoothBridge.java
 - **配对自动确认**：收到 `ACTION_PAIRING_REQUEST`（PASSKEY_CONFIRMATION/Numeric Comparison）
   时自动 `setPairingConfirmation(true)`，R1 无屏幕也能完成配对。
 - **扫描干扰可发现**：`startDiscovery()` 期间设备不可被发现（AOSP 行为）。需要配对时应先
-  `bt.discoverable` 停止扫描，不要同时 `bt.scan`。
+  `self.bluetooth.set_discoverable` 停止扫描，不要同时 `self.bluetooth.scan`。
 
 真机验证（斐讯 R1，Realtek RTL8723BS，`bluetooth_rtk.default.so`）：
 
@@ -727,8 +797,10 @@ android/app/src/main/java/com/xiaozhi/cli/BluetoothBridge.java
 - **电平来源**：聆听→`vad_.level()`（采集线程）；播报→TTS 解码 PCM RMS；音乐→
   `IMediaPlayer::SetLevelObserver` 回调。三路都只喂给对应场景，互不覆盖。
 - **状态联动**：挂在 `App::SetState()` 单一入口，设备状态切换即换灯色。
-- **总开关**：网页 `/api/led`（`enabled=0/1`）和 MCP `led.enable` / `led.disable` /
-  `led.status`。手动模式（网页选色 + 亮度滑块）用于测试，`mode=auto` 恢复状态联动。
+- **总开关与手动控制**：网页 `/api/led`（`enabled=0/1`、选色/亮度）和 MCP
+  `self.led.set_enabled` / `self.led.get_status` / `self.led.set_color` /
+  `self.led.set_brightness` / `self.led.set_mode`（auto/manual/off）。手动模式与网页共享同一
+  份状态，`mode=auto` 恢复状态联动。
 - **网页**：状态页「灯光」区块——总开关、自动/关灯按钮、取色器 + 亮度滑块；`GET /api/led`
   返回 `{available, enabled, mode, scene, color, brightness}`。
 
@@ -888,7 +960,7 @@ R1 扬声器音量较大，必须做回声抑制否则设备会听到自己播�
    匹配，AEC 建模更准、少压制人声。
 4. **一键校准**：不同设备 OpenSL/HAL 延迟不同，换设备需重测。内置 `AecCalibrator`
    （`src/aec_calib.cc`）播放周期测试音、折叠采集信号互相关求延迟，通过：
-   - **MCP 工具** `aec.calibrate`
+   - **MCP 工具** `self.aec.calibrate`
    - **HTTP** 状态页「重新校准」按钮 / `POST /api/aec/calibrate`
    校准结果自动写回 `aec_render_delay_ms` 并持久化（`config.json`）。
 
@@ -937,7 +1009,7 @@ tools/aec_calib/build.sh -a $ANDROID_NDK -b $ANDROID_BUILD_TOOLS -j $ANDROID_PLA
 - 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
 - 音频统一走 OpenSL ES（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常），无 ALSA 通路。
 - `aec_render_delay_ms`（回声路径延迟）和 `mic_gain`（麦克风增益）与具体设备相关：R1 实测
-  670ms / +18dB，换设备后可用内置校准（`aec.calibrate` 或状态页按钮）重新测量延迟；增益需按
+  670ms / +18dB，换设备后可用内置校准（`self.aec.calibrate` 或状态页按钮）重新测量延迟；增益需按
   WAV dump 电平手工调整（太小唤醒词 VAD 门控会饿死 KWS，建议人声峰值 -12~-18dBFS）。
   `tx_resume_guard_ms`（播报尾巴抑制窗口，默认 400ms，`--tx-guard`）同理与采集后端相关。
 - **AEC 默认关闭**（`use_aec:false`）。开启本地 AEC3 时注意：近端人声可能被过度压制导致 ASR

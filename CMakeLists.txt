@@ -127,6 +127,7 @@ set(XZ_SOURCES
     src/resampler.cc
     src/vad.cc
     src/prompt.cc
+    src/timer.cc
     src/key_monitor.cc
     src/audio_io.cc
     src/mcp/mcp_server.cc
@@ -144,6 +145,10 @@ set(XZ_SOURCES
     src/mcp/tools/volume_tool.cc
     src/mcp/tools/aec_tool.cc
     src/mcp/tools/led_tool.cc
+    src/mcp/tools/device_tool.cc
+    src/mcp/tools/session_tool.cc
+    src/mcp/tools/wifi_tool.cc
+    src/mcp/tools/timer_tool.cc
     third_party/cJSON/cJSON.c
 )
 

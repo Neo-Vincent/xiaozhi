@@ -15,9 +15,14 @@
 #include "mcp/bluetooth.h"
 #include "mcp/tools/aec_tool.h"
 #include "mcp/tools/bluetooth_tool.h"
+#include "mcp/tools/device_tool.h"
 #include "mcp/tools/led_tool.h"
 #include "mcp/tools/music_tool.h"
+#include "mcp/tools/session_tool.h"
+#include "mcp/tools/timer_tool.h"
 #include "mcp/tools/volume_tool.h"
+#include "mcp/tools/wifi_tool.h"
+#include "version.h"
 #include "wifi.h"
 
 namespace xzcli {
@@ -110,6 +115,10 @@ App::App(const Config& config) : config_(config) {
             log_store_->Add("state", buf);
         }
     });
+    // Restore persisted timers/alarms (self.timer.*). Past one-shot entries are
+    // dropped, past daily entries roll forward.
+    timer_ = std::make_unique<TimerScheduler>();
+    timer_->Load(config_.timers, NowEpochMs());
 }
 
 App::~App() {
@@ -609,6 +618,7 @@ void App::ExitProvisioning() {
 // Media player is constructed first, then injected into the MCP tools.
 void App::InitMcp() {
     mcp_server_ = std::make_unique<McpServer>();
+    mcp_server_->SetServerInfo(kFirmwareName, kFirmwareVersion);
 
     // The media player needs an audio output device; if none (headless) we
     // still create it but it will silently drop PCM (OutputLoop guarded).
@@ -660,15 +670,14 @@ void App::InitMcp() {
     MusicTools music_tools(media_player_.get());
     music_tools.Register(*mcp_server_);
 
-    // Session control tool: the server calls this when the conversation should
-    // end (e.g. the user said goodbye), instead of the device guessing from tts.
-    auto* session_end = new McpTool("session.end", "结束当前对话会话（用户明确说再见/拜拜时调用，设备回到待机）。");
-    session_end->SetCallback([this](const std::map<std::string, McpArg>&) -> McpResult {
-        fprintf(stderr, "\n[session.end] server ended the conversation\n");
-        EndConversation();
-        return {false, "ok"};
-    });
-    mcp_server_->RegisterTool(session_end);
+    // Session control tools (self.session.end / self.session.stop_speaking).
+    SessionTools session_tools(
+        [this]() {
+            fprintf(stderr, "\n[session.end] server ended the conversation\n");
+            EndConversation();
+        },
+        [this]() { StopSpeaking(); });
+    session_tools.Register(*mcp_server_);
 
     // System volume controller: the Android APK maps the user-facing volume
     // (status-page slider / volume.* MCP tools / physical volume keys) onto the
@@ -686,8 +695,11 @@ void App::InitMcp() {
         XZ_LOGI("[volume] system volume controller not available (software volume)");
     }
 
-    // Register volume tools (speaker/sys volume).
-    VolumeTools volume_tools(volume_.get(), audio_.get());
+    // Register volume tools (self.audio_speaker.*). The app owns the effective
+    // volume + mute bookkeeping; the tools just call back into it.
+    VolumeTools volume_tools(
+        [this]() { return CurrentVolume(); }, [this](int v) { SetCurrentVolume(v); },
+        [this]() { return Muted(); }, [this](bool m) { SetMuted(m); });
     volume_tools.Register(*mcp_server_);
 
     // Register LED tools (master switch + status). The LED itself is created in
@@ -716,6 +728,24 @@ void App::InitMcp() {
     } else {
         XZ_LOGI("[wifi] controller not available (stub)");
     }
+
+    // WiFi read-only status tool.
+    WifiTools wifi_tools([this]() {
+        if (!wifi_) {
+            return std::string("{\"available\":false}");
+        }
+        return wifi_->StatusJson();
+    });
+    wifi_tools.Register(*mcp_server_);
+
+    // Aggregate device status + system info tools.
+    DeviceTools device_tools([this]() { return DeviceStatusJson(); },
+                             [this]() { return SystemInfoJson(); });
+    device_tools.Register(*mcp_server_);
+
+    // Timers / alarms (self.timer.*). Persisted to the config file on change.
+    TimerTools timer_tools(timer_.get(), [this]() { PersistTimers(); });
+    timer_tools.Register(*mcp_server_);
 
     // AEC calibration tool: lets the assistant (or web UI) re-calibrate the
     // echo-path delay on demand (different devices have different latencies).
@@ -1695,7 +1725,17 @@ void App::HandleWakeWord() {
     }
 }
 
-void App::HandlePromptDone() {
+void App::HandlePromptDone(const std::string& slot) {
+    if (slot == "alarm") {
+        if (alarm_paused_music_) {
+            alarm_paused_music_ = false;
+            if (media_player_ &&
+                media_player_->State() == IMediaPlayer::PlayerState::kPaused) {
+                media_player_->Resume();  // observer drives kMusic
+            }
+        }
+        return;
+    }
     if (wake_prompt_pending_) {
         // Idle/music wake: the "在的" prompt finished, so the session can now
         // start. If the connection dropped meanwhile, fall back to not connected
@@ -1756,7 +1796,7 @@ void App::HandleEvent(const AppEvent& ev) {
             OnTrackEnded();
             break;
         case AppEvent::kPromptDone:
-            HandlePromptDone();
+            HandlePromptDone(ev.prompt_slot);
             break;
         case AppEvent::kLinkUp:
             // Network thread established the server link. Covers the initial
@@ -1808,6 +1848,10 @@ int App::CurrentVolume() const {
 }
 
 void App::SetCurrentVolume(int vol) {
+    // Setting a non-zero volume implicitly unmutes (volume keys / web slider).
+    if (vol > 0) {
+        muted_.store(false);
+    }
     if (volume_ && volume_->Available()) {
         volume_->SetVolume(vol);
         return;
@@ -1815,6 +1859,199 @@ void App::SetCurrentVolume(int vol) {
     if (audio_) {
         audio_->SetVolume(vol);
     }
+}
+
+void App::SetMuted(bool muted) {
+    if (muted == muted_.load()) {
+        return;
+    }
+    if (muted) {
+        mute_saved_volume_.store(CurrentVolume());
+        SetCurrentVolume(0);
+        muted_.store(true);
+    } else {
+        muted_.store(false);
+        SetCurrentVolume(mute_saved_volume_.load());
+    }
+}
+
+std::string App::DeviceStatusJson() {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "state", StateName(State()));
+    cJSON_AddNumberToObject(root, "volume", CurrentVolume());
+    cJSON_AddBoolToObject(root, "muted", muted_.load());
+    cJSON_AddBoolToObject(root, "session_active", session_active_);
+    cJSON_AddStringToObject(root, "firmware", kFirmwareVersion);
+    cJSON_AddNumberToObject(root, "aec_render_delay_ms", SnapshotConfig().aec_render_delay_ms);
+
+    // music
+    cJSON* music = cJSON_CreateObject();
+    if (media_player_) {
+        const char* ms = "idle";
+        if (media_player_->State() == IMediaPlayer::PlayerState::kPlaying) {
+            ms = "playing";
+        } else if (media_player_->State() == IMediaPlayer::PlayerState::kPaused) {
+            ms = "paused";
+        }
+        cJSON_AddStringToObject(music, "state", ms);
+        cJSON_AddStringToObject(music, "url", media_player_->CurrentUrl().c_str());
+        cJSON_AddNumberToObject(music, "position_ms", media_player_->PositionMs());
+    }
+    cJSON_AddItemToObject(root, "music", music);
+
+    // led / bluetooth / wifi status objects are already JSON; embed them.
+    auto embed = [&](const char* key, const std::string& json) {
+        cJSON* obj = cJSON_Parse(json.c_str());
+        if (obj != nullptr) {
+            cJSON_AddItemToObject(root, key, obj);
+        } else {
+            cJSON_AddNullToObject(root, key);
+        }
+    };
+    embed("led", led_ ? led_->StatusJson(LedSceneOf(State())) : std::string("{\"available\":false}"));
+    embed("bluetooth",
+          (bluetooth_ && bluetooth_->Available()) ? bluetooth_->StatusJson()
+                                                  : std::string("{\"available\":false}"));
+    embed("wifi",
+          (wifi_ && wifi_->Available()) ? wifi_->StatusJson()
+                                        : std::string("{\"available\":false}"));
+
+    SystemInfo si;
+    {
+        std::lock_guard<std::mutex> lock(sys_monitor_mutex_);
+        si = sys_monitor_.Sample();
+    }
+    cJSON* sys = cJSON_CreateObject();
+    cJSON_AddStringToObject(sys, "model", si.model.c_str());
+    cJSON_AddNumberToObject(sys, "uptime_s", si.uptime_seconds);
+    cJSON_AddNumberToObject(sys, "cpu_percent", si.cpu_percent);
+    cJSON_AddNumberToObject(sys, "mem_used_mb", si.mem_used_mb);
+    cJSON_AddNumberToObject(sys, "mem_total_mb", si.mem_total_mb);
+    cJSON_AddItemToObject(root, "system", sys);
+
+    char* str = cJSON_PrintUnformatted(root);
+    std::string out = str ? str : "{}";
+    if (str) cJSON_free(str);
+    cJSON_Delete(root);
+    return out;
+}
+
+std::string App::SystemInfoJson() {
+    Config cfg = SnapshotConfig();
+    SystemInfo si;
+    {
+        std::lock_guard<std::mutex> lock(sys_monitor_mutex_);
+        si = sys_monitor_.Sample();
+    }
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "name", kFirmwareName);
+    cJSON_AddStringToObject(root, "firmware", kFirmwareVersion);
+    cJSON_AddStringToObject(root, "model", si.model.c_str());
+    cJSON_AddStringToObject(root, "device_id", cfg.device_id.c_str());
+    cJSON_AddNumberToObject(root, "uptime_s", si.uptime_seconds);
+    cJSON_AddNumberToObject(root, "cpu_percent", si.cpu_percent);
+    cJSON_AddNumberToObject(root, "mem_used_mb", si.mem_used_mb);
+    cJSON_AddNumberToObject(root, "mem_total_mb", si.mem_total_mb);
+    char* str = cJSON_PrintUnformatted(root);
+    std::string out = str ? str : "{}";
+    if (str) cJSON_free(str);
+    cJSON_Delete(root);
+    return out;
+}
+
+void App::PersistTimers() {
+    if (timer_ == nullptr) {
+        return;
+    }
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        config_.timers = timer_->Snapshot();
+        path = config_.config_path;
+    }
+    if (!path.empty()) {
+        SaveConfigFile(path, SnapshotConfig());
+    }
+}
+
+void App::StopSpeaking() {
+    if (State() != DeviceState::kSpeaking) {
+        return;
+    }
+    fprintf(stderr, "\n[session.stop_speaking] aborted assistant speech\n");
+    if (protocol_ && protocol_->IsConnected()) {
+        protocol_->SendAbortSpeaking();
+    }
+    {
+        std::lock_guard<std::mutex> lock(render_mutex_);
+        render_queue_.clear();
+    }
+    aec_reset_pending_.store(true);
+    FlushAudioPlayback();
+    ArmTxResumeGuard();
+    SetState(DeviceState::kListening);
+}
+
+void App::HandleTimerFired(const TimerInfo& t) {
+    XZ_LOGI("[timer] fired id=%d type=%s label=%s", t.id, t.alarm ? "alarm" : "timer",
+            t.label.c_str());
+    fprintf(stderr, "\n[timer] %s #%d %s\n", t.alarm ? "alarm" : "timer", t.id,
+            t.label.c_str());
+
+    // Notify the server so it can have the assistant announce the timer.
+    if (protocol_ && protocol_->IsConnected()) {
+        cJSON* params = cJSON_CreateObject();
+        cJSON_AddNumberToObject(params, "id", t.id);
+        cJSON_AddStringToObject(params, "type", t.alarm ? "alarm" : "timer");
+        cJSON_AddBoolToObject(params, "daily", t.daily);
+        cJSON_AddStringToObject(params, "label", t.label.c_str());
+        cJSON* payload = cJSON_CreateObject();
+        cJSON_AddStringToObject(payload, "jsonrpc", "2.0");
+        cJSON_AddStringToObject(payload, "method", "notifications/timer");
+        cJSON_AddItemToObject(payload, "params", params);
+        char* str = cJSON_PrintUnformatted(payload);
+        if (str != nullptr) {
+            protocol_->SendMcpMessage(str);
+            cJSON_free(str);
+        }
+        cJSON_Delete(payload);
+    }
+
+    // Ring locally. If the assistant is mid-reply, cut it so the chime is heard.
+    if (State() == DeviceState::kSpeaking) {
+        if (protocol_ && protocol_->IsConnected()) {
+            protocol_->SendAbortSpeaking();
+        }
+        {
+            std::lock_guard<std::mutex> lock(render_mutex_);
+            render_queue_.clear();
+        }
+        aec_reset_pending_.store(true);
+        FlushAudioPlayback();
+        SetState(DeviceState::kListening);
+    }
+
+    std::string prompt_dir;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        prompt_dir = config_.prompt_dir;
+    }
+    if (prompt_ == nullptr || prompt_dir.empty() || prompt_->Playing()) {
+        return;  // no audio path, or a prompt is already playing
+    }
+    // Pause music so the chime is audible; resumed when the prompt finishes.
+    if (media_player_ && media_player_->State() == IMediaPlayer::PlayerState::kPlaying) {
+        media_player_->Pause();
+        alarm_paused_music_ = true;
+    }
+    std::string file = prompt_dir + "/alarm.wav";
+    FILE* f = fopen(file.c_str(), "rb");
+    if (f != nullptr) {
+        fclose(f);
+    } else {
+        file = prompt_dir + "/wake.wav";
+    }
+    prompt_->Play(file, "alarm");
 }
 
 int App::RunAecCalibration(std::string* error) {
@@ -1946,6 +2183,19 @@ void App::EventLoop() {
             }
             for (const auto& ev : batch) {
                 HandleEvent(ev);
+            }
+        }
+
+        // Device-side timers/alarms (self.timer.*): ring any that are due. Gate
+        // on the prompt player being free so a chime is not skipped (Play()
+        // would otherwise block joining the in-flight prompt thread).
+        if (timer_ && (prompt_ == nullptr || !prompt_->Playing())) {
+            std::vector<TimerInfo> due = timer_->PopDue(NowEpochMs());
+            for (const auto& t : due) {
+                HandleTimerFired(t);
+            }
+            if (!due.empty()) {
+                PersistTimers();  // daily alarms may have been rescheduled
             }
         }
 

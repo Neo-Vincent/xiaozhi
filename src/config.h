@@ -2,8 +2,17 @@
 #define XIAOZHI_CLI_CONFIG_H
 
 #include <string>
+#include <vector>
 
 namespace xzcli {
+
+// A persisted timer/alarm. Absolute fire time (epoch ms, wall clock) so it
+// survives a reboot; `daily` repeats at the same time of day.
+struct PersistedTimer {
+    bool daily = false;
+    long long fire_at_ms = 0;  // epoch milliseconds
+    std::string label;
+};
 
 struct Config {
     std::string server_url = "wss://api.xiaozhi.me/";
@@ -152,6 +161,10 @@ struct Config {
     // re-apply it / show it on the page; the system store holds the real copy).
     std::string wifi_ssid;
     std::string wifi_password;
+
+    // Persisted timers/alarms (self.timer.* MCP tools). Absolute fire times so
+    // they survive a reboot; daily entries repeat.
+    std::vector<PersistedTimer> timers;
 };
 
 // Loads config from a JSON config file into cfg. Returns true if a file was

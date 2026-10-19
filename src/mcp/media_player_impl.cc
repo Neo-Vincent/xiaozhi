@@ -147,6 +147,7 @@ void MediaPlayer::FeedAecReference(const int16_t* data, size_t samples) {
 
 bool MediaPlayer::Play(const std::string& url) {
     Stop();
+    played_samples_ = 0;
     {
         std::lock_guard<std::mutex> lock(url_mutex_);
         current_url_ = url;
@@ -200,6 +201,7 @@ void MediaPlayer::Stop() {
     std::lock_guard<std::mutex> lock(ring_mutex_);
     ring_head_ = ring_tail_ = 0;
     abort_ = false;
+    played_samples_ = 0;
 }
 
 void MediaPlayer::OutputLoop() {
@@ -236,6 +238,7 @@ void MediaPlayer::OutputLoop() {
         // Feed the AEC render reference (16 kHz) for the frame about to be
         // played, so the AEC can cancel the music echo from the mic.
         FeedAecReference(pcm.data(), frame);
+        played_samples_ += static_cast<int64_t>(frame);
         // 5 s heartbeat: the output thread is alive and draining the ring.
         beat_bytes += frame;
         const auto now = std::chrono::steady_clock::now();

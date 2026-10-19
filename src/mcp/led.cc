@@ -165,6 +165,21 @@ public:
         return true;
     }
 
+    uint32_t ManualRgb() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return manual_rgb_;
+    }
+
+    int ManualBrightness() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return manual_pct_;
+    }
+
+    bool Auto() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return auto_;
+    }
+
     std::string StatusJson(LedScene current_scene) const override {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!available_.load()) {

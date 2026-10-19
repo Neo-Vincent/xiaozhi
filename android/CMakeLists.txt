@@ -33,6 +33,7 @@ set(SOURCES
     ${XZ_SRC_DIR}/vad.cc
     ${XZ_SRC_DIR}/vad_mnn/silero_vad_mnn.cc
     ${XZ_SRC_DIR}/prompt.cc
+    ${XZ_SRC_DIR}/timer.cc
     ${XZ_SRC_DIR}/key_monitor.cc
     ${XZ_SRC_DIR}/audio_io.cc
     ${XZ_SRC_DIR}/audio_io_opensl.cc
@@ -55,6 +56,10 @@ set(SOURCES
     ${XZ_SRC_DIR}/mcp/tools/volume_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/aec_tool.cc
     ${XZ_SRC_DIR}/mcp/tools/led_tool.cc
+    ${XZ_SRC_DIR}/mcp/tools/device_tool.cc
+    ${XZ_SRC_DIR}/mcp/tools/session_tool.cc
+    ${XZ_SRC_DIR}/mcp/tools/wifi_tool.cc
+    ${XZ_SRC_DIR}/mcp/tools/timer_tool.cc
     ${XZ_SRC_DIR}/wake_word_mnn.cc
     ${XZ_SRC_DIR}/kws_mnn/feature_extractor.cc
     ${XZ_SRC_DIR}/kws_mnn/symbol_table.cc

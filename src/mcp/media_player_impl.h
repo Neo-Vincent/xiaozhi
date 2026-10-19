@@ -37,6 +37,11 @@ public:
         return current_url_;
     }
     bool Active() const override { return state_ != IMediaPlayer::PlayerState::kIdle; }
+    int PositionMs() const override {
+        const int rate = OutputRate();
+        if (rate <= 0) return 0;
+        return static_cast<int>(played_samples_.load() * 1000 / rate);
+    }
     void SetStateObserver(IMediaPlayer::StateObserver cb) override {
         state_observer_ = std::move(cb);
     }
@@ -92,6 +97,10 @@ private:
     // Written by Stop() (event loop / MCP worker / destructor) and read by the
     // decode + output threads: must be atomic (see the class contract above).
     std::atomic<bool> abort_{false};
+
+    // Samples handed to the audio device since Play() (output thread only
+    // writes; PositionMs reads). Drives music position reporting.
+    std::atomic<int64_t> played_samples_{0};
 
     // The HTTP stream, opened synchronously by Play() (so immediate failures
     // can be reported to the MCP caller) and consumed by DecodeLoop.

@@ -32,10 +32,14 @@ fi
 
 connect connect "$R1_IP" >/dev/null 2>&1 || true
 
+# /data/adb is root-only, so adb push (shell uid) cannot write there directly:
+# stage in /data/local/tmp and copy into place via su.
 echo "[uni4mic] deploying helper to $DEST ..."
+connect push "$BUILD" "/data/local/tmp/uni4mic_helper" >/dev/null
 connect shell "su -c 'mkdir -p $DEST'"
-connect push "$BUILD" "$DEST/uni4mic_helper" >/dev/null
+connect shell "su -c 'cp /data/local/tmp/uni4mic_helper $DEST/uni4mic_helper'"
 connect shell "su -c 'chmod 755 $DEST/uni4mic_helper'"
+connect shell "rm -f /data/local/tmp/uni4mic_helper"
 
 echo "[uni4mic] writing service.d boot script ..."
 TMP="$(mktemp)"
@@ -47,14 +51,19 @@ while true; do
     sleep 2
 done
 EOF
-connect shell "su -c 'mkdir -p /data/adb/service.d'"
-connect push "$TMP" "/data/adb/service.d/uni4mic.sh" >/dev/null
+connect push "$TMP" "/data/local/tmp/uni4mic.sh" >/dev/null
 rm -f "$TMP"
+connect shell "su -c 'mkdir -p /data/adb/service.d'"
+connect shell "su -c 'cp /data/local/tmp/uni4mic.sh /data/adb/service.d/uni4mic.sh'"
 connect shell "su -c 'chmod 755 /data/adb/service.d/uni4mic.sh'"
+connect shell "rm -f /data/local/tmp/uni4mic.sh"
 
 echo "[uni4mic] starting now ..."
+# Start the helper (it daemonizes itself via fork+setsid, so it survives this
+# adb shell). At boot the service.d script above supervises the same helper.
+connect shell "su -c 'killall uni4mic_helper 2>/dev/null'"
 connect shell "su -c '$DEST/uni4mic_helper $PORT'"
-sleep 2
+sleep 3
 connect shell "su -c 'for p in /proc/[0-9]*; do c=\$(cat \$p/comm 2>/dev/null); [ \"\$c\" = uni4mic_helper ] && echo helper pid \${p#/proc/}; done'"
 
 echo
