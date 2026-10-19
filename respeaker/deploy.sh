@@ -6,6 +6,7 @@
 # board. Only the binary + model + prompts + config are pushed.
 #
 #   ./deploy.sh              cross-build + push + install files
+#   ./deploy.sh --binary     push a prebuilt build-respeaker/xiaozhi_cli
 #   ./deploy.sh --run        ... then run the engine in the foreground
 #   ./deploy.sh --install    ... then install a systemd service (needs sudo)
 #
@@ -22,25 +23,34 @@ XC6="${XC6:-$ROOT/toolchain/gcc6}"
 
 DO_RUN=0
 DO_INSTALL=0
+DO_BINARY=0
 for arg in "$@"; do
     case "$arg" in
         --run) DO_RUN=1 ;;
         --install) DO_INSTALL=1 ;;
+        --binary) DO_BINARY=1 ;;
         *) echo "unknown option: $arg" >&2; exit 1 ;;
     esac
 done
 
-# --- cross-build MNN KWS libs (once) ---------------------------------------
-if [ "${SKIP_MNN:-0}" != "1" ] && [ -x "$XC6/usr/bin/arm-linux-gnueabihf-g++-6" ]; then
-    echo "== cross-building MNN KWS static libs (GCC 6.3) =="
-    XC6="$XC6" bash "$ROOT/respeaker/build_kws_mnn.sh"
-fi
-
-# --- cross-build the whole binary ------------------------------------------
-echo "== cross-building xiaozhi_cli =="
-XC6="$XC6" bash "$ROOT/respeaker/build_respeaker.sh"
 BIN="$ROOT/build-respeaker/xiaozhi_cli"
-[ -x "$BIN" ] || { echo "ERROR: $BIN missing" >&2; exit 1; }
+if [ "$DO_BINARY" = "1" ]; then
+    # Release-package path: the binary was cross-built on the maintainer's
+    # machine and shipped in the zip, so no toolchain is needed here.
+    echo "== using prebuilt xiaozhi_cli =="
+    [ -x "$BIN" ] || { echo "ERROR: $BIN missing" >&2; exit 1; }
+else
+    # --- cross-build MNN KWS libs (once) -----------------------------------
+    if [ "${SKIP_MNN:-0}" != "1" ] && [ -x "$XC6/usr/bin/arm-linux-gnueabihf-g++-6" ]; then
+        echo "== cross-building MNN KWS static libs (GCC 6.3) =="
+        XC6="$XC6" bash "$ROOT/respeaker/build_kws_mnn.sh"
+    fi
+
+    # --- cross-build the whole binary --------------------------------------
+    echo "== cross-building xiaozhi_cli =="
+    XC6="$XC6" bash "$ROOT/respeaker/build_respeaker.sh"
+    [ -x "$BIN" ] || { echo "ERROR: $BIN missing" >&2; exit 1; }
+fi
 
 # --- ship binary + runtime assets ------------------------------------------
 echo "== pushing to $BOARD:$REMOTE_DIR =="

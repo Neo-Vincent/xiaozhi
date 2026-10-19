@@ -16,8 +16,18 @@ echo "== pushing binary =="
 "$ADB" -s "$R1_IP" push "$ROOT/build-android/xiaozhi_cli" "$DEST/"
 
 echo "== pushing libc++_shared =="
+# Prefer the NDK copy; release packages also bundle libc++_shared.so next to
+# the binary so deployment works without an NDK installed.
+LIBCXX=""
 if [ -n "$NDK" ]; then
-    "$ADB" -s "$R1_IP" push "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so" "$DEST/"
+    LIBCXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so"
+elif [ -f "$ROOT/build-android/libc++_shared.so" ]; then
+    LIBCXX="$ROOT/build-android/libc++_shared.so"
+fi
+if [ -n "$LIBCXX" ] && [ -f "$LIBCXX" ]; then
+    "$ADB" -s "$R1_IP" push "$LIBCXX" "$DEST/"
+else
+    echo "WARN: libc++_shared.so not found (set ANDROID_NDK or place it in build-android/)" >&2
 fi
 
 echo "== pushing wake word model (MNN) =="

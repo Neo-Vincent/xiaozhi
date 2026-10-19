@@ -1,3 +1,16 @@
+# Release archives
+dist/
+
+# Local runtime config / secrets (never commit)
+/config.json
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+
 # Build artifacts
 build/
 build-*/
