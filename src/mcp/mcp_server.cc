@@ -62,6 +62,34 @@ void McpTool::AddEnumParam(const std::string& name, const std::string& desc,
     }
 }
 
+void McpTool::AddStringArrayParam(const std::string& name, const std::string& desc,
+                                  bool required) {
+    Param p;
+    p.type = "array";
+    p.desc = desc;
+    p.required = required;
+    p.is_string_array = true;
+    param_names_.push_back(name);
+    params_.push_back(std::move(p));
+    if (required) {
+        required_.push_back(name);
+    }
+}
+
+void McpTool::AddStringOrArrayParam(const std::string& name, const std::string& desc,
+                                    bool required) {
+    Param p;
+    p.type = "string";
+    p.desc = desc;
+    p.required = required;
+    p.is_string_or_array = true;
+    param_names_.push_back(name);
+    params_.push_back(std::move(p));
+    if (required) {
+        required_.push_back(name);
+    }
+}
+
 std::string McpTool::Validate(const std::map<std::string, McpArg>& args) const {
     for (size_t i = 0; i < params_.size(); i++) {
         const Param& p = params_[i];
@@ -74,7 +102,19 @@ std::string McpTool::Validate(const std::map<std::string, McpArg>& args) const {
             continue;
         }
         const McpArg& a = it->second;
-        if (p.type == "string") {
+        if (p.is_string_or_array) {
+            const bool is_string = a.is_string;
+            const bool is_string_array = a.is_array && a.is_string_array;
+            if (!is_string && !is_string_array) {
+                return "invalid type for argument " + name +
+                       ": expected string or array of strings";
+            }
+        } else if (p.is_string_array) {
+            if (!a.is_array || !a.is_string_array) {
+                return "invalid type for argument " + name +
+                       ": expected array of strings";
+            }
+        } else if (p.type == "string") {
             if (!a.is_string) {
                 return "invalid type for argument " + name + ": expected string";
             }
@@ -115,8 +155,28 @@ std::string McpTool::ToJson() const {
     cJSON* props = cJSON_CreateObject();
     for (size_t i = 0; i < params_.size(); i++) {
         cJSON* p = cJSON_CreateObject();
-        cJSON_AddStringToObject(p, "type", params_[i].type.c_str());
-        cJSON_AddStringToObject(p, "description", params_[i].desc.c_str());
+        if (params_[i].is_string_or_array) {
+            cJSON_AddStringToObject(p, "description", params_[i].desc.c_str());
+            cJSON* any = cJSON_CreateArray();
+            cJSON* s = cJSON_CreateObject();
+            cJSON_AddStringToObject(s, "type", "string");
+            cJSON_AddItemToArray(any, s);
+            cJSON* arr = cJSON_CreateObject();
+            cJSON_AddStringToObject(arr, "type", "array");
+            cJSON* items = cJSON_CreateObject();
+            cJSON_AddStringToObject(items, "type", "string");
+            cJSON_AddItemToObject(arr, "items", items);
+            cJSON_AddItemToArray(any, arr);
+            cJSON_AddItemToObject(p, "anyOf", any);
+        } else {
+            cJSON_AddStringToObject(p, "type", params_[i].type.c_str());
+            cJSON_AddStringToObject(p, "description", params_[i].desc.c_str());
+            if (params_[i].is_string_array) {
+                cJSON* items = cJSON_CreateObject();
+                cJSON_AddStringToObject(items, "type", "string");
+                cJSON_AddItemToObject(p, "items", items);
+            }
+        }
         if (params_[i].is_enum) {
             cJSON* en = cJSON_CreateArray();
             for (const auto& v : params_[i].enum_values) {
@@ -391,8 +451,21 @@ void McpServer::HandleToolsCall(const cJSON* payload) {
             } else if (cJSON_IsBool(a)) {
                 arg.is_bool = true;
                 arg.boolean = cJSON_IsTrue(a);
+            } else if (cJSON_IsArray(a)) {
+                // String arrays are decoded element-wise so tools can consume
+                // them directly (e.g. a music playlist).
+                arg.is_array = true;
+                arg.is_string_array = true;
+                for (const cJSON* e = a->child; e != nullptr; e = e->next) {
+                    if (cJSON_IsString(e)) {
+                        arg.strings.push_back(e->valuestring);
+                    } else {
+                        arg.is_string_array = false;
+                        break;
+                    }
+                }
             } else {
-                // Nested object/array: serialize compactly.
+                // Nested object: serialize compactly.
                 char* s = cJSON_PrintUnformatted(a);
                 arg.is_string = true;
                 arg.str = s ? s : "";

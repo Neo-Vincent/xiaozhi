@@ -74,7 +74,10 @@ public:
     }
     int port() const { return port_; }
     ~TinyHttpServer() {
-        if (fd_ >= 0) close(fd_);
+        if (fd_ >= 0) {
+            shutdown(fd_, SHUT_RDWR);  // wake a blocked accept() on failure paths
+            close(fd_);
+        }
         if (thread_.joinable()) thread_.join();
     }
 
@@ -145,6 +148,49 @@ int main(int argc, char** argv) {
     fprintf(stderr, "peak amplitude: %ld\n", peak);
     if (peak < 1000) {
         fprintf(stderr, "FAIL: decoded audio is too quiet (peak=%ld)\n", peak);
+        return 1;
+    }
+
+    // Playlist: two independent one-shot HTTP servers, played back-to-back.
+    // TrackEndedCallback must fire exactly once, after the last entry.
+    TinyHttpServer server2(mp3);
+    TinyHttpServer server3(mp3);
+    if (!server2.Start() || !server3.Start()) {
+        fprintf(stderr, "FAIL: could not start playlist HTTP servers\n");
+        return 1;
+    }
+    std::string url2 = "http://127.0.0.1:" + std::to_string(server2.port()) + "/song2.mp3";
+    std::string url3 = "http://127.0.0.1:" + std::to_string(server3.port()) + "/song3.mp3";
+
+    audio.played_.clear();
+    std::atomic<int> ended{0};
+    player.SetTrackEndedCallback([&ended]() { ended.fetch_add(1); });
+    if (!player.PlayList({url2, url3})) {
+        fprintf(stderr, "FAIL: PlayList() returned false\n");
+        return 1;
+    }
+    if (player.PlaylistSize() != 2 || player.PlaylistIndex() != 0) {
+        fprintf(stderr, "FAIL: playlist index/size not reported (%d/%d)\n",
+                player.PlaylistIndex(), player.PlaylistSize());
+        return 1;
+    }
+    waited = 0;
+    while (ended.load() == 0 && waited < 200) {  // up to 20s
+        usleep(100000);
+        waited++;
+    }
+    usleep(500000);  // let the output thread drain the final ring
+    player.Stop();
+
+    fprintf(stderr, "playlist played samples: %zu, ended=%d\n", audio.played_.size(),
+            ended.load());
+    if (ended.load() != 1) {
+        fprintf(stderr, "FAIL: track-ended callback fired %d times (expected 1)\n",
+                ended.load());
+        return 1;
+    }
+    if (audio.played_.size() < 32000) {
+        fprintf(stderr, "FAIL: playlist produced too few samples (%zu)\n", audio.played_.size());
         return 1;
     }
     printf("RESULT: PASS\n");

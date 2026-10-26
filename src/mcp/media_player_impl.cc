@@ -145,19 +145,49 @@ void MediaPlayer::FeedAecReference(const int16_t* data, size_t samples) {
     }
 }
 
-bool MediaPlayer::Play(const std::string& url) {
+bool MediaPlayer::PlayList(const std::vector<std::string>& urls) {
+    std::vector<std::string> list;
+    list.reserve(urls.size());
+    for (const auto& u : urls) {
+        if (!u.empty()) list.push_back(u);
+    }
+    if (list.empty()) {
+        return false;
+    }
+
     Stop();
     played_samples_ = 0;
     {
+        // Record the first URL before opening (CurrentUrl() must reflect the
+        // attempted track even when the open fails immediately).
         std::lock_guard<std::mutex> lock(url_mutex_);
-        current_url_ = url;
+        current_url_ = list.front();
+        playlist_ = list;
+        playlist_pos_ = 0;
     }
-    // Open the stream synchronously (bounded by the HTTP timeout) so an
-    // immediate failure can be reported to the MCP music.play caller instead
-    // of failing silently in the decode thread.
-    if (!stream_.Open(url, 10)) {
+
+    // Open the first playable entry synchronously (bounded by the HTTP
+    // timeout) so an immediate failure can be reported to the MCP caller. A
+    // broken entry is skipped instead of aborting the whole playlist.
+    size_t first = 0;
+    while (first < list.size() && !stream_.Open(list[first], 10)) {
+        if (list.size() > 1) {
+            XZ_LOGW("[music] cannot open playlist entry %zu: %s (skipping)", first,
+                    list[first].c_str());
+        }
+        first++;
+    }
+    if (first >= list.size()) {
         abort_ = false;
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        playlist_.clear();
+        playlist_pos_ = -1;
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        current_url_ = list[first];
+        playlist_pos_ = static_cast<int>(first);
     }
     abort_ = false;
     SetPlayerState(IMediaPlayer::PlayerState::kPlaying);
@@ -165,6 +195,38 @@ bool MediaPlayer::Play(const std::string& url) {
     decode_thread_ = std::thread(&MediaPlayer::DecodeLoop, this);
     output_thread_ = std::thread(&MediaPlayer::OutputLoop, this);
     return true;
+}
+
+bool MediaPlayer::AdvanceToNextTrack() {
+    while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
+        std::string next;
+        int index = -1;
+        {
+            std::lock_guard<std::mutex> lock(url_mutex_);
+            if (playlist_pos_ + 1 >= static_cast<int>(playlist_.size())) {
+                return false;  // playlist exhausted
+            }
+            playlist_pos_++;
+            index = playlist_pos_;
+            next = playlist_[playlist_pos_];
+        }
+        if (stream_.Open(next, 10)) {
+            {
+                std::lock_guard<std::mutex> lock(url_mutex_);
+                current_url_ = next;
+            }
+            // Position reporting is per track; the audio ring still holds the
+            // tail of the previous track, so the first frames of the new track
+            // may become audible slightly after this reset.
+            played_samples_ = 0;
+            XZ_LOGI("[music] playlist track %d/%d: %s", index + 1, PlaylistSize(),
+                    next.c_str());
+            return true;
+        }
+        XZ_LOGW("[music] cannot open playlist entry %d: %s (skipping)", index,
+                next.c_str());
+    }
+    return false;
 }
 
 void MediaPlayer::Pause() {
@@ -197,6 +259,11 @@ void MediaPlayer::Stop() {
     }
     if (output_thread_.joinable()) {
         output_thread_.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        playlist_.clear();
+        playlist_pos_ = -1;
     }
     std::lock_guard<std::mutex> lock(ring_mutex_);
     ring_head_ = ring_tail_ = 0;
@@ -259,9 +326,7 @@ void MediaPlayer::OutputLoop() {
 }
 
 void MediaPlayer::DecodeLoop() {
-    // The HTTP stream was already opened synchronously by Play().
-    mp3dec_t mp3d;
-    mp3dec_init(&mp3d);
+    // The first HTTP stream was already opened synchronously by PlayList().
     mp3dec_frame_info_t info;
 
     std::vector<uint8_t> inbuf;
@@ -269,130 +334,159 @@ void MediaPlayer::DecodeLoop() {
     uint8_t tmp[8192];
     // minimp3 writes up to MINIMP3_MAX_SAMPLES_PER_FRAME samples per channel.
     std::vector<int16_t> pcm(static_cast<size_t>(MINIMP3_MAX_SAMPLES_PER_FRAME) * 2);
-    bool eof = false;
-    bool stalled = false;
-    bool stream_error = false;
-    size_t decoded_frames = 0;
     auto last_beat = std::chrono::steady_clock::now();
+    // True when the last playlist entry decoded to a real EOF. On a stall or a
+    // network error the track did NOT finish, so music.finished is not sent.
+    bool playlist_ended = false;
 
     while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
-        // 5 s heartbeat: the decode thread is making progress.
-        const auto now = std::chrono::steady_clock::now();
-        if (now - last_beat >= std::chrono::seconds(5)) {
-            XZ_LOGI("[music] decode beat: %zu frames, eof=%d", decoded_frames, (int)eof);
-            last_beat = now;
-        }
-        if (!eof && inbuf.size() < 8192) {
-            int r = stream_.Read(tmp, sizeof(tmp));
-            if (r < 0) {
-                // Network error / read timeout. This is NOT a natural end: stop
-                // the track but do NOT report music.finished (the server must
-                // not switch track or end the session because the stream hic-
-                // cupped). r == 0 is the real EOF and does report finished.
-                stream_error = true;
-                eof = true;
-            } else if (r == 0) {
-                eof = true;
-            } else {
-                inbuf.insert(inbuf.end(), tmp, tmp + r);
-            }
-        }
-        if (inbuf.empty() && eof) {
-            break;
-        }
+        // Each playlist entry gets a fresh decoder state.
+        mp3dec_t mp3d;
+        mp3dec_init(&mp3d);
+        inbuf.clear();
+        bool eof = false;
+        bool stalled = false;
+        bool stream_error = false;
+        size_t decoded_frames = 0;
 
-        int n = mp3dec_decode_frame(&mp3d, inbuf.data(), inbuf.size(), pcm.data(), &info);
-        if (n <= 0) {
-            // No frame decoded yet. Consume any bytes minimp3 skipped while
-            // searching for a sync, then either fetch more input or finish.
-            size_t consumed = static_cast<size_t>(info.frame_bytes);
-            if (consumed > 0 && consumed <= inbuf.size()) {
-                inbuf.erase(inbuf.begin(), inbuf.begin() + consumed);
+        while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
+            // 5 s heartbeat: the decode thread is making progress.
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_beat >= std::chrono::seconds(5)) {
+                XZ_LOGI("[music] decode beat: %zu frames, eof=%d", decoded_frames, (int)eof);
+                last_beat = now;
             }
-            if (eof) {
+            if (!eof && inbuf.size() < 8192) {
+                int r = stream_.Read(tmp, sizeof(tmp));
+                if (r < 0) {
+                    // Network error / read timeout. This is NOT a natural end:
+                    // stop the track but do NOT report music.finished (the
+                    // server must not switch track or end the session because
+                    // the stream hiccupped). r == 0 is the real EOF.
+                    stream_error = true;
+                    eof = true;
+                } else if (r == 0) {
+                    eof = true;
+                } else {
+                    inbuf.insert(inbuf.end(), tmp, tmp + r);
+                }
+            }
+            if (inbuf.empty() && eof) {
                 break;
             }
-            if (inbuf.size() > 256 * 1024) {
-                inbuf.erase(inbuf.begin(), inbuf.begin() + 16384);
-            }
-            continue;
-        }
 
-        size_t consumed = static_cast<size_t>(info.frame_bytes);
-        if (consumed > inbuf.size()) consumed = inbuf.size();
-        inbuf.erase(inbuf.begin(), inbuf.begin() + consumed);
-
-        if (info.channels < 1 || n < 1) {
-            continue;
-        }
-        // minimp3 returns `n` = samples PER CHANNEL; the pcm buffer is
-        // interleaved (n * channels samples). Downmix to mono 16-bit. (Each
-        // decoded frame must yield n mono samples, otherwise playback runs
-        // too fast - this was the cause of fast-forwarded music.)
-        std::vector<int16_t> mono;
-        mono.reserve(static_cast<size_t>(n));
-        for (int i = 0; i < n; i++) {
-            int32_t acc = 0;
-            for (int c = 0; c < info.channels; c++) {
-                acc += pcm[i * info.channels + c];
-            }
-            acc /= info.channels;
-            if (acc > 32767) acc = 32767;
-            if (acc < -32768) acc = -32768;
-            mono.push_back(static_cast<int16_t>(acc));
-        }
-        if (mono.empty()) {
-            continue;
-        }
-        decoded_frames++;
-
-        if (level_observer_) {
-            level_observer_(PcmRmsLevel01(mono.data(), mono.size()));
-        }
-
-        const int out_rate = OutputRate();
-        if (info.hz == out_rate) {
-            // Native rate: zero resampling, push straight to the ring buffer.
-            for (size_t i = 0; i < mono.size(); i++) {
-                if (!RingPush(&mono[i], 1, kRingStallMs)) {
-                    stalled = true;
+            int n = mp3dec_decode_frame(&mp3d, inbuf.data(), inbuf.size(), pcm.data(), &info);
+            if (n <= 0) {
+                // No frame decoded yet. Consume any bytes minimp3 skipped while
+                // searching for a sync, then either fetch more input or finish.
+                size_t consumed = static_cast<size_t>(info.frame_bytes);
+                if (consumed > 0 && consumed <= inbuf.size()) {
+                    inbuf.erase(inbuf.begin(), inbuf.begin() + consumed);
+                }
+                if (eof) {
                     break;
                 }
+                if (inbuf.size() > 256 * 1024) {
+                    inbuf.erase(inbuf.begin(), inbuf.begin() + 16384);
+                }
+                continue;
             }
-        } else {
-            if (!player_resampler_.configured() || resample_from_rate_ != info.hz) {
-                player_resampler_.Configure(info.hz, out_rate);
-                resample_from_rate_ = info.hz;
+
+            size_t consumed = static_cast<size_t>(info.frame_bytes);
+            if (consumed > inbuf.size()) consumed = inbuf.size();
+            inbuf.erase(inbuf.begin(), inbuf.begin() + consumed);
+
+            if (info.channels < 1 || n < 1) {
+                continue;
             }
-            std::vector<int16_t> r;
-            player_resampler_.Process(mono.data(), mono.size(), r);
-            for (size_t i = 0; i < r.size(); i++) {
-                if (!RingPush(&r[i], 1, kRingStallMs)) {
-                    stalled = true;
-                    break;
+            // minimp3 returns `n` = samples PER CHANNEL; the pcm buffer is
+            // interleaved (n * channels samples). Downmix to mono 16-bit. (Each
+            // decoded frame must yield n mono samples, otherwise playback runs
+            // too fast - this was the cause of fast-forwarded music.)
+            std::vector<int16_t> mono;
+            mono.reserve(static_cast<size_t>(n));
+            for (int i = 0; i < n; i++) {
+                int32_t acc = 0;
+                for (int c = 0; c < info.channels; c++) {
+                    acc += pcm[i * info.channels + c];
+                }
+                acc /= info.channels;
+                if (acc > 32767) acc = 32767;
+                if (acc < -32768) acc = -32768;
+                mono.push_back(static_cast<int16_t>(acc));
+            }
+            if (mono.empty()) {
+                continue;
+            }
+            decoded_frames++;
+
+            if (level_observer_) {
+                level_observer_(PcmRmsLevel01(mono.data(), mono.size()));
+            }
+
+            const int out_rate = OutputRate();
+            if (info.hz == out_rate) {
+                // Native rate: zero resampling, push straight to the ring buffer.
+                for (size_t i = 0; i < mono.size(); i++) {
+                    if (!RingPush(&mono[i], 1, kRingStallMs)) {
+                        stalled = true;
+                        break;
+                    }
+                }
+            } else {
+                if (!player_resampler_.configured() || resample_from_rate_ != info.hz) {
+                    player_resampler_.Configure(info.hz, out_rate);
+                    resample_from_rate_ = info.hz;
+                }
+                std::vector<int16_t> r;
+                player_resampler_.Process(mono.data(), mono.size(), r);
+                for (size_t i = 0; i < r.size(); i++) {
+                    if (!RingPush(&r[i], 1, kRingStallMs)) {
+                        stalled = true;
+                        break;
+                    }
                 }
             }
+            if (stalled) {
+                XZ_LOGE("[music] playback stalled (device not consuming); stopping track");
+                break;
+            }
         }
-        if (stalled) {
-            XZ_LOGE("[music] playback stalled (device not consuming); stopping track");
+
+        if (abort_ || state_ == IMediaPlayer::PlayerState::kIdle) {
             break;
         }
+
+        stream_.Close();
+
+        if (stalled) {
+            // The track did NOT finish, so music.finished is NOT sent; we just
+            // stop so the device state returns to kListening (see the media
+            // state observer). The OpenSL keep-alive normally recovers the
+            // device before this fires.
+            break;
+        }
+        if (stream_error) {
+            XZ_LOGE("[music] stream error; stopping playback (no music.finished)");
+            break;
+        }
+
+        // Natural EOF of the current entry: continue with the next playlist
+        // URL, keeping the player in kPlaying so the device stays in kMusic.
+        if (!AdvanceToNextTrack()) {
+            playlist_ended = true;
+            break;
+        }
+        XZ_LOGI("[music] next playlist track: %s", CurrentUrl().c_str());
     }
 
     stream_.Close();
 
     if (state_ != IMediaPlayer::PlayerState::kIdle) {
-        if (stream_error) {
-            XZ_LOGE("[music] stream error; stopping track (no music.finished)");
-        }
-        if (!stalled && !stream_error && track_ended_cb_) {
-            // True natural end (decoded to EOF): notify the server.
+        if (playlist_ended && track_ended_cb_) {
+            // Whole playlist decoded to EOF: notify the server once.
             track_ended_cb_();
         }
-        // On a stall the track did NOT finish, so music.finished is NOT sent;
-        // we just stop so the device state returns to kListening (see the
-        // media state observer). The OpenSL keep-alive normally recovers the
-        // device before this fires.
         SetPlayerState(IMediaPlayer::PlayerState::kIdle);
     }
 }

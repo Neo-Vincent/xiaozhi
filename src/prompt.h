@@ -12,13 +12,13 @@
 
 namespace xzcli {
 
-// Plays short device-side audio prompts ("在的", "网络未连接") on the app audio
-// path when the device wakes outside a continuous conversation. One-shot:
-// loads a 16 kHz mono 16-bit WAV, streams it to the output device (device-paced
-// through AudioIO::Play, which blocks while its buffer is full), forwards the
-// PCM to the AEC render reference so the prompt echo is cancelled from the mic,
-// then reports completion. Missing files / no audio device are skipped
-// gracefully - the done callback still fires, so the caller always proceeds.
+// Plays short device-side audio prompts (the "网络未连接" feedback and the
+// timer/alarm chime) on the app audio path. One-shot: loads a 16 kHz mono
+// 16-bit WAV, streams it to the output device (device-paced through
+// AudioIO::Play, which blocks while its buffer is full), forwards the PCM to
+// the AEC render reference so the prompt echo is cancelled from the mic, then
+// reports completion. Missing files / no audio device are skipped gracefully -
+// the done callback still fires, so the caller always proceeds.
 class PromptPlayer {
 public:
     // Invoked (on the prompt thread) when the prompt finished playing or was

@@ -29,7 +29,7 @@ tools/wake_test/build-cmake/
 
 # Debug artifacts
 *.wav
-# Device-side wake prompt WAVs are committed (16k mono, small)
+# Device-side local prompt WAVs are committed (16k mono, small)
 !prompts/*.wav
 
 # Third-party sources fetched by scripts

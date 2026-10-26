@@ -4,6 +4,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -27,7 +28,7 @@ public:
     explicit MediaPlayer(AudioIO* audio);
     ~MediaPlayer() override;
 
-    bool Play(const std::string& url) override;
+    bool PlayList(const std::vector<std::string>& urls) override;
     void Pause() override;
     void Resume() override;
     void Stop() override;
@@ -35,6 +36,14 @@ public:
     std::string CurrentUrl() const override {
         std::lock_guard<std::mutex> lock(url_mutex_);
         return current_url_;
+    }
+    int PlaylistIndex() const override {
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        return playlist_pos_ < 0 ? 0 : playlist_pos_;
+    }
+    int PlaylistSize() const override {
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        return static_cast<int>(playlist_.size());
     }
     bool Active() const override { return state_ != IMediaPlayer::PlayerState::kIdle; }
     int PositionMs() const override {
@@ -61,8 +70,13 @@ private:
     // Downsample one output frame to 16 kHz and forward it to the AEC render
     // reference callback (see the interface doc).
     void FeedAecReference(const int16_t* data, size_t samples);
-    // Decode loop: read from http stream, feed mad, call back for PCM.
+    // Decode loop: read from http stream, feed mad, call back for PCM. When the
+    // current track ends naturally it advances to the next playlist entry
+    // without leaving kPlaying, so playback continues seamlessly.
     void DecodeLoop();
+    // Open the next playlist entry (skipping unopenable ones). Returns false
+    // when the playlist is exhausted (or playback was aborted).
+    bool AdvanceToNextTrack();
     // Output loop: drain PCM ring buffer to audio device.
     void OutputLoop();
 
@@ -84,11 +98,16 @@ private:
     std::thread decode_thread_;
     std::thread output_thread_;
     std::atomic<IMediaPlayer::PlayerState> state_{IMediaPlayer::PlayerState::kIdle};
-    // current_url_ is written by Play() (event loop / MCP worker) and read by
+    // current_url_ is written by PlayList() (event loop / MCP worker) and by
+    // the decode thread when it advances to the next entry; it is read by
     // CurrentUrl() from the HTTP status thread and the decode thread, so it is
-    // guarded rather than copied unsynchronized.
+    // guarded rather than copied unsynchronized. playlist_ holds the current
+    // playlist (first entry included); playlist_pos_ indexes the track being
+    // played.
     mutable std::mutex url_mutex_;
     std::string current_url_;
+    std::vector<std::string> playlist_;
+    int playlist_pos_ = -1;
     IMediaPlayer::StateObserver state_observer_;
     IMediaPlayer::TrackEndedCallback track_ended_cb_;
     IMediaPlayer::LevelObserver level_observer_;

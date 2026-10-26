@@ -29,7 +29,7 @@ C++ 命令行客户端。使用自研的最小 RFC6455 WebSocket 客户端、Opu
   模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
   **KWS 覆盖 idle/not_connected/music/speaking**（speaking 播报中可随时唤醒打断；not_connected
-  未连接时唤醒会播「网络未连接」反馈提示音，见「唤醒提示音」），唯独 `kListening` 不跑：
+  未连接时唤醒会播「网络未连接」反馈提示音，见「本地提示音」），唯独 `kListening` 不跑：
   进入会话后麦克风直接上传服务器（由服务器做 ASR/VAD），本地不再跑 VAD 判决
   （仅保留电平表），省去整段对话期间的神经 VAD 推理开销。
 - **灯光（呼吸灯状态指示）**: 用 R1 的 `multi_leds0` 多色 LED 直观展示小智状态——**软件驱动呼吸**，
@@ -37,15 +37,15 @@ C++ 命令行客户端。使用自研的最小 RFC6455 WebSocket 客户端、Opu
   详见「灯光（呼吸灯）」。网页和 MCP 提供总开关与手动测试。
 - **交互**: 唤醒词或空格键开始对话，再按空格停止，`q` 退出。**R1 的 OK 键也是唤醒键**
   （App 前台焦点时按下 OK = 一次唤醒，与唤醒词走同一分派：未连接播「网络未连接」反馈、已连接
-  idle/music 播「在的」后进会话、播报中直接打断）。**音量键控制播放音量**：音量加减键每按
+  直接进会话、播报中直接打断）。**音量键控制播放音量**：音量加减键每按
   一次调整 **5%**（按住连续调整，范围 0-100，与网页滑块 / `self.audio_speaker.*` MCP 工具是同一份音量）。
   **APK 下该音量就是 Android 系统音量**（AudioManager MUSIC 流，实际扬声器音量）；CLI/host
   无 Java 上下文时回退为设备内软件音量。**唤醒优先级最高**：除
   `kListening`（麦克风已直连服务器）外，其余状态都可唤醒并打断当前任务——`kSpeaking`
   播报中唤醒直接取消后续 TTS（发 `abort_speaking` + 清播放缓冲）；`kMusic` 播放中唤醒
   暂停音乐；`kNotConnected` 未连接时唤醒播「网络未连接」提示音作反馈（不开始会话）。
-  空闲/音乐中唤醒时设备端会先播放**本地提示音**（`prompts/` 下的 `wake.wav`「在的」，
-  见「唤醒提示音」），播完才进入聆听。
+  空闲/音乐/播报中唤醒都**直接发 `listen:start` 交给服务器处理**，设备端不再播放「在的」
+  唤醒提示音。
 
 ## 目录结构
 
@@ -64,11 +64,11 @@ src/                 CLI 源码
   wake_word.*        唤醒词接口
   wake_word_mnn.*    MNN 唤醒词实现（默认；kws_mnn）
   kws_mnn/           MNN 关键词识别（特征/切块/transducer 解码/拼音匹配，移植自 sherpa-onnx）
-  prompt.*           设备端唤醒提示音播放（"在的"/"网络未连接"，WAV 解析 + 播放 + AEC 参考）
+  prompt.*           设备端本地提示音播放（"网络未连接"/定时提醒，WAV 解析 + 播放 + AEC 参考）
   app.*              CLI 主循环与状态机
   config.*           配置解析
   log_store.*        设备日志环形缓冲（状态转移 + 收发消息，供 /log 网页查看）
-prompts/             唤醒提示音 WAV（wake.wav="在的"、network.wav="网络未连接"，16k mono）
+prompts/             本地提示音 WAV（network.wav="网络未连接"、alarm.wav=定时提醒，16k mono）
 tools/
   i2creg.c           i2c 寄存器读取小工具（调试 ES7243/AK7755 用，需 root）
   led_driver/        呼吸灯 root 守护进程（SELinux 拦截 app 域写 sysfs，见「灯光」）
@@ -396,33 +396,30 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 - `src/vad.cc` 的 `kNeuralResetNoSpeechFrames`（50，约 3s）：有能量但 Silero 一直不判为语音时
   重置神经 VAD 的帧数（防止连续噪声/音乐让内部缓冲无界增长）。
 
-## 唤醒提示音（设备端本地提示）
+## 本地提示音（未连接反馈 / 定时提醒）
 
-除连续对话（`kSpeaking` 中唤醒直接打断）外，其他场景唤醒时设备会先播放一段**预制的本地
-提示音**：空闲/音乐唤醒播「在的」，提醒用户状态已切换，播完才进入聆听（避免服务器把提示音
-当用户语音）；未连接唤醒播「网络未连接」，仅作反馈、不开始会话（联网后需再次唤醒）：
+**唤醒不播放任何设备端提示音**：空闲/音乐/播报中唤醒都直接向服务器发 `listen:start`，由服务
+器决定提示语与后续对话。设备端只保留两类本地 WAV：
 
 | 场景 | 提示音 | 文件 |
 |------|--------|------|
-| 空闲唤醒 `kIdle` | 「在的」 | `prompts/wake.wav` |
-| 音乐中唤醒 `kMusic` | 「在的」（先暂停音乐） | `prompts/wake.wav` |
 | 未连接唤醒 `kNotConnected` | 「网络未连接」（仅反馈，不开始会话） | `prompts/network.wav` |
-| 播报中唤醒 `kSpeaking` | 无（连续对话，直接取消 TTS） | — |
+| 定时器/闹钟到期 | 三声双音提示 | `prompts/alarm.wav` |
+| 空闲/音乐/播报中唤醒 | 无（直接交给服务器处理） | — |
 
 实现（`src/prompt.*`）：
 
 - 提示音为 **16 kHz mono 16-bit WAV**，通过 `audio_->Play()` 播放（与 TTS 同一通路，后端自动
   重采样到 44.1k）；PCM 同时喂 AEC render 参考，回声被本地 AEC 消掉。
 - 播放由一个专用线程按帧喂入——`AudioIO::Play` 在缓冲满时阻塞、由设备时钟驱动节奏，所以无需
-  软件定时；播完（含尾部 `kPromptTailMs` 收尾）通过 `kPromptDone` 事件通知事件循环，再发
-  `listen:start`。**播放期间（`kPrompting`）麦克风不上传**。
-- 缺文件 / 无音频后端 / headless 时**自动跳过并立即进入聆听**，行为与未启用提示音完全一致。
-- 播放期间新增状态 **`kPrompting`**：LED 白色快呼吸，状态页显示「唤醒提示中」。
+  软件定时；播完（含尾部 `kPromptTailMs` 收尾）通过 `kPromptDone` 事件通知事件循环（定时提醒
+  用它恢复被暂停的音乐）。
+- 缺文件 / 无音频后端 / headless 时**自动跳过**，不影响唤醒和会话。
 
 配置：
 
-- CLI：`--prompt-dir <dir>`（或 `config.json` 的 `prompt_dir`），目录下放 `wake.wav` 与
-  `network.wav`；**留空 = 禁用提示音**（唤醒直接开始会话，老配置不受影响）。
+- CLI：`--prompt-dir <dir>`（或 `config.json` 的 `prompt_dir`），目录下放 `network.wav` 与
+  `alarm.wav`；**留空 = 禁用本地提示音**（唤醒始终直接开始会话）。
 - APK：提示音打进 `assets/prompts/`，首次运行解压到 `<files>/prompts/`，路径由 `xz_jni.cc`
   固定设置，不可在网页修改。
 - `deploy_r1.sh run` 自动推送 `prompts/` 并带 `--prompt-dir`。
@@ -505,7 +502,8 @@ src/mcp/
   `self.bluetooth.unpair`。
 - **schema 校验**：`AddIntParam`/`AddEnumParam`/`AddBoolParam` 会把
   `minimum`/`maximum`/`enum` 写进 inputSchema，并在 `tools/call` 时校验，
-  非法参数返回 JSON-RPC `-32602`。
+  非法参数返回 JSON-RPC `-32602`；`AddStringArrayParam`/`AddStringOrArrayParam`
+  用于数组参数（后者接受字符串或字符串数组，如音乐播放列表）。
 - `initialize` 返回 `serverInfo`（`xiaozhi-cli` + 固件版本）；`tools/list`
   支持 `cursor`/`nextCursor` 分页（单页上限 8 KB，对齐上游）。
 
@@ -518,8 +516,8 @@ src/mcp/
 | 音量 | `self.audio_speaker.set_volume` / `get_volume` | 设置/查询音量 0-100 |
 | 音量 | `self.audio_speaker.adjust_volume` | 相对增减（"大声点/小声点"） |
 | 音量 | `self.audio_speaker.set_mute` / `get_mute` | 静音/取消（记住静音前音量） |
-| 音乐 | `self.music.play/pause/resume/stop` | 播放控制 |
-| 音乐 | `self.music.get_status` | state/url/position_ms |
+| 音乐 | `self.music.play/pause/resume/stop` | 播放控制（play 支持单曲或播放列表） |
+| 音乐 | `self.music.get_status` | state/url/position_ms/index/total |
 | 灯光 | `self.led.set_enabled` / `get_status` | 开关、状态 |
 | 灯光 | `self.led.set_color` / `set_brightness` / `set_mode` | 颜色 RRGGBB、亮度、模式 auto/manual/off |
 | 蓝牙 | `self.bluetooth.get_status` / `set_enabled` | 状态、开关 |
@@ -539,15 +537,27 @@ src/mcp/
 | 工具 | 说明 |
 |------|------|
 | `self.music.play(url)` | 播放 mp3 URL（HTTP 拉流，minimp3 解码）；**同步打开流**，失败向服务器返回错误 |
+| `self.music.play(urls)` | `url` 传 **URL 数组**时按列表顺序自动续播：一首播完立即打开下一首；打不开的条目跳过；整张列表播完才发一次 `music.finished` |
 | `self.music.pause` / `self.music.resume` | 暂停 / 继续 |
-| `self.music.stop` | 停止并清空缓冲 |
-| `self.music.get_status` | 返回 state/url/position_ms（position_ms 为估算播放进度） |
+| `self.music.stop` | 停止并清空缓冲（同时清空播放列表） |
+| `self.music.get_status` | 返回 state/url/position_ms/index/total（index 为当前曲目在列表中的下标，从 0 开始；position_ms 为当前曲目的估算播放进度） |
+
+播放列表示例：
+
+```json
+{"type":"mcp","payload":{
+  "jsonrpc":"2.0","id":10,"method":"tools/call",
+  "params":{"name":"self.music.play","arguments":{
+    "url":["https://example.com/01.mp3","https://example.com/02.mp3","https://example.com/03.mp3"]
+  }}
+}}
+```
 
 特性：
 - **TTS/音乐互斥**（R1 单扬声器）：`tts:start` 暂停正在播放的音乐，`tts:stop` 恢复；服务器保证
   TTS 先于 MCP 音乐指令，故 `self.music.play` 到达时通常已回 `kListening`，不会与播报重叠
-- **音乐是会话内状态**：`self.music.play` 结束当前聆听进入 `kMusic`；歌曲自然播完发 `music.finished`
-  并回到 `kListening` 等待服务器；`self.music.stop/pause` 同样回 `kListening`
+- **音乐是会话内状态**：`self.music.play` 结束当前聆听进入 `kMusic`；单曲/整张播放列表**自然播完**后发一次
+  `music.finished` 并回到 `kListening` 等待服务器（列表中间的曲目切换不发）；`self.music.stop/pause` 同样回 `kListening`
 - **音乐期唤醒（临时打断）**：音乐播放时说「你好小智」→ 暂停当前歌进入聆听（记 `music_suspended_`）；
   若 **5s 无说话**（本地 Silero VAD 判决，见下）则自动结束会话、**无条件恢复被打断的歌**
   （`kMusicInterruptSilenceMs`，不依赖服务器 TTS 规则）；若 5s 内说话则走正常连续会话流程。
@@ -578,7 +588,6 @@ src/mcp/
 kNotConnected ⇄ kIdle              （连接建立 → 已连接空闲；断线 → 未连接）
 kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话）
                ⇄ kMusic             （音乐是会话内的一个状态）
-        → kPrompting → kListening   （唤醒提示音播放中，播完才发 listen:start）
 ```
 
 - **事件驱动（对齐 xiaozhi-esp32）**：状态转移由**带合法性校验的状态机**（`src/state_machine.*`，
@@ -591,12 +600,11 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
 
 - **唤醒（打断）规则**：唤醒词在 `kIdle`/`kSpeaking`/`kMusic` 生效（`kListening` 麦克风已直连
   服务器），按状态分派——
-  - `kIdle`/`kMusic`：进入 `kPrompting` 播「在的」提示音（音乐先暂停并记
-    `music_suspended_`），播完发 `listen:start`；
+  - `kIdle`/`kMusic`：直接发 `listen:start` 交给服务器处理（音乐先暂停并记
+    `music_suspended_`），**无本地唤醒提示音**；
   - `kSpeaking`：连续对话场景，直接 `abort_speaking` + 清播放缓冲重新聆听，**无本地提示音**。
   - `kNotConnected`：播「网络未连接」提示音作**反馈**，唤醒词被消耗、不开始会话（没有服务器
     连接无从开始；联网后需再次唤醒）。
-  提示音播放期间（`kPrompting`）麦克风不上传，避免服务器把提示音当用户语音。
 
 - **会话**：唤醒（或空格）→ `listen:start realtime` 连续流式会话。`tts:stop` **回到 kListening
   继续对话**，不结束会话。会话结束只由三件事决定：
@@ -642,15 +650,19 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
 
 **2. `music.finished`（设备 → 服务器通知）**
 
-歌曲**自然播完**时设备主动通知服务器，由服务器决定：播放下一首（再发 `self.music.play`）、继续对话
-（发 TTS），或无动作（保持，随后 120 s 超时收尾）：
+歌曲**自然播完**时设备主动通知服务器，由服务器决定：继续对话（发 TTS），或再发
+`self.music.play` 播放下一批歌曲，或无动作（保持，随后 120 s 超时收尾）：
 
 ```json
 {"type":"mcp","payload":{
   "jsonrpc":"2.0","method":"music.finished",
-  "params":{"url":"<mp3 url>"}
+  "params":{"url":"<最后一首的 mp3 url>"}
 }}
 ```
+
+> 播放列表（`self.music.play` 传数组）由设备端自动续播，**中间曲目结束不发**
+> `music.finished`，整张列表播完后只发一次，`url` 为最后一首。服务器不要再为列表中的
+> 每一首重复下发 `self.music.play`。
 
 服务器若希望设备端报错更及时：`self.music.play` 打开流失败时，设备在 `tools/call` 的结果里返回
 `{"isError":true,"content":[...]}`，服务器可据此回复用户「播放失败」。
@@ -687,7 +699,7 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
 - **持久化**：写入 `config.json` 的 `timers` 数组（绝对触发时刻），重启不丢。一次性且已过期的在
   启动时丢弃，`daily` 的自动滚动到下一次。
 - **触发**：事件循环轮询到期（`TimerScheduler::PopDue`）→ 暂停正在播放的音乐（响铃后恢复）→
-  播放 `prompt_dir/alarm.wav`（缺失时回退 `wake.wav`），并向服务器发
+  播放 `prompt_dir/alarm.wav`，并向服务器发
   `notifications/timer`（`{"id","type","daily","label"}`），由服务器决定是否让助手播报。
   若响铃时助手正在播报，先 `abort_speaking` 再响。
 - **提示音**：`prompts/alarm.wav`（16k 单声道三声双音提示）。
@@ -789,7 +801,6 @@ android/app/src/main/java/com/xiaozhi/cli/BluetoothBridge.java
 | 聆听 `kListening` | 绿 `00FF66` | **跟随 mic 电平** | 呼吸 |
 | 播报 `kSpeaking` | 青 `00D5FF` | **跟随 TTS 播放电平** | 呼吸 |
 | 音乐 `kMusic` | 紫 `B24BFF` | **跟随音乐播放电平** | 呼吸 |
-| 唤醒提示 `kPrompting` | 白 `FFFFFF` | 固定中亮（70% 峰值） | 快呼吸 |
 
 - **呼吸实现**：`src/mcp/led.*` 的 `SysfsLedController` 用一个专用线程按 30fps 写
   `7fff RRGGBB`（RGB 数值即亮度，实测平滑渐变）。电平做**攻击快/释放慢**平滑，静音时保持
@@ -845,26 +856,31 @@ ADB=/home/neo/git/xiaozhi/platform-tools/adb R1_IP=192.168.9.237:5555 ./scripts/
 ### 安装到 R1
 
 R1 内存较小（512MB），`adb install` 可能因内存不足失败；建议先卸载预装应用释放内存，
-再用 root 安装：
+再用 root 安装。**升级时优先用 root 覆盖安装，保留配置**：
 
 ```sh
 # 释放内存（R1 上有小爱AI等预装应用占用大量内存）
 adb shell "su -c 'pm disable com.xiaomi.xiaoailite'"   # 卸载小爱AI
 
-# 升级安装前，先用 root 卸载旧包 —— 直接 `adb install -r` 会一直卡在
-# "waiting for device"（R1 内存小 + shell 用户的 pm 被拦截）
-adb shell "su -c 'pm uninstall com.xiaozhi.cli'"
-
-# 推送并用 root 安装（普通 shell 的 pm install 会被设备的 create_subproc 拦截）
+# 推送 APK
 adb push android/out/xiaozhi.apk /data/local/tmp/xz/
+
+# 推荐：先停进程，再 root 覆盖安装（保留 config.json / 模型等应用数据）
+adb shell "su -c 'am force-stop com.xiaozhi.cli'"
+adb shell "su -c 'pm install -r /data/local/tmp/xz/xiaozhi.apk'"
+adb shell "am start -n com.xiaozhi.cli/.MainActivity"
+
+# 若覆盖安装因内存不足失败，再卸载重装（会清空应用数据，先备份 config.json）：
+adb shell "su -c 'cp /data/data/com.xiaozhi.cli/files/config.json /data/local/tmp/xz/config.json.backup'"
+adb shell "su -c 'pm uninstall com.xiaozhi.cli'"
 adb shell "su -c 'pm install /data/local/tmp/xz/xiaozhi.apk'"
 adb shell "am start -n com.xiaozhi.cli/.MainActivity"
 ```
 
 > 注意：`pm install`/`pm uninstall` 都必须用 `su -c` 以 root 执行 —— R1 固件对
 > shell 用户的 `pm` 做了拦截（`create_subproc not support`），会导致 adb 连接断开；
-> 且 R1 内存小（512MB），覆盖安装 `adb install -r` 常卡死在 "waiting for device"，
-> 正确的做法是先 `su -c 'pm uninstall'` 卸掉旧包再推包安装。
+> 普通的 `adb install -r` 也常卡在 "waiting for device"，改用
+> `su -c 'pm install -r'` 可覆盖安装并保留配置（2026-10-26 实测）。
 
 > **无需修改 SELinux / root 权限**：APK 和 CLI 都用 OpenSL ES（正常 App 音频通路，走系统
 > HAL），在默认 Enforcing 下即可访问扬声器和麦克风。

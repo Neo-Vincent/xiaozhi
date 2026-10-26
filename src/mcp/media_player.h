@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace xzcli {
 
@@ -26,9 +27,10 @@ public:
     using StateObserver = std::function<void(PlayerState)>;
     virtual void SetStateObserver(StateObserver cb) = 0;
 
-    // Called when a track ends NATURALLY (decoded to EOF), not on Stop()/Pause().
-    // The app uses it to notify the server (music.finished) so the server can
-    // decide whether to play the next track or continue the conversation.
+    // Called once when the whole playlist ends NATURALLY (the last track was
+    // decoded to EOF), not on Stop()/Pause(). A single-URL Play() behaves like
+    // a one-item playlist. The app uses it to notify the server
+    // (music.finished) so the server can decide what to do next.
     using TrackEndedCallback = std::function<void()>;
     virtual void SetTrackEndedCallback(TrackEndedCallback cb) = 0;
 
@@ -48,16 +50,30 @@ public:
     using RenderReferenceCallback = std::function<void(const int16_t* data, size_t samples)>;
     virtual void SetRenderReferenceCallback(RenderReferenceCallback cb) = 0;
 
-    // Start streaming + decoding `url`. Opens the stream synchronously (bounded
-    // by the HTTP timeout) and returns false on immediate failure, so the MCP
-    // music.play tool can report the failure back to the server.
-    virtual bool Play(const std::string& url) = 0;
+    // Start streaming + decoding a playlist. The first entry that can be
+    // opened is started synchronously (bounded by the HTTP timeout); the
+    // remaining entries are fetched and played back-to-back as each track
+    // reaches EOF. Entries that cannot be opened are skipped. Returns false
+    // only when no entry could be opened.
+    virtual bool PlayList(const std::vector<std::string>& urls) = 0;
+
+    // Convenience wrapper for a single track.
+    bool Play(const std::string& url) { return PlayList(std::vector<std::string>{url}); }
+
     virtual void Pause() = 0;
     virtual void Resume() = 0;
     virtual void Stop() = 0;
 
     virtual PlayerState State() const = 0;
     virtual std::string CurrentUrl() const = 0;
+
+    // 0-based index of the track currently playing, and the number of entries
+    // in the current playlist (0 when idle). Single-track playback reports
+    // index 0 / size 1.
+    virtual int PlaylistIndex() const { return 0; }
+    virtual int PlaylistSize() const {
+        return State() == PlayerState::kIdle ? 0 : 1;
+    }
 
     // Approximate playback position in ms (0 when idle). A live HTTP MP3 stream
     // has no known total duration, so only the position is reported.

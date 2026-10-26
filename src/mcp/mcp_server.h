@@ -31,9 +31,13 @@ struct McpArg {
     bool is_string = false;
     bool is_number = false;
     bool is_bool = false;
+    bool is_array = false;
+    // True when the value is a JSON array whose elements are all strings.
+    bool is_string_array = false;
     std::string str;
     double num = 0;
     bool boolean = false;
+    std::vector<std::string> strings;
 };
 
 // Result of a tool call. Text is returned to the AI as the tool result.
@@ -78,6 +82,16 @@ public:
     void AddEnumParam(const std::string& name, const std::string& desc,
                       std::vector<std::string> values, bool required = true);
 
+    // Array-of-strings parameter (inputSchema: {"type":"array",
+    // "items":{"type":"string"}}).
+    void AddStringArrayParam(const std::string& name, const std::string& desc,
+                             bool required = true);
+
+    // Parameter that accepts either a string or an array of strings (for a
+    // single value / a list sent through the same field).
+    void AddStringOrArrayParam(const std::string& name, const std::string& desc,
+                               bool required = true);
+
     void SetCallback(Callback cb) { callback_ = std::move(cb); }
 
     // Mark this tool as potentially long-running (AEC calibration, BT scan,
@@ -111,6 +125,8 @@ private:
         std::string desc;
         bool required = true;
         bool is_enum = false;
+        bool is_string_array = false;
+        bool is_string_or_array = false;
         std::vector<std::string> enum_values;
         bool has_min = false;
         double min = 0;

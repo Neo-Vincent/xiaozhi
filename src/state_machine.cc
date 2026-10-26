@@ -6,22 +6,21 @@
 namespace xzcli {
 
 static const char* const STATE_NAMES[] = {
-    "idle", "not_connected", "listening", "speaking", "music", "prompting",
-    "invalid_state",
+    "idle", "not_connected", "listening", "speaking", "music", "invalid_state",
 };
 
 const char* StateName(DeviceState s) {
     const int i = static_cast<int>(s);
-    if (i >= 0 && i <= static_cast<int>(DeviceState::kPrompting)) {
+    if (i >= 0 && i <= static_cast<int>(DeviceState::kMusic)) {
         return STATE_NAMES[i];
     }
-    return STATE_NAMES[6];
+    return STATE_NAMES[5];
 }
 
 // Legal transitions, derived from the real App::SetState() call sites:
 //   kIdle        -> not_connected (disconnect) / listening (wake/space/chat) /
 //                   speaking (proactive TTS) / music (track playing on connect
-//                   or session-end music resume) / prompting (wake prompt plays)
+//                   or session-end music resume)
 //   kNotConnected -> idle (connected, no track) / music (connected while a
 //                   track is still playing)
 //   kListening  -> speaking (tts:start) / music (music.play) / idle (session
@@ -30,13 +29,7 @@ const char* StateName(DeviceState s) {
 //                   tts:stop resuming the session's music) / idle / not_connected
 //   kMusic      -> not_connected (disconnect while music plays) / listening
 //                   (track end, music.stop, wake over music) / speaking
-//                   (tts:start over music) / idle (session end) / prompting
-//                   (wake over music: paused, prompt plays before listening)
-//   kPrompting  -> listening (prompt finished -> start the session) / idle
-//                   (aborted) / not_connected (connection dropped mid-prompt) /
-//                   music, speaking (a music.play or proactive tts:start races
-//                   the wake prompt; without these edges the transition would
-//                   be rejected and the device could stick in kPrompting)
+//                   (tts:start over music) / idle (session end)
 bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) const {
     if (from == to) {
         return true;
@@ -45,7 +38,7 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
         case DeviceState::kIdle:
             return to == DeviceState::kNotConnected ||
                    to == DeviceState::kListening || to == DeviceState::kSpeaking ||
-                   to == DeviceState::kMusic || to == DeviceState::kPrompting;
+                   to == DeviceState::kMusic;
         case DeviceState::kNotConnected:
             return to == DeviceState::kIdle || to == DeviceState::kMusic;
         case DeviceState::kListening:
@@ -57,11 +50,7 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
         case DeviceState::kMusic:
             return to == DeviceState::kNotConnected ||
                    to == DeviceState::kListening || to == DeviceState::kSpeaking ||
-                   to == DeviceState::kIdle || to == DeviceState::kPrompting;
-        case DeviceState::kPrompting:
-            return to == DeviceState::kListening || to == DeviceState::kIdle ||
-                   to == DeviceState::kNotConnected || to == DeviceState::kMusic ||
-                   to == DeviceState::kSpeaking;
+                   to == DeviceState::kIdle;
     }
     return false;
 }

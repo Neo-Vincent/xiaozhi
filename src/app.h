@@ -67,7 +67,7 @@ struct AppEvent {
         kEndConversation,// server session.end MCP tool
         kMediaState,     // media player observer (decode thread on natural end)
         kTrackEnded,     // natural track end (decode thread)
-        kPromptDone,     // a device-side wake prompt finished playing (prompt thread)
+        kPromptDone,     // a local prompt finished playing (prompt thread)
         kRestartWake,    // config saved: reload the wake-word engine (HTTP thread)
         kLinkUp,         // network thread: server connection established
         kLinkDown,       // network thread / protocol: connection dropped
@@ -120,8 +120,8 @@ public:
     // (framework KeyEvent path). Thread-safe; feeds the /status key monitor.
     // The OK button (R1 rk29-keypad scan 195) doubles as a wake key: a press is
     // treated exactly like the wake word (HandleWakeWord dispatches by state:
-    // 未连接 → "网络未连接" feedback, 已连接 idle/music → "在的" prompt then
-    // listen, 播报 → abort and re-listen). Only ACTION_DOWN (1) triggers; repeat
+    // 未连接 → "网络未连接" feedback, 已连接 → listen straight away, 播报 →
+    // abort and re-listen). Only ACTION_DOWN (1) triggers; repeat
     // (2)/up (0) are ignored so one press = one wake. Runs on the JNI/UI thread,
     // so the wake is posted to the event-loop thread (single state owner).
     //
@@ -298,7 +298,7 @@ private:
 
     // Map a device state onto the LED scene (mcp/led.h). The LED is a visual
     // mirror of the device state: not_connected, idle (dim), listening/speaking
-    // (level-driven brightness), music, prompting (wake prompt).
+    // (level-driven brightness), music.
     LedScene LedSceneOf(DeviceState s) const {
         switch (s) {
             case DeviceState::kIdle: return LedScene::kIdle;
@@ -306,7 +306,6 @@ private:
             case DeviceState::kListening: return LedScene::kListening;
             case DeviceState::kSpeaking: return LedScene::kSpeaking;
             case DeviceState::kMusic: return LedScene::kMusic;
-            case DeviceState::kPrompting: return LedScene::kPrompting;
         }
         return LedScene::kIdle;
     }
@@ -430,14 +429,6 @@ private:
     // assistant's speech; resumed on tts:stop (it is the session's own music,
     // e.g. the server speaks over a track that was playing).
     bool music_paused_by_tts_ = false;
-
-    // Wake prompt sequencing (event-loop owned):
-    //  - wake_prompt_pending_: the wake fired in kIdle/kMusic and the prompt
-    //    ("在的") is playing in kPrompting; HandleStartListening runs when it
-    //    finishes (kPromptDone). A wake in kNotConnected plays the "网络未连接"
-    //    feedback prompt WITHOUT setting this flag (no session follows), so its
-    //    kPromptDone callback is a no-op.
-    bool wake_prompt_pending_ = false;
 
     // Steady-clock ms of the last local VAD "speaking" detection (written on
     // the audio-capture thread). The event loop uses it to end a wake-over-

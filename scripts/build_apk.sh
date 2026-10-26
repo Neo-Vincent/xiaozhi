@@ -98,13 +98,15 @@ CMAKE_OUT="$ROOT/android/build-cmake"
 # ---------------------------------------------------------------------------
 # 1. Build libxiaozhi.so
 # ---------------------------------------------------------------------------
-# Reuse existing MNN / kaldi-native-fbank source checkouts if provided (the
-# Android build otherwise FetchContent-downloads them).
+# Reuse existing MNN / kaldi-native-fbank / kissfft source checkouts if
+# provided (the Android build otherwise FetchContent-downloads them).
 MNN_SRC="${MNN_SRC:-}"
 KNF_SRC="${KNF_SRC:-}"
+KISSFFT_SRC="${KISSFFT_SRC:-}"
 SRC_ARGS=()
 [ -n "$MNN_SRC" ] && SRC_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_MNN="$MNN_SRC")
 [ -n "$KNF_SRC" ] && SRC_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_KALDI_NATIVE_FBANK="$KNF_SRC")
+[ -n "$KISSFFT_SRC" ] && SRC_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_KISSFFT="$KISSFFT_SRC")
 
 echo "[apk] building libxiaozhi.so ($ABI)..."
 rm -rf "$CMAKE_OUT"
@@ -135,7 +137,7 @@ CXX_TRIPLET="arm-linux-androideabi"
 cp "$TOOLCHAIN/sysroot/usr/lib/$CXX_TRIPLET/libc++_shared.so" "$LIB_OUT/"
 
 # ---------------------------------------------------------------------------
-# 1b. Package bundled assets: wake-word model + VAD model + wake prompts +
+# 1b. Package bundled assets: wake-word model + VAD model + local prompts +
 #     default config. The app extracts these into its data dir on first run, so
 #     no manual copy is needed after install.
 # ---------------------------------------------------------------------------
@@ -150,7 +152,7 @@ if [ ! -d "$ROOT/models/kws-zipformer-wenetspeech-3.3M-MNN" ] \
 fi
 cp -r "$ROOT/models/kws-zipformer-wenetspeech-3.3M-MNN" "$ASSETS/models/"
 cp "$ROOT/models/silero_vad.mnn" "$ASSETS/models/"
-# Device-side wake prompts ("在的" / "网络未连接"), 16k mono WAV.
+# Device-side prompts ("网络未连接" / timer chime), 16k mono WAV.
 cp "$ROOT"/prompts/*.wav "$ASSETS/prompts/"
 # 4-mic root helper (started via su by the native engine for capture_backend
 # "uni4mic"). Extracted to the app data dir and chmod +x on launch.

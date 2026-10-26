@@ -24,13 +24,13 @@ struct Config {
     std::string wake_word;       // e.g. "你好小智"
     std::string vad_model;       // silero_vad.mnn (CLI --vad-model only;
                                  // APK uses its packaged path, not configurable)
-    std::string prompt_dir;      // directory with device-side wake prompt WAVs
-                                 // (16k mono; "wake.wav" = "在的", played on an
-                                 // idle/music wake before the session starts;
-                                 // "network.wav" = "网络未连接", played as
-                                 // feedback when waking while disconnected).
-                                 // Empty = prompts disabled (wake starts the
-                                 // session directly, as before).
+    std::string prompt_dir;      // directory with device-side prompt WAVs
+                                 // (16k mono; "network.wav" = "网络未连接",
+                                 // played as feedback when waking while
+                                 // disconnected; "alarm.wav" = timer chime).
+                                 // Wake prompts are never played: a wake always
+                                 // goes straight to the server. Empty = all
+                                 // local prompts disabled.
     int protocol_version = 1;    // 1, 2, or 3
     int sample_rate = 16000;
     int playback_rate = 0;       // playback sample rate; 0 = use sample_rate.

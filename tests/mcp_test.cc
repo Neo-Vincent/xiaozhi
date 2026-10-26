@@ -29,10 +29,11 @@ using namespace xzcli;
 namespace {
 class MockPlayer : public IMediaPlayer {
 public:
-    bool Play(const std::string& url) override {
-        played_url = url;
-        state_ = PlayerState::kPlaying;
-        return true;
+    bool PlayList(const std::vector<std::string>& urls) override {
+        played_urls = urls;
+        played_url = urls.empty() ? "" : urls.front();
+        state_ = urls.empty() ? PlayerState::kIdle : PlayerState::kPlaying;
+        return !urls.empty();
     }
     void Pause() override { state_ = PlayerState::kPaused; }
     void Resume() override { state_ = PlayerState::kPlaying; }
@@ -47,6 +48,7 @@ public:
     void SetRenderReferenceCallback(RenderReferenceCallback) override {}
     PlayerState state_ = PlayerState::kIdle;
     std::string played_url;
+    std::vector<std::string> played_urls;
     TrackEndedCallback ended_cb;
 };
 
@@ -245,6 +247,8 @@ int main() {
               "led.set_mode schema has an enum");
         Check(r.find("\"minimum\":0") != std::string::npos,
               "integer params carry minimum");
+        Check(r.find("\"anyOf\"") != std::string::npos,
+              "music.play url schema accepts string or array");
     }
 
     // Pagination: the 5 KB tools force a nextCursor. Walk the cursor chain and
@@ -287,6 +291,25 @@ int main() {
     }
     Check(player.played_url == "http://example.com/song.mp3",
           "self.music.play invokes the player");
+
+    // music.play with a URL array: the whole playlist is handed to the player.
+    call("self.music.play",
+         "{\"url\":[\"http://example.com/a.mp3\",\"http://example.com/b.mp3\"]}", 12);
+    if (!wait_reply(3000)) {
+        Check(false, "async self.music.play (playlist) produced a reply");
+    }
+    Check(player.played_urls.size() == 2 &&
+              player.played_urls[0] == "http://example.com/a.mp3" &&
+              player.played_urls[1] == "http://example.com/b.mp3",
+          "self.music.play passes the URL array through");
+
+    // A non-string array element is rejected by schema validation.
+    call("self.music.play", "{\"url\":[\"http://example.com/a.mp3\",42]}", 13);
+    {
+        std::string r = get_reply();
+        Check(r.find("\"error\"") != std::string::npos && r.find("-32602") != std::string::npos,
+              "self.music.play rejects a non-string array element");
+    }
 
     call("self.music.get_status", "{}", 11);
     Check(ReplyText(get_reply()).find("\"position_ms\":1234") != std::string::npos,
