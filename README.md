@@ -67,7 +67,7 @@ src/                 CLI 源码
   prompt.*           设备端本地提示音播放（"网络未连接"/定时提醒，WAV 解析 + 播放 + AEC 参考）
   app.*              CLI 主循环与状态机
   config.*           配置解析
-  log_store.*        设备日志环形缓冲（状态转移 + 收发消息，供 /log 网页查看）
+  log_store.*        设备日志环形缓冲（可选，默认不编译；`XZ_ENABLE_LOG_PAGE=ON` 时供 /log 网页查看）
 prompts/             本地提示音 WAV（network.wav="网络未连接"、alarm.wav=定时提醒，16k mono）
 tools/
   i2creg.c           i2c 寄存器读取小工具（调试 ES7243/AK7755 用，需 root）
@@ -131,19 +131,24 @@ cmake --build build -j$(nproc)
                       `aec_render_delay_ms` 等原始值，供程序调用；百分比、时长等由前端自行计算）
 - `POST /api/aec/calibrate` 触发 AEC 回声延迟校准（播放测试音约 6s 后返回实测延迟，
                       `{"ok":true,"aec_render_delay_ms":670}`；结果自动写回配置并持久化）
-- `GET  /chat`       对话框聊天页（气泡 UI + 输入框，每 2 秒轮询）
+- `GET  /chat`       对话框聊天页（气泡 UI + 输入框，每 2 秒轮询；语音输入的 ASR 识别结果
+                      以「我」的气泡显示）
 - `POST /api/chat`   发送文本到服务器（`{"type":"listen","state":"detect","text":"..."}` 格式）
 - `GET  /api/chat`   对话历史 JSON（user/assistant 消息）
-- `GET  /log`        设备日志页（终端风格，JS 每秒轮询 `/api/log` 增量追加；含「清空」按钮）
+- `GET  /log`        设备日志页（**需 `-DXZ_ENABLE_LOG_PAGE=ON`，默认不编译**；终端风格，
+                      JS 每秒轮询 `/api/log` 增量追加；含「清空」按钮）
 - `GET  /api/log`    设备日志 JSON（滚动环形缓冲，最多 2000 条；支持 `?since=<seq>` 增量拉取、
                       `?limit=<n>` 上限）。每条含 `seq`/`time`（`YYYY-MM-DD HH:MM:SS.mmm`）/
                      `category`/`message`
-- `POST /api/log/clear` 清空设备日志
+- `POST /api/log/clear` 清空设备日志（同样仅在 `XZ_ENABLE_LOG_PAGE=ON` 时存在）
 
 保存后的配置写入 `--config-file` 指定的 JSON 文件，下次启动时自动加载；连接服务器失败时
 CLI 会保持运行，方便通过网页修改配置后重启。
 
 ### 设备日志页
+
+日志页默认**不编译**（CMake 选项 `XZ_ENABLE_LOG_PAGE=OFF`），需要调试时加
+`-DXZ_ENABLE_LOG_PAGE=ON`；关闭时 /log 页面、/api/log 接口和内存里的日志环形缓冲都不存在。
 
 `/log` 页实时显示三类带时间戳的事件（环形缓冲，滚动保留最近 2000 条）：
 
@@ -167,6 +172,9 @@ adb shell "cd /data/local/tmp/xz && LD_LIBRARY_PATH=. \
 `/chat` 页提供一个文字聊天界面：输入文字 → R1 以
 `{"type":"listen","state":"detect","text":"..."}` 发给服务器 → 服务器走意图分析 + LLM 流程，
 回复 TTS 语音（R1 播放），同时对话历史回填到页面显示。
+
+语音对话时，服务器返回的 `stt` 消息（ASR 识别结果）也会写入对话历史，以「我」的气泡显示，
+因此页面能同时看到「用户说了什么」和「助手回复了什么」。
 
 > 协议细节：**助手回复文本来自 `tts` 消息的 `state="sentence_start"` 的 `text` 字段**，
 > 每句一条。`llm` 消息只携带情绪（`emotion:"happy"`，其 `text` 字段是情绪 emoji，如 `🙂`），

@@ -106,14 +106,17 @@ std::string EmotionToEmoji(const std::string& emotion) {
 
 App::App(const Config& config) : config_(config) {
     // Centralized state-change logging: every transition funnels through the
-    // state machine, so a single listener records /log entries + stderr.
+    // state machine, so a single listener records stderr (+ /log entries when
+    // the log viewer is compiled in).
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
         fprintf(stderr, "\r[state] %s -> %s\n", StateName(old_state), StateName(new_state));
+#if XZ_ENABLE_LOG_PAGE
         if (log_store_) {
             char buf[128];
             snprintf(buf, sizeof(buf), "%s -> %s", StateName(old_state), StateName(new_state));
             log_store_->Add("state", buf);
         }
+#endif
     });
     // Restore persisted timers/alarms (self.timer.*). Past one-shot entries are
     // dropped, past daily entries roll forward.
@@ -449,9 +452,11 @@ void App::InitProtocol() {
         }
     });
     protocol_->OnTraffic([this](bool incoming, const std::string& text) {
+#if XZ_ENABLE_LOG_PAGE
         if (log_store_) {
             log_store_->Add(incoming ? "server" : "send", text);
         }
+#endif
     });
     // Fired on the network thread (inside Poll/Connect) or, during Connect, as
     // its initial Close(). Never touch state here: queue the transition.
@@ -832,9 +837,21 @@ void App::HandleServerJson(const cJSON* root) {
         }
     } else if (t == "stt") {
         const cJSON* text = cJSON_GetObjectItem(root, "text");
-        if (cJSON_IsString(text)) {
+        if (cJSON_IsString(text) && text->valuestring[0] != '\0') {
             fprintf(stderr, "\n[asr] %s\n", text->valuestring);
             XZ_LOGI("[asr] %s", text->valuestring);
+            // The server sends the recognized utterance as an "stt" message.
+            // Record it as a user chat entry so the /chat web page shows what
+            // the ASR heard. Text typed into the web page is already recorded
+            // by SendChatText(), so skip an exact echo of the last user entry.
+            std::lock_guard<std::mutex> lock(chat_mutex_);
+            const bool duplicate =
+                !chat_history_.empty() && chat_history_.back().role == "user" &&
+                chat_history_.back().text == text->valuestring;
+            if (!duplicate) {
+                chat_history_.push_back({"user", text->valuestring});
+                chat_done_ = chat_history_.size();
+            }
         }
     } else if (t == "llm") {
         // The "llm" message carries the emotion for display, e.g.
@@ -2350,10 +2367,14 @@ int App::Run() {
             config_.config_path = "xiaozhi_config.json";
         }
         http_server_ = std::make_unique<HttpServer>(config_.http_port);
+#if XZ_ENABLE_LOG_PAGE
         log_store_ = std::make_unique<LogStore>();
+#endif
         config_server_ = std::make_unique<ConfigServer>(config_.config_path, config_);
         config_server_->SetConfigMutex(&config_mutex_);
+#if XZ_ENABLE_LOG_PAGE
         config_server_->SetLogStore(log_store_.get());
+#endif
         config_server_->Attach(*http_server_);
         config_server_->OnConfigSaved([this](const Config& cfg) {
             fprintf(stderr, "\n[config] saved by web UI; server_url=%s\n",

@@ -127,6 +127,7 @@ cmake -S "$ROOT/android" -B "$CMAKE_OUT" \
     -DXZ_OPENSSL_SSL_LIB="$OPENSSL_SSL" \
     -DXZ_OPENSSL_CRYPTO_LIB="$OPENSSL_CRYPTO" \
     -DXZ_MINIMP3_INCLUDE="$MINIMP3_INC" \
+    -DXZ_ENABLE_LOG_PAGE="${XZ_ENABLE_LOG_PAGE:-OFF}" \
     "${SRC_ARGS[@]}"
 cmake --build "$CMAKE_OUT" -j"$(nproc)"
 cp "$CMAKE_OUT/libxiaozhi.so" "$LIB_OUT/"

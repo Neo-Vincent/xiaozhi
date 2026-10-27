@@ -25,6 +25,10 @@ option(XZ_USE_MNN_KWS "Use the MNN keyword spotter for wake-word detection" ON)
 # Neural VAD backend: the Silero VAD ported to MNN (src/vad_mnn), sharing the
 # MNN build with the KWS. When OFF, VadDetector falls back to the energy gate.
 option(XZ_USE_MNN_VAD "Use the MNN Silero VAD for voice activity detection" ON)
+# Web log viewer: /log page + /api/log endpoints + the rolling log buffer fed
+# by state transitions and protocol traffic. Off by default (debug-only; the
+# buffer would otherwise keep up to 2000 entries in RAM).
+option(XZ_ENABLE_LOG_PAGE "Build the /log web log viewer" OFF)
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +125,6 @@ set(XZ_SOURCES
     src/websocket.cc
     src/protocol.cc
     src/log.cc
-    src/log_store.cc
     src/opus_codec.cc
     src/aec_calib.cc
     src/resampler.cc
@@ -154,6 +157,10 @@ set(XZ_SOURCES
 
 if(ANDROID)
     list(APPEND XZ_SOURCES src/audio_io_opensl.cc src/uni4mic_capture.cc)
+endif()
+
+if(XZ_ENABLE_LOG_PAGE)
+    list(APPEND XZ_SOURCES src/log_store.cc)
 endif()
 
 if(XZ_USE_RESPEAKER_BACKEND)
@@ -199,7 +206,8 @@ endif()
 
 # Let src/vad.cc know whether the MNN neural VAD is compiled in.
 target_compile_definitions(xiaozhi_cli PRIVATE
-    XZ_USE_MNN_VAD=$<BOOL:${XZ_USE_MNN_VAD}>)
+    XZ_USE_MNN_VAD=$<BOOL:${XZ_USE_MNN_VAD}>
+    XZ_ENABLE_LOG_PAGE=$<BOOL:${XZ_ENABLE_LOG_PAGE}>)
 
 target_include_directories(xiaozhi_cli PRIVATE
     src

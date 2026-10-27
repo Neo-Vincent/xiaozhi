@@ -50,7 +50,6 @@ SOURCES=(
     src/websocket.cc
     src/protocol.cc
     src/log.cc
-    src/log_store.cc
     src/opus_codec.cc
     src/aec_calib.cc
     src/resampler.cc
@@ -88,6 +87,10 @@ SOURCES=(
 )
 
 DEFS=(-DXZ_USE_MNN_VAD=1 -DXZ_USE_RESPEAKER_BACKEND)
+if [ "${XZ_ENABLE_LOG_PAGE:-0}" = "1" ]; then
+    SOURCES+=(src/log_store.cc)
+    DEFS+=(-DXZ_ENABLE_LOG_PAGE=1)
+fi
 INCS=(-I"$ROOT/src" -I"$ROOT/third_party" -I"$ROOT/third_party/cJSON"
       -I"$ROOT/third_party/minimp3"
       -I"$SYS/usr/include" -I"$SYS/usr/include/respeaker" -I"$SYS/usr/include/opus"

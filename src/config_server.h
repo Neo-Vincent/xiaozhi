@@ -34,6 +34,7 @@ struct LedControl {
 //   POST /config        -> save form fields to config file + memory
 //   GET  /status        -> connection status + system info (CPU, memory, music)
 //   GET  /chat          -> HTML chat UI
+//   GET  /log           -> HTML log viewer (only when XZ_ENABLE_LOG_PAGE)
 //   POST /api/chat      -> send a text message to the server
 //   GET  /api/chat      -> chat history as JSON
 //   GET  /api/status    -> status as JSON
@@ -113,10 +114,12 @@ public:
         led_control_cb_ = std::move(cb);
     }
 
+#if XZ_ENABLE_LOG_PAGE
     // Rolling log store fed by the application (state transitions + protocol
     // traffic); rendered by GET /log and drained by GET /api/log. Owned by the
     // caller (the App) and kept alive for the whole session.
     void SetLogStore(LogStore* store) { log_store_ = store; }
+#endif
 
     // WiFi (AP provisioning): status JSON, async connect trigger, and manual
     // AP on/off. Wired by the application to its IWifi controller.
@@ -151,9 +154,11 @@ private:
     void HandleWifiStatus(const HttpRequest& req, HttpResponse& res);
     void HandlePostWifiConnect(const HttpRequest& req, HttpResponse& res);
     void HandlePostWifiAp(const HttpRequest& req, HttpResponse& res);
+#if XZ_ENABLE_LOG_PAGE
     void HandleLog(const HttpRequest& req, HttpResponse& res);
     void HandleApiLog(const HttpRequest& req, HttpResponse& res);
     void HandleClearLog(const HttpRequest& req, HttpResponse& res);
+#endif
     int CurrentVolume() const;
 
     std::string config_path_;
@@ -178,7 +183,9 @@ private:
     std::function<std::string(const std::string&, const std::string&, bool)>
         wifi_connect_cb_;
     std::function<bool(bool enable)> wifi_ap_cb_;
+#if XZ_ENABLE_LOG_PAGE
     LogStore* log_store_ = nullptr;
+#endif
 };
 
 }  // namespace xzcli

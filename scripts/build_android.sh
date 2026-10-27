@@ -204,6 +204,7 @@ cmake -B "$ROOT/build-android" \
     -DOPENSSL_SSL_LIBRARY="$OPENSSL_PREFIX/lib/libssl.a" \
     -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_PREFIX/lib/libcrypto.a" \
     -DMINIMP3_INCLUDE_DIR="$ROOT/third_party/minimp3" \
+    -DXZ_ENABLE_LOG_PAGE="${XZ_ENABLE_LOG_PAGE:-OFF}" \
     "${SRC_ARGS[@]}" \
     "$ROOT"
 

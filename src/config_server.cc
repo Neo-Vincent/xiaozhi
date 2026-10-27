@@ -65,6 +65,7 @@ void ConfigServer::Attach(HttpServer& server) {
     server.OnGet("/chat", [this](const HttpRequest& req, HttpResponse& res) {
         HandleChat(req, res);
     });
+#if XZ_ENABLE_LOG_PAGE
     server.OnGet("/log", [this](const HttpRequest& req, HttpResponse& res) {
         HandleLog(req, res);
     });
@@ -74,6 +75,7 @@ void ConfigServer::Attach(HttpServer& server) {
     server.OnPost("/api/log/clear", [this](const HttpRequest& req, HttpResponse& res) {
         HandleClearLog(req, res);
     });
+#endif
     server.OnPost("/api/chat", [this](const HttpRequest& req, HttpResponse& res) {
         HandlePostChat(req, res);
     });
@@ -305,8 +307,11 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
 
     html << "<button type=\"submit\">保存</button>"
          << "<div id=\"saved\">已保存</div>"
-         << "<div class=\"hint\" style=\"margin-top:16px\"><a href=\"/status\">状态</a> | "
-            "<a href=\"/log\">日志</a></div>"
+         << "<div class=\"hint\" style=\"margin-top:16px\"><a href=\"/status\">状态</a>";
+#if XZ_ENABLE_LOG_PAGE
+    html << " | <a href=\"/log\">日志</a>";
+#endif
+    html << "</div>"
          << "</form>"
          << "<script>function save(e){e.preventDefault();const f=new FormData(e.target);"
             "fetch('/config',{method:'POST',body:new URLSearchParams(f)}).then(r=>r.json()).then("
@@ -795,7 +800,11 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "setText('detail',j.detail||'');"
             "}catch(e){}}setInterval(refresh,1000);refresh();"
          << "</script>"
-         << "<p><a href=\"/\">返回配置</a> | <a href=\"/chat\">对话</a> | <a href=\"/log\">日志</a> | <a href=\"/status\">刷新</a></p></body></html>";
+         << "<p><a href=\"/\">返回配置</a> | <a href=\"/chat\">对话</a>"
+#if XZ_ENABLE_LOG_PAGE
+         << " | <a href=\"/log\">日志</a>"
+#endif
+         << " | <a href=\"/status\">刷新</a></p></body></html>";
     res.content_type = "text/html; charset=utf-8";
     res.body = html.str();
 }
@@ -883,6 +892,7 @@ void ConfigServer::HandleGetChatHistory(const HttpRequest& req, HttpResponse& re
     cJSON_Delete(root);
 }
 
+#if XZ_ENABLE_LOG_PAGE
 void ConfigServer::HandleLog(const HttpRequest& req, HttpResponse& res) {
     (void)req;
     // Static page: JS polls /api/log?since=<last_seq> every second and appends
@@ -997,5 +1007,6 @@ void ConfigServer::HandleClearLog(const HttpRequest& req, HttpResponse& res) {
     res.content_type = "application/json";
     res.body = "{\"ok\":true}";
 }
+#endif  // XZ_ENABLE_LOG_PAGE
 
 }  // namespace xzcli

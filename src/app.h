@@ -372,8 +372,11 @@ private:
     // when the prompt finishes).
     bool alarm_paused_music_ = false;
     // Rolling log fed by state transitions + protocol traffic, served by the
-    // web UI at /log (see log_store.h).
+    // web UI at /log (see log_store.h). Compiled only when XZ_ENABLE_LOG_PAGE
+    // is on (off by default).
+#if XZ_ENABLE_LOG_PAGE
     std::unique_ptr<LogStore> log_store_;
+#endif
     // Recent physical key events (reported from the foreground activity via the
     // framework KeyEvent path); rendered by the /status web page.
     KeyMonitor key_monitor_;

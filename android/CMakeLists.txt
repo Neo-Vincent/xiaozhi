@@ -6,6 +6,9 @@ project(xiaozhi_android_lib C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_STANDARD 11)
 
+# Web log viewer (/log + /api/log + rolling log buffer). Off by default.
+option(XZ_ENABLE_LOG_PAGE "Build the /log web log viewer" OFF)
+
 find_library(OPENSL_LIB OpenSLES REQUIRED)
 find_library(LOG_LIB log REQUIRED)
 
@@ -25,7 +28,6 @@ set(SOURCES
     ${XZ_SRC_DIR}/websocket.cc
     ${XZ_SRC_DIR}/protocol.cc
     ${XZ_SRC_DIR}/log.cc
-    ${XZ_SRC_DIR}/log_store.cc
     ${XZ_SRC_DIR}/opus_codec.cc
     ${XZ_SRC_DIR}/aec.cc
     ${XZ_SRC_DIR}/aec_calib.cc
@@ -73,6 +75,10 @@ set(SOURCES
 
 add_library(xiaozhi SHARED ${SOURCES})
 
+if(XZ_ENABLE_LOG_PAGE)
+    target_sources(xiaozhi PRIVATE ${XZ_SRC_DIR}/log_store.cc)
+endif()
+
 target_include_directories(xiaozhi PRIVATE
     ${XZ_SRC_DIR}
     ${XZ_THIRD_PARTY_DIR}
@@ -91,6 +97,7 @@ target_compile_definitions(xiaozhi PRIVATE
     XZ_USE_JNI_WIFI
     XZ_USE_JNI_VOLUME
     XZ_USE_MNN_VAD=1
+    XZ_ENABLE_LOG_PAGE=$<BOOL:${XZ_ENABLE_LOG_PAGE}>
 )
 
 target_link_libraries(xiaozhi PRIVATE ${OPENSL_LIB})

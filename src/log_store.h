@@ -6,6 +6,14 @@
 #include <string>
 #include <vector>
 
+// Build-time switch for the /log web viewer (state changes + protocol traffic).
+// Disabled by default: normal builds do not carry the rolling buffer, the /log
+// page, or its /api/log endpoints. Enable with -DXZ_ENABLE_LOG_PAGE=ON when
+// debugging the device from a browser.
+#ifndef XZ_ENABLE_LOG_PAGE
+#define XZ_ENABLE_LOG_PAGE 0
+#endif
+
 namespace xzcli {
 
 // One entry in the device log viewer. `time` is the wall-clock timestamp
