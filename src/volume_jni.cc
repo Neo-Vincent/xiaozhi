@@ -12,6 +12,7 @@
 
 #include <jni.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -20,6 +21,13 @@ namespace {
 JavaVM* g_vol_vm = nullptr;
 jclass g_vol_bridge = nullptr;
 std::mutex g_vol_init_mutex;
+// Resolved once in nativeInit() (on a Java thread with the app's class loader)
+// and cached: resolving a method ID on every call is surprisingly expensive on
+// ART (JNI::GetStaticMethodID takes the class linker lock; concurrent capture /
+// HTTP callers were seen waiting there on the R1) and this used to be on the
+// per-10 ms AEC render path.
+std::atomic<jmethodID> g_vol_get{nullptr};
+std::atomic<jmethodID> g_vol_set{nullptr};
 
 JNIEnv* GetVolEnv() {
     if (g_vol_vm == nullptr) {
@@ -33,6 +41,13 @@ JNIEnv* GetVolEnv() {
         return nullptr;
     }
     return env;
+}
+
+// Clear a pending Java exception so the next JNI call is well-defined.
+void ClearJavaException(JNIEnv* env) {
+    if (env != nullptr && env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
 }
 
 }  // namespace
@@ -50,6 +65,16 @@ Java_com_xiaozhi_cli_VolumeBridge_nativeInit(JNIEnv* env, jclass) {
             env->DeleteLocalRef(c);
         }
     }
+    if (g_vol_bridge != nullptr) {
+        if (g_vol_get.load() == nullptr) {
+            g_vol_get.store(env->GetStaticMethodID(g_vol_bridge, "volume", "()I"));
+            ClearJavaException(env);
+        }
+        if (g_vol_set.load() == nullptr) {
+            g_vol_set.store(env->GetStaticMethodID(g_vol_bridge, "setVolume", "(I)V"));
+            ClearJavaException(env);
+        }
+    }
 }
 
 namespace xzcli {
@@ -63,17 +88,34 @@ public:
     int Volume() const override {
         JNIEnv* env = GetVolEnv();
         if (env == nullptr || g_vol_bridge == nullptr) return -1;
-        jmethodID m = env->GetStaticMethodID(g_vol_bridge, "volume", "()I");
-        if (m == nullptr) return -1;
-        return env->CallStaticIntMethod(g_vol_bridge, m);
+        jmethodID m = g_vol_get.load();
+        if (m == nullptr) {
+            m = env->GetStaticMethodID(g_vol_bridge, "volume", "()I");
+            if (m == nullptr) {
+                ClearJavaException(env);
+                return -1;
+            }
+            g_vol_get.store(m);
+        }
+        jint v = env->CallStaticIntMethod(g_vol_bridge, m);
+        ClearJavaException(env);
+        return static_cast<int>(v);
     }
 
     void SetVolume(int percent) override {
         JNIEnv* env = GetVolEnv();
         if (env == nullptr || g_vol_bridge == nullptr) return;
-        jmethodID m = env->GetStaticMethodID(g_vol_bridge, "setVolume", "(I)V");
-        if (m == nullptr) return;
-        env->CallStaticVoidMethod(g_vol_bridge, m, percent);
+        jmethodID m = g_vol_set.load();
+        if (m == nullptr) {
+            m = env->GetStaticMethodID(g_vol_bridge, "setVolume", "(I)V");
+            if (m == nullptr) {
+                ClearJavaException(env);
+                return;
+            }
+            g_vol_set.store(m);
+        }
+        env->CallStaticVoidMethod(g_vol_bridge, m, static_cast<jint>(percent));
+        ClearJavaException(env);
     }
 };
 

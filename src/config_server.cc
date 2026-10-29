@@ -97,6 +97,11 @@ void ConfigServer::Attach(HttpServer& server) {
             input_status_provider_(vad_speaking, mic_level, wake_count, wake_ago_s,
                                    kws_ready);
         }
+        bool uplink_gate_open = false;
+        int followup_remaining_ms = 0;
+        if (conversation_status_provider_) {
+            conversation_status_provider_(uplink_gate_open, followup_remaining_ms);
+        }
         std::string capture_info;
         bool capture_4mic = false;
         if (capture_status_provider_) {
@@ -133,6 +138,8 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddStringToObject(root, "detail", detail.c_str());
         cJSON_AddBoolToObject(root, "vad_speaking", vad_speaking);
         cJSON_AddNumberToObject(root, "mic_level", mic_level);
+        cJSON_AddBoolToObject(root, "uplink_gate_open", uplink_gate_open);
+        cJSON_AddNumberToObject(root, "followup_remaining_ms", followup_remaining_ms);
         cJSON_AddStringToObject(root, "capture", capture_info.c_str());
         cJSON_AddBoolToObject(root, "capture_4mic", capture_4mic);
         cJSON_AddNumberToObject(root, "wake_count", wake_count);
@@ -292,6 +299,59 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
             "避免服务器把设备自己的声音当成用户（默认 400，0=关闭）。尾巴仍被识别就调大，回复后第一个字被吃掉就调小</div>";
     html << "</div><div></div></div>";
 
+    html << "<div class=\"row\"><div>";
+    html << "<label for=\"continuous_mode\">连续对话模式</label>"
+         << "<select id=\"continuous_mode\" name=\"continuous_mode\">"
+         << "<option value=\"followup\""
+         << (cfg_.continuous_mode != "always" ? " selected" : "") << ">追问窗口（推荐）</option>"
+         << "<option value=\"always\""
+         << (cfg_.continuous_mode == "always" ? " selected" : "") << ">始终聆听（旧行为）</option>"
+         << "</select>"
+         << "<div class=\"hint\">追问窗口：回答结束后只开一小段时间；没人说话就结束会话，"
+            "电视/旁人说话不会被当成指令。始终聆听=旧行为，麦克风一直上传到服务器结束会话</div>";
+    html << "</div><div>";
+    html << "<label for=\"session_idle_timeout_s\">会话空闲结束 (秒)</label>"
+         << "<input type=\"text\" id=\"session_idle_timeout_s\" name=\"session_idle_timeout_s\" value=\""
+         << cfg_.session_idle_timeout_s << "\">"
+         << "<div class=\"hint\">兜底：用户和服务器都静音超过该时间就结束会话；0=只靠服务器/120s</div>";
+    html << "</div></div>";
+
+    html << "<div class=\"row\"><div>";
+    html << "<label for=\"first_turn_window_ms\">首轮窗口 (ms)</label>"
+         << "<input type=\"text\" id=\"first_turn_window_ms\" name=\"first_turn_window_ms\" value=\""
+         << cfg_.first_turn_window_ms << "\">"
+         << "<div class=\"hint\">唤醒后等待用户开口的时间；超时结束会话（默认 10000）</div>";
+    html << "</div><div>";
+    html << "<label for=\"followup_window_ms\">追问窗口 (ms)</label>"
+         << "<input type=\"text\" id=\"followup_window_ms\" name=\"followup_window_ms\" value=\""
+         << cfg_.followup_window_ms << "\">"
+         << "<div class=\"hint\">助手回答完后等待下一句的时间；窗口内可直接说话，无需再唤醒（默认 8000）</div>";
+    html << "</div></div>";
+
+    html << "<div class=\"row\"><div>";
+    html << "<label><input type=\"checkbox\" name=\"uplink_vad_gate\""
+         << (cfg_.uplink_vad_gate ? " checked" : "") << "> 本地 VAD 上行门控</label>"
+         << "<div class=\"hint\">聆听时先由本地 VAD 确认有人说话才上传；等待期间上传静音，"
+            "避免环境噪声被服务器 ASR 成指令。建议保持开启</div>";
+    html << "</div><div>";
+    html << "<label for=\"uplink_open_ms\">开麦最短语音 (ms)</label>"
+         << "<input type=\"text\" id=\"uplink_open_ms\" name=\"uplink_open_ms\" value=\""
+         << cfg_.uplink_open_ms << "\">"
+         << "<div class=\"hint\">连续检测到语音多久才打开上行，过滤咳嗽/碰撞/短噪声（默认 300）</div>";
+    html << "</div></div>";
+
+    html << "<div class=\"row\"><div>";
+    html << "<label for=\"uplink_preroll_ms\">上行预滚 (ms)</label>"
+         << "<input type=\"text\" id=\"uplink_preroll_ms\" name=\"uplink_preroll_ms\" value=\""
+         << cfg_.uplink_preroll_ms << "\">"
+         << "<div class=\"hint\">打开上行前补传的音频，避免 VAD 延迟吃掉第一个字（默认 500）</div>";
+    html << "</div><div>";
+    html << "<label for=\"uplink_max_turn_ms\">单轮最长上传 (ms)</label>"
+         << "<input type=\"text\" id=\"uplink_max_turn_ms\" name=\"uplink_max_turn_ms\" value=\""
+         << cfg_.uplink_max_turn_ms << "\">"
+         << "<div class=\"hint\">安全阀：单轮上传超过该时间仍无服务器回复就关闭上行（默认 15000）</div>";
+    html << "</div></div>";
+
     // WiFi provisioning: AP hotspot status + target network form. Shown only
     // when the WiFi bridge is available (Android APK). The phone reaches this
     // page over the open hotspot, enters the target SSID/password, and the
@@ -385,6 +445,14 @@ void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
     cJSON_AddNumberToObject(root, "vad_threshold", cfg_.vad_threshold);
     cJSON_AddNumberToObject(root, "kws_preroll_frames", cfg_.kws_preroll_frames);
     cJSON_AddNumberToObject(root, "tx_resume_guard_ms", cfg_.tx_resume_guard_ms);
+    cJSON_AddNumberToObject(root, "session_idle_timeout_s", cfg_.session_idle_timeout_s);
+    cJSON_AddStringToObject(root, "continuous_mode", cfg_.continuous_mode.c_str());
+    cJSON_AddNumberToObject(root, "first_turn_window_ms", cfg_.first_turn_window_ms);
+    cJSON_AddNumberToObject(root, "followup_window_ms", cfg_.followup_window_ms);
+    cJSON_AddBoolToObject(root, "uplink_vad_gate", cfg_.uplink_vad_gate);
+    cJSON_AddNumberToObject(root, "uplink_open_ms", cfg_.uplink_open_ms);
+    cJSON_AddNumberToObject(root, "uplink_preroll_ms", cfg_.uplink_preroll_ms);
+    cJSON_AddNumberToObject(root, "uplink_max_turn_ms", cfg_.uplink_max_turn_ms);
     char* str = cJSON_Print(root);
     res.content_type = "application/json";
     res.body = str ? str : "{}";
@@ -460,6 +528,37 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
     if (req.form.count("tx_resume_guard_ms")) {
         cfg_.tx_resume_guard_ms =
             ClampInt(std::atoi(set_str("tx_resume_guard_ms").c_str()), 0, 2000);
+    }
+    if (req.form.count("continuous_mode")) {
+        const std::string mode = set_str("continuous_mode");
+        if (mode == "followup" || mode == "always") {
+            cfg_.continuous_mode = mode;
+        }
+    }
+    if (req.form.count("session_idle_timeout_s")) {
+        cfg_.session_idle_timeout_s =
+            ClampInt(std::atoi(set_str("session_idle_timeout_s").c_str()), 0, 3600);
+    }
+    if (req.form.count("first_turn_window_ms")) {
+        cfg_.first_turn_window_ms = ClampInt(
+            std::atoi(set_str("first_turn_window_ms").c_str()), 0, 60000);
+    }
+    if (req.form.count("followup_window_ms")) {
+        cfg_.followup_window_ms = ClampInt(
+            std::atoi(set_str("followup_window_ms").c_str()), 0, 60000);
+    }
+    cfg_.uplink_vad_gate = req.form.count("uplink_vad_gate") > 0;
+    if (req.form.count("uplink_open_ms")) {
+        cfg_.uplink_open_ms =
+            ClampInt(std::atoi(set_str("uplink_open_ms").c_str()), 0, 5000);
+    }
+    if (req.form.count("uplink_preroll_ms")) {
+        cfg_.uplink_preroll_ms =
+            ClampInt(std::atoi(set_str("uplink_preroll_ms").c_str()), 0, 3000);
+    }
+    if (req.form.count("uplink_max_turn_ms")) {
+        cfg_.uplink_max_turn_ms =
+            ClampInt(std::atoi(set_str("uplink_max_turn_ms").c_str()), 0, 120000);
     }
 
     // Snapshot under the lock, then release before disk I/O and the user
@@ -693,6 +792,7 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "<div id=\"keyrecent\" style=\"font-size:11px;color:#555;font-family:monospace;"
             "max-height:120px;overflow:auto;margin-top:4px\"></div></td></tr>"
          << "<tr><th>VAD 检测</th><td id=\"vad\">-</td></tr>"
+         << "<tr><th>连续对话</th><td id=\"followup\">-</td></tr>"
          << "<tr><th>唤醒引擎</th><td id=\"kwsready\">-</td></tr>"
          << "<tr><th>唤醒次数</th><td id=\"wakecnt\">0</td></tr>"
          << "<tr><th>最近唤醒</th><td id=\"wakeago\">未唤醒</td></tr>"
@@ -781,6 +881,9 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "setText('music',j.music||'未播放');"
             "setHtml('vad',j.vad_speaking?'<span class=\"ok\">有人说话</span>':"
             "'<span class=\"bad\">无人说话</span>');"
+            "setHtml('followup',j.uplink_gate_open?'<span class=\"ok\">正在上传语音</span>':"
+            "((j.followup_remaining_ms||0)>0?'追问窗口 '"
+            "+Math.ceil((j.followup_remaining_ms||0)/1000)+'s':'未开麦'));"
             "const l=j.mic_level||0;setText('micv',l+'%');"
             "document.getElementById('micbar').style.width=l+'%';"
             "setText('miclabel',j.capture_4mic?'Mic 电平（uni4mic）':'Mic 电平');"

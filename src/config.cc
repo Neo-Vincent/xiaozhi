@@ -73,6 +73,23 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsBool(v)) cfg.barge_in = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "session_idle_timeout_s");
     if (cJSON_IsNumber(v)) cfg.session_idle_timeout_s = v->valueint;
+    v = cJSON_GetObjectItem(root, "continuous_mode");
+    if (cJSON_IsString(v) && (std::strcmp(v->valuestring, "followup") == 0 ||
+                              std::strcmp(v->valuestring, "always") == 0)) {
+        cfg.continuous_mode = v->valuestring;
+    }
+    v = cJSON_GetObjectItem(root, "first_turn_window_ms");
+    if (cJSON_IsNumber(v)) cfg.first_turn_window_ms = v->valueint;
+    v = cJSON_GetObjectItem(root, "followup_window_ms");
+    if (cJSON_IsNumber(v)) cfg.followup_window_ms = v->valueint;
+    v = cJSON_GetObjectItem(root, "uplink_vad_gate");
+    if (cJSON_IsBool(v)) cfg.uplink_vad_gate = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "uplink_open_ms");
+    if (cJSON_IsNumber(v)) cfg.uplink_open_ms = v->valueint;
+    v = cJSON_GetObjectItem(root, "uplink_preroll_ms");
+    if (cJSON_IsNumber(v)) cfg.uplink_preroll_ms = v->valueint;
+    v = cJSON_GetObjectItem(root, "uplink_max_turn_ms");
+    if (cJSON_IsNumber(v)) cfg.uplink_max_turn_ms = v->valueint;
     v = cJSON_GetObjectItem(root, "use_keyboard");
     if (cJSON_IsBool(v)) cfg.use_keyboard = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "mic_gain");
@@ -148,6 +165,13 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddBoolToObject(root, "full_duplex", cfg.full_duplex);
     cJSON_AddBoolToObject(root, "barge_in", cfg.barge_in);
     cJSON_AddNumberToObject(root, "session_idle_timeout_s", cfg.session_idle_timeout_s);
+    cJSON_AddStringToObject(root, "continuous_mode", cfg.continuous_mode.c_str());
+    cJSON_AddNumberToObject(root, "first_turn_window_ms", cfg.first_turn_window_ms);
+    cJSON_AddNumberToObject(root, "followup_window_ms", cfg.followup_window_ms);
+    cJSON_AddBoolToObject(root, "uplink_vad_gate", cfg.uplink_vad_gate);
+    cJSON_AddNumberToObject(root, "uplink_open_ms", cfg.uplink_open_ms);
+    cJSON_AddNumberToObject(root, "uplink_preroll_ms", cfg.uplink_preroll_ms);
+    cJSON_AddNumberToObject(root, "uplink_max_turn_ms", cfg.uplink_max_turn_ms);
     cJSON_AddBoolToObject(root, "use_keyboard", cfg.use_keyboard);
     cJSON_AddNumberToObject(root, "mic_gain", cfg.mic_gain_db);
     cJSON_AddNumberToObject(root, "vad_pre_gate_db", cfg.vad_pre_gate_db);

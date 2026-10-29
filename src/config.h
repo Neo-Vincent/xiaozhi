@@ -74,11 +74,38 @@ struct Config {
                                // this off, only the wake word (KWS) interrupts the
                                // assistant. Requires an echo-cancelled capture
                                // (effective full_duplex) to be meaningful.
-    int session_idle_timeout_s = 0;  // While a session is open and both the user
+    int session_idle_timeout_s = 8;  // While a session is open and both the user
                                // and the server have been silent this long, end
                                // the conversation locally (like the server's
                                // session.end) instead of waiting for the 120 s
-                               // protocol timeout. 0 = disabled.
+                               // protocol timeout. 0 = disabled. The follow-up
+                               // window below normally ends the session first;
+                               // this is the fallback for exceptional cases.
+    // Continuous-conversation policy. "followup" (default) keeps the session
+    // open only inside a bounded window after a wake or the assistant's reply;
+    // if nobody speaks, the device ends the session locally and goes back to
+    // wake-word-only monitoring. "always" is the old behavior (the mic streams
+    // to the server until the server ends the session or the 120 s timeout).
+    std::string continuous_mode = "followup";
+    int first_turn_window_ms = 10000;  // after wake/key: how long the user has
+                               // to start the first utterance
+    int followup_window_ms = 8000;     // after tts:stop: how long the user has
+                               // to start a follow-up utterance without waking
+                               // the device again
+    bool uplink_vad_gate = true;  // while listening, only upload after a local
+                               // VAD-confirmed speech onset (sustained for
+                               // uplink_open_ms); upload digital silence while
+                               // waiting. Prevents background speech/noise from
+                               // reaching the server ASR. Requires a local VAD
+                               // (otherwise the energy fallback is used).
+    int uplink_open_ms = 300;  // sustained local speech needed to open the
+                               // uplink; filters coughs, clicks and short noise
+    int uplink_preroll_ms = 500;  // audio kept before the onset and sent when
+                               // the gate opens, so the first syllable is not
+                               // clipped by the VAD's detection latency
+    int uplink_max_turn_ms = 15000;  // safety: close a gate that stayed open
+                               // this long without a server reply (prevents an
+                               // endless upload if the server never answers)
     bool use_audio = true;     // set false for headless protocol testing
     int mic_gain_db = 18;      // extra fixed digital gain (dB) for a quiet mic,
                                // applied on the RAW capture BEFORE AEC/VAD/encode

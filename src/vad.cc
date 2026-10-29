@@ -110,6 +110,7 @@ void VadDetector::Process(const int16_t* data, size_t samples) {
             const bool detected =
                 neural_vad_.AcceptWaveform(float_buf_.data(),
                                            static_cast<int32_t>(samples));
+            detected_.store(detected);
             if (detected) {
                 neural_feed_frames_ = 0;
             } else if (++neural_feed_frames_ > kNeuralResetNoSpeechFrames) {
@@ -122,12 +123,16 @@ void VadDetector::Process(const int16_t* data, size_t samples) {
             neural_silent_frames_ = 0;
         } else if (neural_silent_frames_ < kNeuralHangoverFrames) {
             // Quiet frame inside a short pause: keep the current speaking state
-            // (hangover) without running the neural VAD.
+            // (hangover) without running the neural VAD. raw detected() drops
+            // immediately so the uplink gate does not mistake the hangover for
+            // fresh speech.
+            detected_.store(false);
             neural_silent_frames_++;
         } else {
             // Sustained silence: close the utterance. The neural VAD never sees
             // these silent frames (pre-gate), so without an explicit reset its
             // internal segment state would keep reporting speech forever.
+            detected_.store(false);
             speaking_.store(false);
             neural_vad_.Reset();
         }
@@ -139,6 +144,7 @@ void VadDetector::Process(const int16_t* data, size_t samples) {
     constexpr double kSpeechDb = -42.0;
     constexpr double kSilenceDb = -48.0;
     constexpr int kHangoverFrames = 3;
+    detected_.store(db >= kSpeechDb);
     if (db >= kSpeechDb) {
         speaking_.store(true);
         silent_frames_ = 0;
@@ -163,6 +169,7 @@ void VadDetector::Reset() {
 #endif
     silent_frames_ = 0;
     speaking_.store(false);
+    detected_.store(false);
 }
 
 }  // namespace xzcli

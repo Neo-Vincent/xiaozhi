@@ -197,6 +197,10 @@ sudo bash ~/xiaozhi-cli/respeaker/install.sh --uninstall
 | `vad_trigger` | `false` | 用真实 KWS，不用 VAD 触发 |
 | `full_duplex` | `true` | 全双工：VEP 已完成 AEC，播报时麦克风持续上行，本地 VAD 检测到用户说话即打断（无需唤醒词）。`false` 退回半双工 |
 | `session_idle_timeout_s` | `20` | 会话内用户与服务器都静音超过 20s 就在本地结束会话（0=关闭，靠服务器/120s） |
+| `continuous_mode` | `followup` | 回答后只在追问窗口内继续聆听，没人说话就本地结束会话；`always`=旧行为 |
+| `first_turn_window_ms` / `followup_window_ms` | `10000` / `8000` | 首轮/追问窗口时长（ms） |
+| `uplink_vad_gate` | `true` | 聆听时由本地 VAD 确认持续人声才上传；等待期间上传静音，避免环境噪声被 ASR 成指令 |
+| `uplink_open_ms` / `uplink_preroll_ms` | `300` / `500` | 开麦所需持续语音 / 开麦前补传预滚（ms） |
 | `mic_gain` | `12` | 把波束抬到合适电平供 KWS/上行 |
 | `prompt_dir` | `prompts` | 唤醒提示音（“在的”/“网络未连接”） |
 | `input_device` | `alsa_input.platform-sound_0.seeed-8ch` | SDK 采集源（PulseAudio source） |

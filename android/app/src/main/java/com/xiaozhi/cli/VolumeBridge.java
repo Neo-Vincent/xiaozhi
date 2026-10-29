@@ -17,6 +17,7 @@ public class VolumeBridge {
     private static final String TAG = "VolumeBridge";
 
     private static AudioManager sAudio;
+    private static int sMaxVolume = -1;
 
     public static void init(Context ctx) {
         try {
@@ -26,16 +27,22 @@ public class VolumeBridge {
             Log.e(TAG, "getSystemService failed", t);
             sAudio = null;
         }
+        sMaxVolume = -1;  // re-read from the (possibly new) AudioManager
         nativeInit();
     }
 
     private static int maxIndex() {
         if (sAudio == null) return 0;
+        // The max index is constant for a stream; cache it so the frequent
+        // volume() calls (AEC render scale, /api/status) do one binder call at
+        // most instead of two.
+        if (sMaxVolume > 0) return sMaxVolume;
         try {
-            return sAudio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            sMaxVolume = sAudio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
         } catch (Throwable t) {
-            return 0;
+            sMaxVolume = 0;
         }
+        return sMaxVolume;
     }
 
     /** Current system MUSIC volume as a percentage (0-100), or -1 if unavailable. */

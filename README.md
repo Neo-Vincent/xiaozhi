@@ -29,9 +29,11 @@ C++ 命令行客户端。使用自研的最小 RFC6455 WebSocket 客户端、Opu
   模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
   **KWS 覆盖 idle/not_connected/music/speaking**（speaking 播报中可随时唤醒打断；not_connected
-  未连接时唤醒会播「网络未连接」反馈提示音，见「本地提示音」），唯独 `kListening` 不跑：
-  进入会话后麦克风直接上传服务器（由服务器做 ASR/VAD），本地不再跑 VAD 判决
-  （仅保留电平表），省去整段对话期间的神经 VAD 推理开销。
+  未连接时唤醒会播「网络未连接」反馈提示音，见「本地提示音」），唯独 `kListening` 不跑
+  KWS：进入会话后由服务器做 ASR/VAD。**默认连续对话模式 `followup`** 下，聆听态仍会在
+  上行门控关闭时跑本地 VAD，只有确认到持续人声才把音频（含预滚）传给服务器；没人说话时
+  只上传静音，追问窗口结束就本地结束会话，避免电视/旁人说话被服务器误识别成指令
+  （详见「连续对话与上行门控」）。
 - **灯光（呼吸灯状态指示）**: 用 R1 的 `multi_leds0` 多色 LED 直观展示小智状态——**软件驱动呼吸**，
   亮度跟随实时音频电平（聆听=mic 电平、播报/音乐=播放电平），idle 用低亮度暖色避免蓝色光污染。
   详见「灯光（呼吸灯）」。网页和 MCP 提供总开关与手动测试。
@@ -470,9 +472,10 @@ sherpa-onnx/onnxruntime**。模型由 `scripts/fetch_models.sh` 下载 Silero v4
 `vad_speaking=false`；播放音乐/TV 噪声时（纯能量 VAD 会误判为语音）Silero 仍应为 `false`；
 人说话时快速变 `true`。
 
-> **作用域**：VAD 只在空闲/音乐态运行，用于门控唤醒词 KWS。`kListening` 会话期间麦克风绕过
-> 本地 VAD 直接上传服务器（服务器自己做 ASR/VAD），`vad_speaking` 此时固定为 `false`，
-> `mic_level` 电平表照常更新。
+> **作用域**：VAD 在空闲/音乐态用于门控唤醒词 KWS；`kListening` 会话期间在默认
+> `followup` 模式下还用于**上行门控**（见「连续对话与上行门控」）：门控关闭时本地上传静音、
+> 继续跑 VAD 等语音起始；门控打开后服务器接管 endpointing。`mic_level` 电平表全程照常更新。
+> `continuous_mode=always`（旧行为）下才是一直上传服务器、本地只留电平表。
 
 ## MCP 模块（音乐播放等工具）
 
@@ -615,11 +618,15 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
     连接无从开始；联网后需再次唤醒）。
 
 - **会话**：唤醒（或空格）→ `listen:start realtime` 连续流式会话。`tts:stop` **回到 kListening
-  继续对话**，不结束会话。会话结束只由三件事决定：
+  继续对话**，但默认只在**追问窗口**（`followup_window_ms`，默认 8 s）内继续聆听；窗口内没人
+  说话就本地结束会话（发 `listen:stop`）回到 idle。首轮唤醒后同样有 `first_turn_window_ms`
+  （默认 10 s）等待用户开口。会话结束由以下任一条件触发：
   1. 服务器调用 MCP **`self.session.end`**（用户说再见/拜拜）；
-  2. **120 s 无服务器数据**（对齐 ESP32 `Protocol::IsTimeout`；仅 kListening/kSpeaking 生效，
+  2. **追问/首轮窗口超时**（默认 8 s / 10 s，`continuous_mode=always` 时关闭）；
+  3. **本地会话空闲超时** `session_idle_timeout_s`（默认 8 s，兜底）；
+  4. **120 s 无服务器数据**（对齐 ESP32 `Protocol::IsTimeout`；仅 kListening/kSpeaking 生效，
      kMusic 播放中不触发）；
-  3. 断线。
+  5. 断线。
 - **播报停滞保护**：服务器发 `tts:start` 后若 **20 s 无任何服务器数据**（TTS 音频/消息），判定
   服务器挂死（如音乐搜索流程卡住），直接结束会话回 idle（唤醒打断的音乐一并恢复），不再死等
   120 s 超时。正常 TTS 音频连续下发，不会触发。
@@ -627,6 +634,58 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
   （假唤醒/静默）则恢复音乐，否则保持暂停（"有 TTS 则停止播放"）。会话中 `self.music.play` 播放的新歌
   由服务器 MCP 管理。
 - 已移除 `--vad-trigger` / `--always-stream`（原为调试用的非连续模式，统一为唤醒 → 连续会话）。
+
+### 连续对话与上行门控
+
+旧的连续对话实现是"唤醒后麦克风一直上传，直到服务器结束会话或 120 s 超时"。在电视、旁人聊天
+或持续噪声环境下，服务器 ASR 很容易把这些声音识别成指令，再触发 MCP 动作（"瞎搞"）。默认
+`continuous_mode=followup` 把它改成**按轮次开门**：
+
+```text
+Idle（只跑唤醒词）
+  │ 唤醒词 / OK 键
+  ▼
+首轮窗口 first_turn_window_ms（默认 10 s）
+  │ 本地 VAD 确认持续人声
+  ▼
+上行门控打开：预滚 + 本轮音频 → 服务器 ASR/LLM → TTS
+  │ tts:stop
+  ▼
+追问窗口 followup_window_ms（默认 8 s）
+  ├─ 本地 VAD 确认人声 → 下一轮，无需再唤醒
+  └─ 窗口内无人说话 → listen:stop → Idle
+```
+
+上行门控由 `src/uplink_gate.h` 实现：
+
+- **闭合**：只上传数字静音（时间轴连续，服务器 VAD 不会跳变），本地 VAD 继续检测。
+- **打开**：连续/累计检测到 `uplink_open_ms`（默认 300 ms）语音后打开，先补传
+  `uplink_preroll_ms`（默认 500 ms）的预滚，避免 VAD 延迟吃掉第一个字。
+- **整轮放行**：打开后不再逐帧切断，直到 `tts:start` / 会话结束 / `uplink_max_turn_ms`
+  （默认 15 s）安全阀，避免用户句中停顿被切碎。
+- **尾音保护**：`tts:stop` 后重置 VAD 和门控，并沿用 `tx_resume_guard_ms` 屏蔽扬声器尾音。
+
+配置（Web 配置页 / JSON 均可）：
+
+| 配置项 | 默认值 | 说明 |
+|---|---:|---|
+| `continuous_mode` | `followup` | `followup`=追问窗口；`always`=一直上传（配合 `session_idle_timeout_s=0` 才是完整旧行为） |
+| `first_turn_window_ms` | `10000` | 唤醒后等待首句的时间 |
+| `followup_window_ms` | `8000` | 回答结束后等待下一句的时间 |
+| `uplink_vad_gate` | `true` | 聆听时是否由本地 VAD 门控上行 |
+| `uplink_open_ms` | `300` | 持续语音多久才打开上行 |
+| `uplink_preroll_ms` | `500` | 打开前补传的音频 |
+| `uplink_max_turn_ms` | `15000` | 单轮最长上传安全阀 |
+| `session_idle_timeout_s` | `8` | 会话空闲兜底结束时间（0=关闭） |
+
+调参建议：误触发多 → 调大 `uplink_open_ms` / `vad_threshold`，或缩短
+`followup_window_ms`；说话开头被吃掉 → 调大 `uplink_preroll_ms`；觉得不够连续 →
+调大 `followup_window_ms`（或临时切 `always` 对比）。状态页的「连续对话」一栏会显示
+门控是否打开以及追问窗口剩余秒数。
+
+> 注意：本地 VAD 只能判断"有没有人声"，不能判断"是不是在跟小智说话"。追问窗口内如果
+> 电视/旁人恰好说了话，仍可能被服务器 ASR 识别；窗口越短、`uplink_open_ms` 越大，误触发
+> 越少，但连续对话的等待时间也越短。这是当前方案的固有权衡。
 
 ### MCP 扩展（会话控制 / 音乐通知）
 
@@ -654,7 +713,8 @@ kIdle ⇄ kListening ⇄ kSpeaking     （唤醒 → 连续会话，多轮对话
 }}
 ```
 
-> 服务器也可以不调用该工具，靠**120 s 无服务器数据**的超时让设备自行结束会话（见上节）。
+> 服务器也可以不调用该工具：默认 `followup` 模式下设备在追问窗口内没人说话就会本地结束会话；
+> **120 s 无服务器数据**只是最终兜底（见上节）。
 
 **2. `music.finished`（设备 → 服务器通知）**
 

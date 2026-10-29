@@ -3,6 +3,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -215,6 +216,9 @@ void App::OnMediaState(IMediaPlayer::PlayerState ps) {
         music_suspended_ = false;
         music_paused_by_tts_ = false;
         session_active_ = true;
+        // Music is the session's activity now; the mic is not the uplink.
+        followup_deadline_ms_.store(0);
+        ResetUplinkGate();
         SetState(DeviceState::kMusic);
     } else if (ps == IMediaPlayer::PlayerState::kPaused) {
         // A pause that was not ours (the server's music.pause tool): the track
@@ -224,6 +228,8 @@ void App::OnMediaState(IMediaPlayer::PlayerState ps) {
         if (State() == DeviceState::kMusic) {
             music_suspended_ = false;
             SetState(DeviceState::kListening);
+            ResetUplinkGate();
+            BeginFollowupWindow(followup_window_ms_, "music paused");
         }
     } else if (ps == IMediaPlayer::PlayerState::kIdle) {
         // Track stopped (music.stop tool) or ended. The session continues: if
@@ -233,6 +239,8 @@ void App::OnMediaState(IMediaPlayer::PlayerState ps) {
         music_paused_by_tts_ = false;
         if (State() == DeviceState::kMusic) {
             SetState(DeviceState::kListening);
+            ResetUplinkGate();
+            BeginFollowupWindow(followup_window_ms_, "music ended");
         }
     }
 }
@@ -300,6 +308,8 @@ void App::EndSession(bool send_listen_stop, bool force_resume_music) {
         protocol_->SendStopListening();
     }
     FlushAudioPlayback();
+    followup_deadline_ms_.store(0);
+    ResetUplinkGate();
     vad_.Reset();
     {
         std::lock_guard<std::mutex> lock(pcm_mutex_);
@@ -484,6 +494,8 @@ void App::HandleDisconnected() {
     music_paused_by_tts_ = false;
     session_active_ = false;
     session_had_tts_ = false;
+    followup_deadline_ms_.store(0);
+    ResetUplinkGate();
     // Stop in-flight TTS, but NEVER flush a track that is playing.
     if (audio_ && !(media_player_ &&
                     media_player_->State() == IMediaPlayer::PlayerState::kPlaying)) {
@@ -772,6 +784,11 @@ void App::HandleServerJson(const cJSON* root) {
         if (st != nullptr && cJSON_IsString(st)) {
             if (std::strcmp(st->valuestring, "start") == 0) {
                 session_had_tts_ = true;
+                // The reply is the rest of this turn: close the uplink gate and
+                // cancel any follow-up window. The next window opens at
+                // tts:stop.
+                ResetUplinkGate();
+                followup_deadline_ms_.store(0);
                 // Pause music the assistant is about to talk over (the R1 has a
                 // single speaker, so TTS and music must never overlap). It is
                 // resumed on tts:stop.
@@ -810,8 +827,10 @@ void App::HandleServerJson(const cJSON* root) {
                     // Hold the mic uplink until the speaker tail has left the
                     // capture path (the server must not hear the last TTS).
                     ArmTxResumeGuard();
+                    ResetUplinkGate();
                     if (music_paused_by_tts_) {
                         // The track the TTS interrupted resumes.
+                        followup_deadline_ms_.store(0);
                         music_paused_by_tts_ = false;
                         SetState(DeviceState::kMusic);
                         if (media_player_) {
@@ -819,6 +838,9 @@ void App::HandleServerJson(const cJSON* root) {
                         }
                     } else {
                         SetState(DeviceState::kListening);
+                        // Continuous conversation: the user can answer without
+                        // waking the device again, but only inside this window.
+                        BeginFollowupWindow(followup_window_ms_, "reply finished");
                     }
                 }
             } else if (std::strcmp(st->valuestring, "sentence_start") == 0) {
@@ -1068,7 +1090,17 @@ void App::FeedAecRender() {
     // the near-end speech less). With the system-volume controller active this
     // tracks the AudioManager MUSIC volume; otherwise the software playback
     // volume.
-    const int vol = CurrentVolume();
+    //
+    // IMPORTANT: read the cached value, not CurrentVolume(). This runs on the
+    // capture thread once per 10 ms AEC block (100x/s); CurrentVolume() on the
+    // Android APK does GetStaticMethodID + two AudioManager binder calls. On the
+    // R1 that blocked the capture thread (thread dump: FeedAecRender ->
+    // JniVolume::Volume -> JNI::GetStaticMethodID), so the mic level/VAD/KWS
+    // froze at 0 as soon as local AEC was enabled. The cache is refreshed on the
+    // event loop and whenever the volume is read/changed elsewhere.
+    int vol = render_volume_.load();
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
     if (vol != 100) {
         for (auto& s : aec_render_buf_) {
             s = static_cast<int16_t>((static_cast<int32_t>(s) * vol) / 100);
@@ -1103,6 +1135,11 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     bool full_duplex = false;
     bool barge_in = false;
     int session_idle_timeout_s = 0;
+    bool followup_enabled = false;
+    bool uplink_vad_gate = false;
+    int uplink_open_ms = 0;
+    int uplink_preroll_ms = 0;
+    int uplink_max_turn_ms = 0;
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
         mic_gain_db = config_.mic_gain_db;
@@ -1117,7 +1154,17 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         full_duplex = aec_active && config_.full_duplex;
         barge_in = config_.barge_in;
         session_idle_timeout_s = config_.session_idle_timeout_s;
+        followup_enabled = config_.continuous_mode != "always";
+        uplink_vad_gate = config_.uplink_vad_gate;
+        uplink_open_ms = config_.uplink_open_ms;
+        uplink_preroll_ms = config_.uplink_preroll_ms;
+        uplink_max_turn_ms = config_.uplink_max_turn_ms;
     }
+    if (uplink_open_ms < 0) uplink_open_ms = 0;
+    if (uplink_preroll_ms < 0) uplink_preroll_ms = 0;
+    if (uplink_max_turn_ms < 0) uplink_max_turn_ms = 0;
+    const size_t uplink_frame_samples =
+        static_cast<size_t>(sample_rate) * frame_duration_ms / 1000;
 
     // Debug: append the (echo-cancelled) mic PCM to the WAV dump, and the raw
     // pre-AEC capture to the raw dump for comparison.
@@ -1163,21 +1210,41 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         dump_wav_samples_ += buf.size();
     }
 
-    // Continuous session (kListening): the mic goes straight to the server
-    // (which does its own VAD/ASR). Run the local VAD (level meter + the
-    // wake-over-music and session-idle silence clocks) only when one of those
-    // rules needs it; otherwise use the cheap level-only update to save CPU.
-    // Real-time audio never blocks the capture path - if the network stalls,
-    // drop the OLDEST samples (whole frames only, to keep Opus frame alignment).
+    // Continuous session (kListening). In the default "followup" mode the mic
+    // is NOT streamed blindly: the local VAD must confirm a sustained speech
+    // onset before the uplink opens (and the event loop closes the session
+    // when nobody speaks inside the follow-up window). While the gate is
+    // closed we upload digital silence, so the server's VAD/ASR timeline stays
+    // continuous but background talk/noise never reaches ASR. Once open, the
+    // whole turn is passed through and the server owns endpointing.
     if (State() == DeviceState::kListening) {
-        if (music_suspended_ || session_idle_timeout_s > 0) {
+        const int64_t now = NowMs();
+
+        // Consume an event-loop reset (session start / tts:stop / explicit
+        // close). The pre-roll and gate are capture-thread state, so the
+        // event loop only sets the flag.
+        if (uplink_gate_reset_.exchange(false)) {
+            uplink_gate_.Reset();
+            uplink_preroll_.clear();
+            uplink_gate_open_.store(false);
+            vad_.Reset();
+        }
+
+        // Run the neural VAD only while the gate is closed. It is needed for
+        // the uplink gate, the wake-over-music silence clock and the
+        // session-idle clock; once the gate is open the server does the
+        // endpointing and only the level meter is kept live (saves CPU).
+        const bool need_vad = followup_enabled || music_suspended_ ||
+                              session_idle_timeout_s > 0;
+        if (need_vad && !uplink_gate_.open()) {
             vad_.Process(buf.data(), buf.size());
             if (vad_.speaking()) {
-                last_speech_ms_.store(NowMs());
+                last_speech_ms_.store(now);
             }
         } else {
             vad_.UpdateLevel(buf.data(), buf.size());
         }
+        local_speech_active_.store(uplink_gate_.open() || vad_.speaking());
         // Drive the LED level with the mic level while listening (kListening).
         if (led_) {
             led_->SetLevel(vad_.level() / 100.0f);
@@ -1188,19 +1255,69 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
         // the uplink until the tail has passed instead of sending the device's
         // own voice to the server as if it were the user (see ArmTxResumeGuard).
         // The VAD/level above still run so the meter and silence clocks stay
-        // live during the guard.
-        if (NowMs() < tx_resume_at_ms_.load()) {
+        // live during the guard. Force the gate closed and start it from a
+        // clean VAD state once the tail is gone.
+        if (now < tx_resume_at_ms_.load()) {
+            local_speech_active_.store(false);
+            if (uplink_gate_.open()) {
+                uplink_gate_.Reset();
+                uplink_preroll_.clear();
+                vad_.Reset();
+                uplink_gate_open_.store(false);
+            }
             return;
         }
-        std::lock_guard<std::mutex> lock(pcm_mutex_);
-        if (pcm_queue_.size() + buf.size() > kMaxPcmQueueSamples) {
-            const size_t frame_sz =
-                static_cast<size_t>(sample_rate) * frame_duration_ms / 1000;
-            const size_t excess = pcm_queue_.size() + buf.size() - kMaxPcmQueueSamples;
-            const size_t drop = (excess / frame_sz) * frame_sz;
-            pcm_queue_.erase(pcm_queue_.begin(), pcm_queue_.begin() + drop);
+
+        if (followup_enabled) {
+            const bool was_open = uplink_gate_.open();
+            const bool is_open = uplink_gate_.Update(
+                vad_.detected(), now, uplink_open_ms, frame_duration_ms,
+                uplink_max_turn_ms);
+            uplink_gate_open_.store(is_open);
+
+            if (is_open && !was_open) {
+                // Onset: send the pre-roll (the VAD's detection latency hid
+                // the first syllable) followed by this frame.
+                XZ_LOGW("[gate] uplink open (level=%d, preroll=%zu samples)",
+                        vad_.level(), uplink_preroll_.size());
+                last_speech_ms_.store(now);
+                if (uplink_vad_gate && !uplink_preroll_.empty()) {
+                    QueuePcmForUplink(uplink_preroll_.data(),
+                                      uplink_preroll_.size(),
+                                      uplink_frame_samples);
+                    uplink_preroll_.clear();
+                }
+                QueuePcmForUplink(buf.data(), buf.size(), uplink_frame_samples);
+                return;
+            }
+            if (is_open) {
+                QueuePcmForUplink(buf.data(), buf.size(), uplink_frame_samples);
+                return;
+            }
+
+            // Still closed: keep the pre-roll rolling. When VAD gating is
+            // enabled, upload silence; otherwise (compat tuning) still send
+            // the real audio, but the gate state is kept for the follow-up
+            // timeout.
+            if (uplink_vad_gate) {
+                // Keep the audio hidden from the server in the pre-roll, then
+                // send it (once) when the gate opens.
+                AppendUplinkPreroll(
+                    buf.data(), buf.size(),
+                    static_cast<size_t>(sample_rate) * uplink_preroll_ms / 1000,
+                    uplink_frame_samples);
+                QueuePcmForUplink(nullptr, buf.size(), uplink_frame_samples);
+            } else {
+                // Gate used only for the follow-up timeout; the real audio has
+                // already been uploaded, so do not keep (or replay) a pre-roll.
+                uplink_preroll_.clear();
+                QueuePcmForUplink(buf.data(), buf.size(), uplink_frame_samples);
+            }
+            return;
         }
-        pcm_queue_.insert(pcm_queue_.end(), buf.begin(), buf.end());
+
+        // continuous_mode=always: legacy continuous uplink.
+        QueuePcmForUplink(buf.data(), buf.size(), uplink_frame_samples);
         return;
     }
 
@@ -1211,15 +1328,7 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     // is off (the device then uses auto mode and stops the uplink while
     // speaking). Works for both the WebRTC AEC (use_aec) and the ReSpeaker VEP.
     if (State() == DeviceState::kSpeaking && full_duplex) {
-        std::lock_guard<std::mutex> lock(pcm_mutex_);
-        if (pcm_queue_.size() + buf.size() > kMaxPcmQueueSamples) {
-            const size_t frame_sz =
-                static_cast<size_t>(sample_rate) * frame_duration_ms / 1000;
-            const size_t excess = pcm_queue_.size() + buf.size() - kMaxPcmQueueSamples;
-            const size_t drop = frame_sz > 0 ? (excess / frame_sz) * frame_sz : 0;
-            pcm_queue_.erase(pcm_queue_.begin(), pcm_queue_.begin() + drop);
-        }
-        pcm_queue_.insert(pcm_queue_.end(), buf.begin(), buf.end());
+        QueuePcmForUplink(buf.data(), buf.size(), uplink_frame_samples);
     }
 
     // Local VAD + mic level meter, driven from the (echo-cancelled) PCM. Only
@@ -1334,6 +1443,76 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
             kws_feed_live_ = false;
         }
     }
+}
+
+// Append one capture frame (or digital silence when data == nullptr) to the
+// encoder queue. Real-time audio never blocks the capture path: if the network
+// stalls, drop the OLDEST whole frames to keep Opus frame alignment.
+void App::QueuePcmForUplink(const int16_t* data, size_t samples,
+                            size_t frame_samples) {
+    if (samples == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(pcm_mutex_);
+    if (pcm_queue_.size() + samples > kMaxPcmQueueSamples) {
+        const size_t excess = pcm_queue_.size() + samples - kMaxPcmQueueSamples;
+        size_t drop = 0;
+        if (frame_samples > 0) {
+            drop = (excess / frame_samples) * frame_samples;
+        } else {
+            drop = excess;
+        }
+        if (drop > pcm_queue_.size()) {
+            drop = pcm_queue_.size();
+        }
+        pcm_queue_.erase(pcm_queue_.begin(), pcm_queue_.begin() + drop);
+    }
+    if (data != nullptr) {
+        pcm_queue_.insert(pcm_queue_.end(), data, data + samples);
+    } else {
+        pcm_queue_.insert(pcm_queue_.end(), samples, 0);
+    }
+}
+
+// Capture thread only: keep the last max_samples of audio so the first
+// syllable is not lost when the VAD opens the gate. Frame-aligned trimming
+// keeps the replay a clean sequence of the same frames the live path feeds.
+void App::AppendUplinkPreroll(const int16_t* data, size_t samples,
+                              size_t max_samples, size_t frame_samples) {
+    if (data == nullptr || samples == 0) {
+        return;
+    }
+    if (max_samples == 0) {
+        uplink_preroll_.clear();
+        return;
+    }
+    uplink_preroll_.insert(uplink_preroll_.end(), data, data + samples);
+    if (uplink_preroll_.size() <= max_samples) {
+        return;
+    }
+    size_t drop = uplink_preroll_.size() - max_samples;
+    if (frame_samples > 0) {
+        drop = ((drop + frame_samples - 1) / frame_samples) * frame_samples;
+    }
+    if (drop > uplink_preroll_.size()) {
+        drop = uplink_preroll_.size();
+    }
+    uplink_preroll_.erase(uplink_preroll_.begin(), uplink_preroll_.begin() + drop);
+}
+
+void App::ResetUplinkGate() {
+    uplink_gate_reset_.store(true);
+    uplink_gate_open_.store(false);
+    local_speech_active_.store(false);
+}
+
+void App::BeginFollowupWindow(int window_ms, const char* reason) {
+    if (!session_active_ || !followup_enabled_ || window_ms <= 0) {
+        followup_deadline_ms_.store(0);
+        return;
+    }
+    followup_deadline_ms_.store(NowMs() + window_ms);
+    XZ_LOGI("[followup] %s: %d ms", reason != nullptr ? reason : "", window_ms);
 }
 
 // Append one capture frame to the KWS pre-roll window, dropping the oldest whole
@@ -1580,6 +1759,9 @@ void App::HandleStartListening(ListeningMode mode) {
         std::lock_guard<std::mutex> lock(config_mutex_);
         session_idle_timeout_ms_ =
             static_cast<int64_t>(config_.session_idle_timeout_s) * 1000;
+        followup_enabled_ = config_.continuous_mode != "always";
+        first_turn_window_ms_ = std::max(0, config_.first_turn_window_ms);
+        followup_window_ms_ = std::max(0, config_.followup_window_ms);
     }
     if (State() == DeviceState::kSpeaking) {
         // Interrupting the assistant mid-TTS (wake word / space): abort the
@@ -1615,7 +1797,12 @@ void App::HandleStartListening(ListeningMode mode) {
         session_active_ = true;
         session_had_tts_ = false;
     }
+    // Start the first turn from a clean gate/pre-roll state and arm the
+    // first-turn window. The capture thread consumes the reset flag on its
+    // next frame, which is also when the local VAD starts deciding.
+    ResetUplinkGate();
     SetState(DeviceState::kListening);
+    BeginFollowupWindow(first_turn_window_ms_, "first turn");
     protocol_->SendStartListening(mode);
     FlushAudioPlayback();
 }
@@ -1779,16 +1966,28 @@ void App::HandleEvent(const AppEvent& ev) {
 // playback volume (CLI/host). All volume entry points - status page, volume.*
 // MCP tools, physical volume keys - share this, so they stay consistent.
 int App::CurrentVolume() const {
+    int v = -1;
     if (volume_ && volume_->Available()) {
-        int v = volume_->Volume();
-        if (v >= 0) {
-            return v;
-        }
+        v = volume_->Volume();
     }
-    return audio_ ? audio_->Volume() : 50;
+    if (v < 0) {
+        v = audio_ ? audio_->Volume() : 50;
+    }
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    // Publish for the AEC render path (which must not call JNI from the
+    // capture thread; see FeedAecRender).
+    render_volume_.store(v);
+    return v;
 }
 
 void App::SetCurrentVolume(int vol) {
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+    // Keep the AEC render-reference scale in sync without a capture-thread JNI
+    // call. Store before applying: if the system clamps differently, the next
+    // CurrentVolume() refresh corrects it.
+    render_volume_.store(vol);
     // Setting a non-zero volume implicitly unmutes (volume keys / web slider).
     if (vol > 0) {
         muted_.store(false);
@@ -2102,6 +2301,7 @@ void App::EventLoop() {
     // audio device, so it can never be blocked by slow I/O.
     event_thread_id_ = std::this_thread::get_id();
     int64_t last_provision_check_ms = 0;
+    int64_t last_volume_refresh_ms = 0;
     while (running_) {
         event_heartbeat_ms_.store(NowMs());
         // Drain events queued by foreign threads (wake word, keyboard, media
@@ -2142,6 +2342,41 @@ void App::EventLoop() {
             audio_->KeepPlaybackAlive();
         }
 
+        // Refresh the cached playback volume used to scale the AEC render
+        // reference. Keep this OFF the capture thread: there CurrentVolume()
+        // maps to JNI + AudioManager binder calls, and doing that per 10 ms AEC
+        // block starved capture on the R1 (see FeedAecRender). Twice a second
+        // here is enough to follow external volume changes (volume keys/UI).
+        if (volume_ && volume_->Available() &&
+            NowMs() - last_volume_refresh_ms >= 500) {
+            last_volume_refresh_ms = NowMs();
+            CurrentVolume();  // updates render_volume_
+        }
+
+        // Continuous-conversation follow-up window. The capture thread
+        // publishes the gate state atomically; only the event loop owns the
+        // deadline and the session transition. If the gate opened, a turn is
+        // in progress and the deadline is cancelled. If it closed without a
+        // reply (max-turn guard), start a fresh follow-up window. When nobody
+        // speaks before the deadline, close the session locally instead of
+        // streaming the room to the server for another 120 s.
+        if (running_ && session_active_ && State() == DeviceState::kListening) {
+            if (uplink_gate_open_.load()) {
+                followup_deadline_ms_.store(0);
+            } else if (followup_enabled_ && followup_window_ms_ > 0 &&
+                       followup_deadline_ms_.load() == 0) {
+                BeginFollowupWindow(followup_window_ms_, "turn closed");
+            } else {
+                const int64_t deadline = followup_deadline_ms_.load();
+                if (deadline > 0 && NowMs() > deadline &&
+                    !local_speech_active_.load()) {
+                    fprintf(stderr,
+                            "\n[app] no speech in follow-up window; ending conversation\n");
+                    EndSession(true);
+                }
+            }
+        }
+
         if (protocol_ != nullptr && protocol_->IsConnected()) {
             // 120 s no server data while in a session (ESP32 aligned): the
             // server decided the conversation is over (e.g. goodbye), or it is
@@ -2159,6 +2394,8 @@ void App::EventLoop() {
             // the interrupted music.
             if (running_ && music_suspended_ &&
                 State() == DeviceState::kListening &&
+                !uplink_gate_open_.load() &&
+                !local_speech_active_.load() &&
                 NowMs() - last_speech_ms_.load() > kMusicInterruptSilenceMs) {
                 fprintf(stderr, "\n[app] no speech for %d s; resuming music\n",
                         (int)(kMusicInterruptSilenceMs / 1000));
@@ -2169,7 +2406,9 @@ void App::EventLoop() {
             // for that long, instead of waiting for the 120 s protocol timeout.
             // Gives a natural close (and stops the mic uplink).
             if (running_ && session_idle_timeout_ms_ > 0 &&
-                State() == DeviceState::kListening) {
+                State() == DeviceState::kListening &&
+                !uplink_gate_open_.load() &&
+                followup_deadline_ms_.load() == 0) {
                 const int64_t now = NowMs();
                 const int64_t last = std::max(last_speech_ms_.load(),
                                               last_server_activity_ms_.load());
@@ -2448,6 +2687,14 @@ int App::Run() {
             wake_ago_s = lw > 0 ? static_cast<int>((NowMs() - lw) / 1000) : -1;
             kws_ready = kws_ready_.load();
         });
+        config_server_->SetConversationStatusProvider(
+            [this](bool& uplink_gate_open, int& followup_remaining_ms) {
+                uplink_gate_open = uplink_gate_open_.load();
+                const int64_t deadline = followup_deadline_ms_.load();
+                const int64_t now = NowMs();
+                followup_remaining_ms =
+                    deadline > now ? static_cast<int>(deadline - now) : 0;
+            });
         // Capture path shown under the status page's mic level meter. On the R1
         // this makes it obvious whether the 4-mic front-end is actually in use
         // (and connected) instead of the OpenSL/system-HAL fallback.

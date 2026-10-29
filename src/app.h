@@ -27,6 +27,7 @@
 #include "state_machine.h"
 #include "system_info.h"
 #include "timer.h"
+#include "uplink_gate.h"
 #include "wake_word.h"
 #include "mcp/mcp_server.h"
 #include "mcp/media_player.h"
@@ -176,6 +177,20 @@ private:
     void RestartWakeWord();
     void AudioCaptureHandler(const int16_t* data, size_t samples);
     void AppendKwsPreroll(const int16_t* data, size_t samples);
+    // Continuous-conversation uplink state. QueuePcmForUplink appends one
+    // capture frame (or digital silence when data is null) to the encoder
+    // queue, dropping the oldest whole frames if the network stalls.
+    void QueuePcmForUplink(const int16_t* data, size_t samples, size_t frame_samples);
+    // Capture thread only: keep the last uplink_preroll_ms of audio so the
+    // first syllable is not lost when the VAD opens the gate.
+    void AppendUplinkPreroll(const int16_t* data, size_t samples, size_t max_samples,
+                             size_t frame_samples);
+    // Event-loop thread: ask the capture thread to drop the pre-roll, close
+    // the gate and reset the local VAD at the next frame.
+    void ResetUplinkGate();
+    // Event-loop thread: arm the follow-up window (0 disables it). Reads the
+    // session's snapshotted follow-up settings.
+    void BeginFollowupWindow(int window_ms, const char* reason);
     void FeedAecRender();
     // Arm the post-playback uplink guard (see tx_resume_at_ms_). Event-loop
     // thread only.
@@ -368,6 +383,13 @@ private:
     // pre-mute volume is remembered for unmute.
     std::atomic<bool> muted_{false};
     std::atomic<int> mute_saved_volume_{50};
+    // Volume used to scale the AEC render reference (0-100). Cached so the
+    // capture thread never calls CurrentVolume() -> JNI/AudioManager: on the R1
+    // that JNI + binder round trip is expensive and, when done once per 10 ms
+    // AEC block, starves the capture thread (mic level freezes at 0, VAD/KWS
+    // and the uplink stop). Written by CurrentVolume()/SetCurrentVolume() and
+    // refreshed slowly on the event loop.
+    mutable std::atomic<int> render_volume_{100};
     // Event-loop owned: whether music was paused for an alarm chime (resumed
     // when the prompt finishes).
     bool alarm_paused_music_ = false;
@@ -438,6 +460,26 @@ private:
     // music session and resume the track after kMusicInterruptSilenceMs of no
     // speech.
     std::atomic<int64_t> last_speech_ms_{0};
+    // True while the local VAD (or the already-open uplink gate) says the user
+    // is speaking in kListening. Lets the event loop avoid closing a follow-up
+    // window in the few hundred ms between speech onset and the gate opening.
+    std::atomic<bool> local_speech_active_{false};
+
+    // Continuous-conversation uplink gate. uplink_gate_/uplink_preroll_ and
+    // the speech score are touched only on the audio-capture thread. The event
+    // loop publishes a reset through uplink_gate_reset_ and reads the mirror
+    // uplink_gate_open_ for status and timeout decisions.
+    UplinkGate uplink_gate_;
+    std::vector<int16_t> uplink_preroll_;
+    std::atomic<bool> uplink_gate_open_{false};
+    std::atomic<bool> uplink_gate_reset_{false};
+    // Event-loop owned follow-up deadline (monotonic ms, 0 = none). Atomic so
+    // the HTTP status provider can render the remaining seconds.
+    std::atomic<int64_t> followup_deadline_ms_{0};
+    // Snapshotted when a session starts (event-loop owned).
+    bool followup_enabled_ = true;
+    int first_turn_window_ms_ = 10000;
+    int followup_window_ms_ = 8000;
 
     // VAD-trigger wake (no KWS): detect the transition into speech on the
     // audio-capture thread and post a wake event, debounced so one utterance

@@ -77,6 +77,14 @@ public:
         std::function<void(bool& vad_speaking, int& mic_level, int& wake_count,
                            int& wake_ago_s, bool& kws_ready)> cb);
 
+    // Continuous-conversation runtime state for /status: whether the local
+    // VAD gate is currently forwarding real audio, and how many milliseconds
+    // remain in the follow-up window (0 = none).
+    void SetConversationStatusProvider(
+        std::function<void(bool& uplink_gate_open, int& followup_remaining_ms)> cb) {
+        conversation_status_provider_ = std::move(cb);
+    }
+
     // Describes the active mic capture path for /status. `info` is a short
     // human-readable string (e.g. "4mic · 波束成形 · helper 已连接 · AEC 关"),
     // `is_4mic` tells whether capture currently goes through the R1 4-mic
@@ -180,6 +188,7 @@ private:
     std::function<std::vector<std::array<std::string, 3>>()> chat_history_provider_;
     std::function<std::string()> music_status_provider_;
     std::function<void(bool&, int&, int&, int&, bool&)> input_status_provider_;
+    std::function<void(bool&, int&)> conversation_status_provider_;
     std::function<void(std::string&, bool&)> capture_status_provider_;
     std::function<std::string()> key_monitor_provider_;
     std::function<int()> volume_getter_;

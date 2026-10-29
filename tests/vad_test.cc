@@ -63,10 +63,14 @@ static void TestEnergyFallback() {
 
     vad.Process(loud.data(), loud.size());
     CHECK(vad.speaking());
+    CHECK(vad.detected());
 
-    // A single silent frame stays inside the hangover window (3 frames).
+    // A single silent frame stays inside the hangover window (3 frames): the
+    // public speaking() state persists, but the raw detected() decision drops
+    // immediately (the uplink gate relies on this distinction).
     vad.Process(quiet.data(), quiet.size());
     CHECK(vad.speaking());
+    CHECK(!vad.detected());
 
     // Sustained silence closes the utterance.
     for (int i = 0; i < 4; i++) {

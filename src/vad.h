@@ -45,8 +45,14 @@ public:
     // Reset the internal neural VAD state (e.g. when a listening session ends).
     void Reset();
 
-    // True if the mic input is currently detected as speech.
+    // True if the mic input is currently detected as speech. This includes the
+    // short hangover that keeps an utterance open across brief pauses.
     bool speaking() const { return speaking_.load(); }
+
+    // Per-frame raw speech decision (no hangover). The continuous-conversation
+    // uplink gate uses this to require a sustained onset: using speaking()
+    // would let the hangover turn a short click into an "utterance".
+    bool detected() const { return detected_.load(); }
 
     // Current input level in percent (0-100), derived from RMS.
     int level() const { return level_.load(); }
@@ -58,6 +64,7 @@ private:
     // stay atomic because they are read lock-free from other threads.
     std::mutex mutex_;
     std::atomic<bool> speaking_{false};
+    std::atomic<bool> detected_{false};
     std::atomic<int> level_{0};
 
     // Legacy energy hysteresis state (used when no neural model is loaded).

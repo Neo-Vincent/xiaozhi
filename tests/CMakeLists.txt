@@ -149,6 +149,11 @@ target_include_directories(vad_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(vad_test PRIVATE Threads::Threads)
 add_test(NAME vad_test COMMAND vad_test)
 
+# Continuous-conversation uplink gate (sustained onset / max-turn cooldown).
+add_executable(uplink_gate_test uplink_gate_test.cc)
+target_include_directories(uplink_gate_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_test(NAME uplink_gate_test COMMAND uplink_gate_test)
+
 # MediaPlayer::CurrentUrl(): writer (Play) vs readers (status/decode) under
 # url_mutex_, plus the atomic abort_ flag.
 if(MINIMP3_TEST_INCLUDE_DIR)
