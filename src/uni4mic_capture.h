@@ -41,6 +41,8 @@ public:
     void Stop();
 
     bool opened() const { return opened_; }
+    // Live socket state (false while the helper is down / reconnecting).
+    bool connected() const { return connected_.load(); }
 
 private:
     bool Connect();
@@ -54,6 +56,7 @@ private:
     int port_ = 0;
     std::string helper_path_;
     int fd_ = -1;
+    std::atomic<bool> connected_{false};
 
     std::thread thread_;
     std::atomic<bool> running_{false};

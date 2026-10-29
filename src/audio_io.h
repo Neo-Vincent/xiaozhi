@@ -56,6 +56,14 @@ public:
     // cancelled before the PCM reaches us.
     virtual bool echo_cancelled() const { return false; }
 
+    // True when capture currently comes from a direct 4-mic front-end rather
+    // than the system audio HAL (R1 "uni4mic" backend). Used by the status page.
+    virtual bool capture_is_4mic() const { return false; }
+
+    // True when that 4-mic front-end is connected right now (the R1 helper can
+    // drop and reconnect at runtime). Meaningless unless capture_is_4mic().
+    virtual bool capture_connected() const { return false; }
+
     // The playback device's hardware sample rate (after Init()).
     virtual int device_rate() const { return sample_rate_; }
 

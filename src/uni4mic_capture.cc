@@ -30,18 +30,23 @@ Uni4MicCapture::~Uni4MicCapture() { Stop(); }
 
 bool Uni4MicCapture::Connect() {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return false;
+    if (fd < 0) {
+        connected_ = false;
+        return false;
+    }
     struct sockaddr_in a = {};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     a.sin_port = htons(static_cast<uint16_t>(port_));
     if (connect(fd, reinterpret_cast<struct sockaddr*>(&a), sizeof(a)) != 0) {
         close(fd);
+        connected_ = false;
         return false;
     }
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     fd_ = fd;
+    connected_ = true;
     return true;
 }
 
@@ -98,6 +103,7 @@ void Uni4MicCapture::Start(Callback cb) {
 
 void Uni4MicCapture::Stop() {
     running_ = false;
+    connected_ = false;
     if (fd_ >= 0) {
         shutdown(fd_, SHUT_RDWR);  // unblock the recv() in the thread
     }
@@ -142,6 +148,7 @@ void Uni4MicCapture::ThreadMain() {
             XZ_LOGW("[uni4mic] helper stream ended (%zd); reconnecting", n);
             close(fd_);
             fd_ = -1;
+            connected_ = false;
             continue;
         }
         Emit(buf.data(), static_cast<size_t>(n) / sizeof(int16_t));

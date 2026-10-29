@@ -2448,6 +2448,39 @@ int App::Run() {
             wake_ago_s = lw > 0 ? static_cast<int>((NowMs() - lw) / 1000) : -1;
             kws_ready = kws_ready_.load();
         });
+        // Capture path shown under the status page's mic level meter. On the R1
+        // this makes it obvious whether the 4-mic front-end is actually in use
+        // (and connected) instead of the OpenSL/system-HAL fallback.
+        config_server_->SetCaptureStatusProvider(
+            [this](std::string& info, bool& is_4mic) {
+                std::string backend;
+                bool use_aec = false;
+                {
+                    std::lock_guard<std::mutex> lock(config_mutex_);
+                    backend = config_.capture_backend;
+                    use_aec = config_.use_aec;
+                }
+                const bool local_aec =
+                    use_aec || (audio_ != nullptr && audio_->echo_cancelled());
+                is_4mic = audio_ != nullptr && audio_->capture_is_4mic();
+                if (audio_ == nullptr) {
+                    info = "音频未启用";
+                    return;
+                }
+                if (is_4mic) {
+                    info = "4mic（RK_MA4）· 波束成形 · helper ";
+                    info += audio_->capture_connected() ? "已连接" : "重连中";
+                    // tools/uni4mic_helper.c keeps the Unisound front-end's own
+                    // AEC off; only the app-side AEC3 (use_aec) may run.
+                    info += " · 内置AEC关 · 本机AEC";
+                    info += local_aec ? "开" : "关";
+                    return;
+                }
+                info = (backend == "uni4mic")
+                           ? "OpenSL 回退（4mic helper 未连接）"
+                           : "OpenSL（系统 HAL 直通）";
+                info += local_aec ? " · 本机AEC开" : " · 本机AEC关";
+            });
         // Key monitor: recent physical key events reported from the foreground
         // activity (framework KeyEvent path, no root).
         config_server_->SetKeyMonitorProvider([this]() {

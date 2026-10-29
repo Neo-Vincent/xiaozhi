@@ -47,6 +47,8 @@ public:
     bool PlayDeviceRate(const int16_t* data, size_t samples) override;
     bool supports_device_rate() const override { return true; }
     int device_rate() const override { return play_rate_ > 0 ? play_rate_ : sample_rate_; }
+    bool capture_is_4mic() const override;
+    bool capture_connected() const override;
     void FlushPlayback() override;
     void KeepPlaybackAlive() override;
     void SetDevices(const std::string&, const std::string&) override {}

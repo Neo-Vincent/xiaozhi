@@ -97,6 +97,11 @@ void ConfigServer::Attach(HttpServer& server) {
             input_status_provider_(vad_speaking, mic_level, wake_count, wake_ago_s,
                                    kws_ready);
         }
+        std::string capture_info;
+        bool capture_4mic = false;
+        if (capture_status_provider_) {
+            capture_status_provider_(capture_info, capture_4mic);
+        }
         SystemInfo sys = system_monitor_.Sample();
         std::string music_status;
         if (music_status_provider_) {
@@ -128,6 +133,8 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddStringToObject(root, "detail", detail.c_str());
         cJSON_AddBoolToObject(root, "vad_speaking", vad_speaking);
         cJSON_AddNumberToObject(root, "mic_level", mic_level);
+        cJSON_AddStringToObject(root, "capture", capture_info.c_str());
+        cJSON_AddBoolToObject(root, "capture_4mic", capture_4mic);
         cJSON_AddNumberToObject(root, "wake_count", wake_count);
         cJSON_AddNumberToObject(root, "wake_ago_s", wake_ago_s);
         cJSON_AddBoolToObject(root, "kws_ready", kws_ready);
@@ -689,8 +696,11 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
          << "<tr><th>唤醒引擎</th><td id=\"kwsready\">-</td></tr>"
          << "<tr><th>唤醒次数</th><td id=\"wakecnt\">0</td></tr>"
          << "<tr><th>最近唤醒</th><td id=\"wakeago\">未唤醒</td></tr>"
-         << "<tr><th>Mic 电平</th><td><div class=\"meter\"><span id=\"micbar\" "
-            "style=\"background:#1E88E5\"></span></div><span id=\"micv\">0%</span></td></tr>"
+         << "<tr><th id=\"miclabel\">Mic 电平</th><td><div class=\"meter\">"
+            "<span id=\"micbar\" style=\"background:#1E88E5\"></span></div>"
+            "<span id=\"micv\">0%</span>"
+            "<div id=\"capinfo\" style=\"color:#666;font-size:12px;margin-top:4px\">-</div>"
+            "</td></tr>"
          << "<tr><th>音量</th><td><input type=\"range\" id=\"vol\" min=\"0\" max=\"100\" "
             "value=\"50\"><span id=\"volv\">50%</span></td></tr>"
             "<tr><th>AEC 延迟</th><td><span id=\"aecdelay\">-</span> ms</td></tr>"
@@ -773,6 +783,8 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "'<span class=\"bad\">无人说话</span>');"
             "const l=j.mic_level||0;setText('micv',l+'%');"
             "document.getElementById('micbar').style.width=l+'%';"
+            "setText('miclabel',j.capture_4mic?'Mic 电平（uni4mic）':'Mic 电平');"
+            "setText('capinfo',j.capture||'-');"
             "setText('wakecnt',j.wake_count||0);"
             "setHtml('kwsready',j.kws_ready?'<span class=\"ok\">已就绪</span>':'<span class=\"bad\">未就绪</span>');"
             "setText('wakeago',(j.wake_ago_s>=0)?(j.wake_ago_s+' 秒前'):'未唤醒');"

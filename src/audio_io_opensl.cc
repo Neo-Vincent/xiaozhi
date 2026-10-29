@@ -32,6 +32,12 @@ OpenSlAudioIO::~OpenSlAudioIO() {
     Stop();
 }
 
+bool OpenSlAudioIO::capture_is_4mic() const { return uni4mic_ != nullptr; }
+
+bool OpenSlAudioIO::capture_connected() const {
+    return uni4mic_ != nullptr && uni4mic_->connected();
+}
+
 bool OpenSlAudioIO::Init(int sample_rate, size_t frame_samples) {
     sample_rate_ = sample_rate;
     frame_samples_ = frame_samples;
