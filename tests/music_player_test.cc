@@ -151,6 +151,51 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Start gate: a music.play that begins while the assistant is speaking is
+    // opened but held (no PCM) until StartDeferred(); the app calls that at
+    // tts:stop. This is what keeps music from cutting off / overlapping TTS.
+    TinyHttpServer gate_server(mp3);
+    if (!gate_server.Start()) {
+        fprintf(stderr, "FAIL: could not start gate HTTP server\n");
+        return 1;
+    }
+    std::string gate_url =
+        "http://127.0.0.1:" + std::to_string(gate_server.port()) + "/gated.mp3";
+    std::atomic<bool> tts_active{true};
+    player.SetStartGate([&tts_active]() { return !tts_active.load(); });
+    audio.played_.clear();
+    if (!player.Play(gate_url)) {
+        fprintf(stderr, "FAIL: gated Play() returned false\n");
+        return 1;
+    }
+    if (!player.HasDeferredPlay()) {
+        fprintf(stderr, "FAIL: playback was not deferred by the start gate\n");
+        return 1;
+    }
+    usleep(800000);
+    fprintf(stderr, "deferred played samples: %zu\n", audio.played_.size());
+    if (!audio.played_.empty()) {
+        fprintf(stderr, "FAIL: deferred playback produced PCM before tts:stop\n");
+        return 1;
+    }
+    tts_active.store(false);
+    if (!player.StartDeferred()) {
+        fprintf(stderr, "FAIL: StartDeferred() returned false\n");
+        return 1;
+    }
+    waited = 0;
+    while (audio.played_.size() < 16000 && waited < 100) {
+        usleep(100000);
+        waited++;
+    }
+    if (audio.played_.size() < 16000) {
+        fprintf(stderr, "FAIL: deferred playback did not start (%zu samples)\n",
+                audio.played_.size());
+        return 1;
+    }
+    player.SetStartGate(nullptr);
+    player.Stop();
+
     // Playlist: two independent one-shot HTTP servers, played back-to-back.
     // TrackEndedCallback must fire exactly once, after the last entry.
     TinyHttpServer server2(mp3);

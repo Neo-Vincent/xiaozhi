@@ -190,8 +190,32 @@ bool MediaPlayer::PlayList(const std::vector<std::string>& urls) {
         playlist_pos_ = static_cast<int>(first);
     }
     abort_ = false;
+    if (start_gate_ && !start_gate_()) {
+        // The assistant is speaking: keep the opened stream ready but silent.
+        // The app calls StartDeferred() at tts:stop (or Stop() to discard it),
+        // so music never overlaps TTS on the single speaker.
+        deferred_.store(true);
+        SetPlayerState(IMediaPlayer::PlayerState::kPaused);
+        XZ_LOGI("[music] playback deferred until TTS ends: %s", CurrentUrl().c_str());
+        return true;
+    }
     SetPlayerState(IMediaPlayer::PlayerState::kPlaying);
 
+    decode_thread_ = std::thread(&MediaPlayer::DecodeLoop, this);
+    output_thread_ = std::thread(&MediaPlayer::OutputLoop, this);
+    return true;
+}
+
+bool MediaPlayer::StartDeferred() {
+    if (!deferred_.exchange(false)) {
+        return false;
+    }
+    if (state_ != IMediaPlayer::PlayerState::kPaused) {
+        // Stopped or otherwise no longer holdable: the request is dropped.
+        return false;
+    }
+    XZ_LOGI("[music] starting deferred playback: %s", CurrentUrl().c_str());
+    SetPlayerState(IMediaPlayer::PlayerState::kPlaying);
     decode_thread_ = std::thread(&MediaPlayer::DecodeLoop, this);
     output_thread_ = std::thread(&MediaPlayer::OutputLoop, this);
     return true;
@@ -236,6 +260,11 @@ void MediaPlayer::Pause() {
 }
 
 void MediaPlayer::Resume() {
+    if (deferred_.load()) {
+        // Held for the assistant's TTS: StartDeferred() starts it at tts:stop;
+        // flipping the state here would make it play before the reply ends.
+        return;
+    }
     if (state_ == IMediaPlayer::PlayerState::kPaused) {
         SetPlayerState(IMediaPlayer::PlayerState::kPlaying);
     }
@@ -243,6 +272,12 @@ void MediaPlayer::Resume() {
 
 void MediaPlayer::Stop() {
     abort_ = true;
+    deferred_.store(false);
+    // Stop() must not flush the SHARED audio queue while the assistant is
+    // speaking: PlayList() calls Stop() first, and a music.play that arrives
+    // during TTS would otherwise cut the TTS off mid-sentence. The caller
+    // (app) flushes TTS explicitly when it actually aborts a reply.
+    const bool tts_active = start_gate_ && !start_gate_();
     SetPlayerState(IMediaPlayer::PlayerState::kIdle);
     // The output thread can be blocked forever in PlayToDevice()'s PushPcm wait
     // when the device stalls: FlushPlayback() empties the pending queues and
@@ -250,7 +285,7 @@ void MediaPlayer::Stop() {
     // stream recv (up to its 10 s SO_RCVTIMEO): Shutdown() aborts that recv
     // immediately, so the joins below are prompt instead of stalling a caller
     // that runs on the event loop (music.stop / music.play / ~MediaPlayer).
-    if (audio_) {
+    if (audio_ && !tts_active) {
         audio_->FlushPlayback();
     }
     stream_.Shutdown();

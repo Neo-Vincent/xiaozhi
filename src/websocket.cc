@@ -35,6 +35,12 @@ constexpr int64_t kPingIntervalMs = 30 * 1000;
 // with pong; all websocket servers do).
 constexpr int64_t kPongTimeoutMs = 10 * 1000;
 
+// Once Poll() has seen the socket readable, a frame's header and payload may
+// still arrive in several TCP segments (large MCP/tool JSON frames are
+// especially prone to this). Wait briefly for the rest instead of treating a
+// short read as a dead connection.
+constexpr int kFrameReadTimeoutMs = 1000;
+
 int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -491,17 +497,17 @@ bool WebSocket::SendFrame(Opcode opcode, const uint8_t* data, size_t len) {
 }
 
 bool WebSocket::ReadFrameHeader(uint8_t* b0, uint8_t* b1, uint64_t& payload_len) {
-    if (!ReadBytes(b0, 1, 0)) return false;
-    if (!ReadBytes(b1, 1, 0)) return false;
+    if (!ReadBytes(b0, 1, kFrameReadTimeoutMs)) return false;
+    if (!ReadBytes(b1, 1, kFrameReadTimeoutMs)) return false;
 
     payload_len = (*b1) & 0x7F;
     if (payload_len == 126) {
         uint8_t ext[2];
-        if (!ReadBytes(ext, 2, 0)) return false;
+        if (!ReadBytes(ext, 2, kFrameReadTimeoutMs)) return false;
         payload_len = (static_cast<uint64_t>(ext[0]) << 8) | ext[1];
     } else if (payload_len == 127) {
         uint8_t ext[8];
-        if (!ReadBytes(ext, 8, 0)) return false;
+        if (!ReadBytes(ext, 8, kFrameReadTimeoutMs)) return false;
         payload_len = 0;
         for (int i = 0; i < 8; i++) {
             payload_len = (payload_len << 8) | ext[i];
@@ -526,7 +532,8 @@ bool WebSocket::RecvFrame(Frame& frame) {
 
     // Server frames are not masked per spec.
     frame.payload.resize(frame_payload_len_);
-    if (frame_payload_len_ > 0 && !ReadBytes(frame.payload.data(), frame_payload_len_, 0)) {
+    if (frame_payload_len_ > 0 &&
+        !ReadBytes(frame.payload.data(), frame_payload_len_, kFrameReadTimeoutMs)) {
         return false;
     }
     last_recv_ms_ = NowMs();
@@ -561,6 +568,7 @@ bool WebSocket::Poll(int timeout_ms) {
         } else if (now - ping_sent_ms_ >= kPongTimeoutMs) {
             last_error_ = "ping timeout (no pong within " + std::to_string(kPongTimeoutMs) +
                           "ms)";
+            fprintf(stderr, "[ws] %s; closing\n", last_error_.c_str());
             Close();
             return false;
         }
@@ -599,6 +607,7 @@ bool WebSocket::Poll(int timeout_ms) {
 
         Frame frame;
         if (!RecvFrame(frame)) {
+            fprintf(stderr, "[ws] recv failed: %s\n", last_error_.c_str());
             Close();
             return false;
         }

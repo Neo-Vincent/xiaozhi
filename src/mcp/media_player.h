@@ -50,6 +50,20 @@ public:
     using RenderReferenceCallback = std::function<void(const int16_t* data, size_t samples)>;
     virtual void SetRenderReferenceCallback(RenderReferenceCallback cb) = 0;
 
+    // Optional start gate consulted by PlayList() just before playback begins.
+    // While it returns false the stream is opened and kept ready, but the
+    // decode/output threads are NOT started: HasDeferredPlay() becomes true and
+    // the app calls StartDeferred() when the gate opens (tts:stop), or Stop()
+    // to discard the request. The app uses this so a server music.play cannot
+    // overlap the assistant's TTS on the R1's single speaker.
+    // Set once before playback starts; may be null (no gate).
+    virtual void SetStartGate(std::function<bool()> gate) { (void)gate; }
+    // True while a PlayList() is opened but held by the start gate.
+    virtual bool HasDeferredPlay() const { return false; }
+    // Start the held playlist (no network I/O: the stream is already open).
+    // Returns false when nothing was deferred.
+    virtual bool StartDeferred() { return false; }
+
     // Start streaming + decoding a playlist. The first entry that can be
     // opened is started synchronously (bounded by the HTTP timeout); the
     // remaining entries are fetched and played back-to-back as each track

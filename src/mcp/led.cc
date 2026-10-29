@@ -26,6 +26,7 @@ const char* LedSceneName(LedScene s) {
         case LedScene::kListening: return "listening";
         case LedScene::kSpeaking: return "speaking";
         case LedScene::kMusic: return "music";
+        case LedScene::kPrompting: return "prompting";
     }
     return "unknown";
 }
@@ -75,12 +76,14 @@ const SceneParams& ParamsFor(LedScene s) {
     static const SceneParams kListening = {0x00, 0xFF, 0x66, 5, 100, true, 2500};
     static const SceneParams kSpeaking = {0x00, 0xD5, 0xFF, 8, 100, true, 2500};
     static const SceneParams kMusic = {0xB2, 0x4B, 0xFF, 8, 100, true, 3000};
+    static const SceneParams kPrompting = {0xFF, 0xFF, 0xFF, 15, 70, false, 1800};
     switch (s) {
         case LedScene::kIdle: return kIdle;
         case LedScene::kNotConnected: return kNotConnected;
         case LedScene::kListening: return kListening;
         case LedScene::kSpeaking: return kSpeaking;
         case LedScene::kMusic: return kMusic;
+        case LedScene::kPrompting: return kPrompting;
         default: return kIdle;
     }
 }

@@ -35,7 +35,7 @@ echo "== pushing wake word model (MNN) =="
 "$ADB" -s "$R1_IP" push "$ROOT/models/kws-zipformer-wenetspeech-3.3M-MNN" "$DEST/models/"
 "$ADB" -s "$R1_IP" push "$ROOT/models/silero_vad.mnn" "$DEST/models/"
 
-echo "== pushing local prompts (network.wav / alarm.wav) =="
+echo "== pushing local prompts (wake.wav / network.wav / alarm.wav) =="
 "$ADB" -s "$R1_IP" shell "mkdir -p $DEST/prompts"
 "$ADB" -s "$R1_IP" push "$ROOT"/prompts/*.wav "$DEST/prompts/"
 

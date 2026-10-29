@@ -63,6 +63,11 @@ public:
     void SetRenderReferenceCallback(IMediaPlayer::RenderReferenceCallback cb) override {
         render_ref_cb_ = std::move(cb);
     }
+    void SetStartGate(std::function<bool()> gate) override {
+        start_gate_ = std::move(gate);
+    }
+    bool HasDeferredPlay() const override { return deferred_.load(); }
+    bool StartDeferred() override;
 
 private:
     // Set the playback state, notifying the observer on change.
@@ -112,6 +117,11 @@ private:
     IMediaPlayer::TrackEndedCallback track_ended_cb_;
     IMediaPlayer::LevelObserver level_observer_;
     IMediaPlayer::RenderReferenceCallback render_ref_cb_;
+    // Set once from the app before playback; read by PlayList() (MCP worker).
+    std::function<bool()> start_gate_;
+    // A playlist opened by PlayList() but held by start_gate_; StartDeferred()
+    // launches the decode/output threads, Stop() discards it.
+    std::atomic<bool> deferred_{false};
 
     // Written by Stop() (event loop / MCP worker / destructor) and read by the
     // decode + output threads: must be atomic (see the class contract above).

@@ -153,7 +153,7 @@ if [ ! -d "$ROOT/models/kws-zipformer-wenetspeech-3.3M-MNN" ] \
 fi
 cp -r "$ROOT/models/kws-zipformer-wenetspeech-3.3M-MNN" "$ASSETS/models/"
 cp "$ROOT/models/silero_vad.mnn" "$ASSETS/models/"
-# Device-side prompts ("网络未连接" / timer chime), 16k mono WAV.
+# Device-side prompts (wake "在的" / "网络未连接" / timer chime), 16k mono WAV.
 cp "$ROOT"/prompts/*.wav "$ASSETS/prompts/"
 # 4-mic root helper (started via su by the native engine for capture_backend
 # "uni4mic"). Extracted to the app data dir and chmod +x on launch.

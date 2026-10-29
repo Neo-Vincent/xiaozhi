@@ -199,26 +199,31 @@ void App::TouchServerActivity() {
 // call media_player_->Stop() (Stop joins the decode thread; calling it from the
 // decode thread deadlocks).
 void App::OnMediaState(IMediaPlayer::PlayerState ps) {
+    // States observed on a foreign thread are queued as events and can be
+    // processed after the player already moved on (e.g. PlayList's internal
+    // Stop posts kIdle, then the same call defers as kPaused). Only the
+    // current player state is authoritative.
+    if (media_player_ && media_player_->State() != ps) {
+        return;
+    }
     if (ps == IMediaPlayer::PlayerState::kPlaying) {
-        // A new track is playing (music.play / music.resume). The music command
-        // ends the current listening turn: enter kMusic. With the server's
-        // tts-before-mcp ordering this normally arrives from kListening (after
-        // tts:stop); if it arrives while still speaking (server ordering
-        // violated) abort the speech so the two never overlap.
-        if (State() == DeviceState::kSpeaking) {
-            if (protocol_) {
-                protocol_->SendAbortSpeaking();
-            }
-            FlushAudioPlayback();
-        }
-        // The playing track is now the session's activity: any old music that
-        // the wake suspended is superseded by this play.
+        // A new track is playing (music.play / music.resume). The playing track
+        // is now the session's activity; any old music the wake suspended or
+        // the TTS paused is superseded by this track.
         music_suspended_ = false;
         music_paused_by_tts_ = false;
         session_active_ = true;
         // Music is the session's activity now; the mic is not the uplink.
         followup_deadline_ms_.store(0);
         ResetUplinkGate();
+        if (State() == DeviceState::kSpeaking) {
+            // The start gate should have deferred the track (see PlayList), so
+            // this is a narrow race after the gate check. Keep the reply: stop
+            // the track instead of cutting the assistant off.
+            XZ_LOGW("[music] playback started during TTS; pausing it");
+            media_player_->Pause();
+            return;
+        }
         SetState(DeviceState::kMusic);
     } else if (ps == IMediaPlayer::PlayerState::kPaused) {
         // A pause that was not ours (the server's music.pause tool): the track
@@ -233,8 +238,9 @@ void App::OnMediaState(IMediaPlayer::PlayerState ps) {
         }
     } else if (ps == IMediaPlayer::PlayerState::kIdle) {
         // Track stopped (music.stop tool) or ended. The session continues: if
-        // we were in kMusic, go back to kListening so the server can decide the
-        // next action (music.play / TTS) and the 120 s timeout applies.
+        // we were in kMusic, go back to kListening so
+        // the server can decide the next action (music.play / TTS) and the
+        // 120 s timeout applies.
         music_suspended_ = false;
         music_paused_by_tts_ = false;
         if (State() == DeviceState::kMusic) {
@@ -242,6 +248,16 @@ void App::OnMediaState(IMediaPlayer::PlayerState ps) {
             ResetUplinkGate();
             BeginFollowupWindow(followup_window_ms_, "music ended");
         }
+    }
+}
+
+// Cancel a music.play that was being held for the assistant's TTS. Stop() is
+// safe here: while the request is deferred no decode/output threads exist, so
+// it only shuts the already-open HTTP stream and clears the playlist.
+void App::CancelDeferredMusic() {
+    if (media_player_ && media_player_->HasDeferredPlay()) {
+        XZ_LOGI("[music] deferred playback cancelled");
+        media_player_->Stop();
     }
 }
 
@@ -303,6 +319,23 @@ void App::SendMusicPlayingHeartbeat() {
 //   - music the wake suspended resumes ONLY if the session produced no TTS
 //     (false wake / silent session); otherwise it stays paused.
 void App::EndSession(bool send_listen_stop, bool force_resume_music) {
+    if (State() == DeviceState::kPrompting) {
+        // A wake prompt is playing and the session never actually started:
+        // abandon it and return to idle. The music it suspended stays paused
+        // (the user can say "继续播放" to bring it back).
+        wake_prompt_pending_ = false;
+        if (prompt_) {
+            prompt_->Cancel();
+        }
+        music_suspended_ = false;
+        music_paused_by_tts_ = false;
+        session_active_ = false;
+        session_had_tts_ = false;
+        SetState(IdleOrMusic());
+        return;
+    }
+    // A track held for the assistant's TTS must not start after the session.
+    CancelDeferredMusic();
     if (send_listen_stop && State() == DeviceState::kListening && protocol_ &&
         protocol_->IsConnected()) {
         protocol_->SendStopListening();
@@ -485,11 +518,14 @@ void App::HandleDisconnected() {
         link_was_up_ = false;
     }
     // Abnormal drop: clear the session state without auto-resuming the
-    // interrupted music (the user can say "继续播放" to bring it back). Stop any
-    // local feedback/chime that is still playing.
+    // interrupted music (the user can say "继续播放" to bring it back). A
+    // pending wake prompt is abandoned too (its done callback finds no pending
+    // start below). Stop any local feedback/chime that is still playing.
+    wake_prompt_pending_ = false;
     if (prompt_) {
         prompt_->Cancel();
     }
+    CancelDeferredMusic();
     music_suspended_ = false;
     music_paused_by_tts_ = false;
     session_active_ = false;
@@ -665,6 +701,12 @@ void App::InitMcp() {
         std::lock_guard<std::mutex> lock(render_mutex_);
         render_queue_.insert(render_queue_.end(), data, data + samples);
     });
+    // TTS/music never overlap on the R1's single speaker: a music.play that
+    // arrives during assistant speech is opened but held (deferred) until
+    // tts:stop, which then calls StartDeferred() and enters kMusic.
+    media_player_->SetStartGate([this]() {
+        return State() != DeviceState::kSpeaking;
+    });
 
     // Register music tools.
     MusicTools music_tools(media_player_.get());
@@ -802,8 +844,8 @@ void App::HandleServerJson(const cJSON* root) {
                 // Continuous session: after the assistant finishes, go back to
                 // listening (the conversation stays open until the server's
                 // session.end / 120s timeout / manual stop). Only react if we
-                // were actually speaking - a music.play during TTS already moved
-                // us to kMusic, so a late tts:stop must not disturb the music.
+                // were actually speaking; a late/duplicate tts:stop after the
+                // deferred music started must not disturb it.
                 if (State() == DeviceState::kSpeaking) {
                     // The speaker is no longer playing TTS, so the AEC render
                     // reference must be dropped too. If it lingered (up to the
@@ -828,7 +870,25 @@ void App::HandleServerJson(const cJSON* root) {
                     // capture path (the server must not hear the last TTS).
                     ArmTxResumeGuard();
                     ResetUplinkGate();
-                    if (music_paused_by_tts_) {
+                    // A music.play that arrived during this reply was opened
+                    // but held by the start gate; it starts now (the TTS queue
+                    // was just flushed, so the two never overlap).
+                    const bool deferred_music =
+                        media_player_ && media_player_->HasDeferredPlay();
+                    // A deferred new track supersedes the one tts:start paused
+                    // (PlayList stopped it); check it first so a stale
+                    // music_paused_by_tts_ cannot swallow the start.
+                    if (deferred_music) {
+                        followup_deadline_ms_.store(0);
+                        music_paused_by_tts_ = false;
+                        SetState(DeviceState::kMusic);
+                        if (!media_player_->StartDeferred()) {
+                            // The request disappeared (stop/race): fall back to
+                            // listening instead of staying in kMusic silently.
+                            SetState(DeviceState::kListening);
+                            BeginFollowupWindow(followup_window_ms_, "reply finished");
+                        }
+                    } else if (music_paused_by_tts_) {
                         // The track the TTS interrupted resumes.
                         followup_deadline_ms_.store(0);
                         music_paused_by_tts_ = false;
@@ -1208,6 +1268,14 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
     if (dump_wav_ != nullptr) {
         std::fwrite(buf.data(), sizeof(int16_t), buf.size(), dump_wav_);
         dump_wav_samples_ += buf.size();
+    }
+
+    // kPrompting: the device-side wake prompt is playing on the speaker. The
+    // mic is not streamed yet (the session starts when the prompt finishes) and
+    // there is no point running the VAD/KWS; keep the AEC render drain above
+    // alive so the prompt echo is cancelled and the render queue stays bounded.
+    if (State() == DeviceState::kPrompting) {
+        return;
     }
 
     // Continuous session (kListening). In the default "followup" mode the mic
@@ -1741,16 +1809,22 @@ void App::StartListening(ListeningMode mode) {
 }
 
 // Event-loop thread: enter the continuous session. Valid from kIdle/kSpeaking/
-// kMusic (a wake over idle or playing music, or interrupting the assistant).
-// The wake is handed straight to the server; there is no device-side prompt.
+// kMusic (a wake over idle or playing music, or interrupting the assistant) and
+// from kPrompting (the wake prompt finished; the session setup is deferred here).
 void App::HandleStartListening(ListeningMode mode) {
     if (State() != DeviceState::kIdle && State() != DeviceState::kSpeaking &&
-        State() != DeviceState::kMusic) {
+        State() != DeviceState::kMusic && State() != DeviceState::kPrompting) {
         return;
     }
     if (protocol_ == nullptr || !protocol_->IsConnected()) {
         fprintf(stderr, "[app] not connected to server\n");
         return;
+    }
+    // Entering from a wake prompt (kPrompting): stop any prompt still feeding so
+    // its tail does not bleed into the session (FlushPlayback below clears the
+    // already-queued audio). No-op in the normal prompt-done flow.
+    if (State() == DeviceState::kPrompting && prompt_) {
+        prompt_->Cancel();
     }
     // The session clock starts now: if no server data arrives within 120s the
     // session ends.
@@ -1764,9 +1838,12 @@ void App::HandleStartListening(ListeningMode mode) {
         followup_window_ms_ = std::max(0, config_.followup_window_ms);
     }
     if (State() == DeviceState::kSpeaking) {
-        // Interrupting the assistant mid-TTS (wake word / space): abort the
-        // speech, drop the buffered AEC render reference and request an AEC
-        // reset (mirrors the tts:stop path). Without this the ~670 ms of
+        // Interrupting the assistant mid-TTS (wake word / space): a music.play
+        // held for this reply is cancelled (paused) so it cannot start once
+        // the state leaves kSpeaking.
+        CancelDeferredMusic();
+        // Abort the speech, drop the buffered AEC render reference and request
+        // an AEC reset (mirrors the tts:stop path). Without this the ~670 ms of
         // already-queued far-end samples keep the echo canceller suppressing
         // the user's voice for the first 1-2 s of the new utterance.
         protocol_->SendAbortSpeaking();
@@ -1826,38 +1903,71 @@ void App::HandleStopListening() {
 
 void App::HandleWakeWord() {
     // The wake word interrupts the current task everywhere except an active
-    // listening session (there the mic bypasses the local VAD). Idle, music and
-    // speaking wakes are handed straight to the server (listen:start, abort the
-    // TTS when applicable); the device plays no local wake prompt. A wake in
-    // kNotConnected only plays a feedback prompt ("网络未连接") and consumes the
-    // wake: there is no server link to start a session with, and once connected
-    // the user must wake again.
+    // listening session (there the mic bypasses the local VAD). Idle/music wakes
+    // play a device-side prompt ("在的") first while in kPrompting, a speaking
+    // wake cancels the rest of the TTS and re-opens listening directly
+    // (continuous conversation, no local prompt). A wake in kNotConnected only
+    // plays a feedback prompt ("网络未连接") and consumes the wake: there is no
+    // server link to start a session with, and once connected the user must
+    // wake again.
     const DeviceState st = State();
+    std::string prompt_dir;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        prompt_dir = config_.prompt_dir;
+    }
+    const bool prompt_on = prompt_ != nullptr && !prompt_dir.empty();
     switch (st) {
         case DeviceState::kIdle:
+            if (!prompt_on) {
+                HandleStartListening(DefaultListeningMode());
+            } else {
+                SetState(DeviceState::kPrompting);
+                if (prompt_->Play(prompt_dir + "/wake.wav", "wake")) {
+                    wake_prompt_pending_ = true;
+                } else {
+                    // No usable prompt audio: start the session directly.
+                    HandleStartListening(DefaultListeningMode());
+                }
+            }
+            break;
         case DeviceState::kMusic:
+            // Enter kPrompting BEFORE pausing the player: its kPaused observer
+            // (which moves kMusic -> kListening and clears music_suspended_)
+            // would otherwise clobber our pending wake.
+            SetState(DeviceState::kPrompting);
+            if (media_player_ &&
+                media_player_->State() == IMediaPlayer::PlayerState::kPlaying) {
+                media_player_->Pause();
+            }
+            music_suspended_ = true;
+            last_speech_ms_.store(NowMs());
+            if (!prompt_on) {
+                HandleStartListening(DefaultListeningMode());
+            } else if (prompt_->Play(prompt_dir + "/wake.wav", "wake")) {
+                wake_prompt_pending_ = true;
+            } else {
+                HandleStartListening(DefaultListeningMode());
+            }
+            break;
         case DeviceState::kSpeaking:
-            // HandleStartListening pauses playing music and records
-            // music_suspended_; a speaking wake aborts the rest of the TTS.
+            // Continuous conversation: cancel the rest of the TTS and re-open
+            // listening without a local prompt (the wake word is its own ack).
             HandleStartListening(DefaultListeningMode());
             break;
-        case DeviceState::kNotConnected: {
+        case DeviceState::kNotConnected:
             // No session can start without a server link. If AP provisioning is
             // available, a wake/OK-key here opens the provisioning hotspot so
             // the phone can configure WiFi; otherwise play the "网络未连接"
-            // feedback prompt so the user knows the device heard them.
-            std::string prompt_dir;
-            {
-                std::lock_guard<std::mutex> lock(config_mutex_);
-                prompt_dir = config_.prompt_dir;
-            }
+            // feedback prompt so the user knows the device heard them. The
+            // wake is consumed (wake_prompt_pending_ stays false, so the
+            // kPromptDone callback is a no-op).
             if (wifi_ && wifi_->Available()) {
                 EnterProvisioning();
-            } else if (prompt_ != nullptr && !prompt_dir.empty()) {
+            } else if (prompt_on) {
                 prompt_->Play(prompt_dir + "/network.wav", "network");
             }
             break;
-        }
         case DeviceState::kListening:
         default:
             // Listening: mic already bypasses the local VAD to the server.
@@ -1866,14 +1976,26 @@ void App::HandleWakeWord() {
 }
 
 void App::HandlePromptDone(const std::string& slot) {
-    if (slot != "alarm") {
-        return;  // one-shot feedback prompts need no follow-up
+    if (slot == "alarm") {
+        if (alarm_paused_music_) {
+            alarm_paused_music_ = false;
+            if (media_player_ &&
+                media_player_->State() == IMediaPlayer::PlayerState::kPaused) {
+                media_player_->Resume();  // observer drives kMusic
+            }
+        }
+        return;
     }
-    if (alarm_paused_music_) {
-        alarm_paused_music_ = false;
-        if (media_player_ &&
-            media_player_->State() == IMediaPlayer::PlayerState::kPaused) {
-            media_player_->Resume();  // observer drives kMusic
+    if (wake_prompt_pending_) {
+        // Idle/music wake: the "在的" prompt finished, so the session can now
+        // start. If the connection dropped meanwhile, fall back to not connected
+        // (the music the wake had suspended stays paused).
+        wake_prompt_pending_ = false;
+        if (protocol_ == nullptr || !protocol_->IsConnected()) {
+            music_suspended_ = false;
+            SetState(DeviceState::kNotConnected);
+        } else {
+            HandleStartListening(DefaultListeningMode());
         }
     }
 }
@@ -2119,6 +2241,7 @@ void App::StopSpeaking() {
         return;
     }
     fprintf(stderr, "\n[session.stop_speaking] aborted assistant speech\n");
+    CancelDeferredMusic();
     if (protocol_ && protocol_->IsConnected()) {
         protocol_->SendAbortSpeaking();
     }
@@ -2159,6 +2282,7 @@ void App::HandleTimerFired(const TimerInfo& t) {
 
     // Ring locally. If the assistant is mid-reply, cut it so the chime is heard.
     if (State() == DeviceState::kSpeaking) {
+        CancelDeferredMusic();
         if (protocol_ && protocol_->IsConnected()) {
             protocol_->SendAbortSpeaking();
         }
@@ -2184,7 +2308,14 @@ void App::HandleTimerFired(const TimerInfo& t) {
         media_player_->Pause();
         alarm_paused_music_ = true;
     }
-    prompt_->Play(prompt_dir + "/alarm.wav", "alarm");
+    std::string file = prompt_dir + "/alarm.wav";
+    FILE* f = fopen(file.c_str(), "rb");
+    if (f != nullptr) {
+        fclose(f);
+    } else {
+        file = prompt_dir + "/wake.wav";
+    }
+    prompt_->Play(file, "alarm");
 }
 
 int App::RunAecCalibration(std::string* error) {
@@ -2638,6 +2769,7 @@ int App::Run() {
                 case DeviceState::kListening: detail = "聆听中"; break;
                 case DeviceState::kSpeaking: detail = "播报中"; break;
                 case DeviceState::kMusic: detail = "音乐播放中"; break;
+                case DeviceState::kPrompting: detail = "唤醒提示中"; break;
             }
         });
         config_server_->SetChatSender([this](const std::string& text) {
@@ -2824,9 +2956,10 @@ int App::Run() {
 
     InitAudio();
     OpenWavDump();
-    // Device-side feedback/notification prompts ("网络未连接", timer chime).
-    // Plays on the app audio path like TTS; the PCM is also fed to the AEC
-    // render reference so the prompt echo is cancelled from the mic.
+    // Device-side wake prompt ("在的") and feedback/notification prompts
+    // ("网络未连接", timer chime). Plays on the app audio path like TTS;
+    // the PCM is also fed to the AEC render reference so the prompt echo is
+    // cancelled from the mic.
     prompt_ = std::make_unique<PromptPlayer>(audio_.get());
     prompt_->SetDoneCallback([this](const std::string& slot) {
         // Runs on the prompt thread: queue the event so the state transition
