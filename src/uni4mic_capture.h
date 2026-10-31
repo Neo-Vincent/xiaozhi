@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,6 +41,12 @@ public:
     void Start(Callback cb);
     void Stop();
 
+    // Send app playback PCM (mono, 16 kHz) to the helper as the software echo
+    // reference for its in-helper AEC (helper env UNI4MIC_SW_AEC=1). Connects
+    // lazily to 127.0.0.1:(port+1), chunks to frame_samples_ and sends. Safe to
+    // call from playback/prompt threads; returns false if unavailable.
+    bool SendReference(const int16_t* data, size_t samples);
+
     bool opened() const { return opened_; }
     // Live socket state (false while the helper is down / reconnecting).
     bool connected() const { return connected_.load(); }
@@ -47,6 +54,7 @@ public:
 private:
     bool Connect();
     bool SpawnHelper();
+    bool ConnectRef();
     void ThreadMain();
     void Emit(const int16_t* data, size_t samples);
 
@@ -57,6 +65,11 @@ private:
     std::string helper_path_;
     int fd_ = -1;
     std::atomic<bool> connected_{false};
+
+    // Upstream AEC reference socket (app playback -> helper), port_ + 1.
+    int ref_fd_ = -1;
+    std::mutex ref_mutex_;
+    std::vector<int16_t> ref_pending_;
 
     std::thread thread_;
     std::atomic<bool> running_{false};

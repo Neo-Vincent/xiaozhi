@@ -121,6 +121,20 @@ public:
         aec_calib_status_ = std::move(cb);
     }
 
+    // POST /api/aec/test: play a known broadband signal through the normal
+    // playback + AEC render path for N seconds (blocks the request). Used with
+    // dump_wav_path/dump_raw_wav_path to measure ERLE on the real device.
+    void SetAecSelfTestCallback(std::function<void(int, bool)> cb) {
+        aec_self_test_ = std::move(cb);
+    }
+
+    // POST /api/aec/delay: set aec_render_delay_ms at runtime (0..2000) and
+    // persist it. Returns the applied value. Used to sweep the echo-path delay
+    // against POST /api/aec/test when tuning the 4-mic path.
+    void SetAecDelaySetter(std::function<int(int)> cb) {
+        aec_delay_setter_ = std::move(cb);
+    }
+
     // LED status for /api/led (JSON string, produced by the application from
     // its ILedController) and control requests (master switch / auto / manual
     // color + brightness) from the web UI.
@@ -166,6 +180,8 @@ private:
     void HandleGetVolume(const HttpRequest& req, HttpResponse& res);
     void HandlePostVolume(const HttpRequest& req, HttpResponse& res);
     void HandlePostAecCalib(const HttpRequest& req, HttpResponse& res);
+    void HandlePostAecTest(const HttpRequest& req, HttpResponse& res);
+    void HandlePostAecDelay(const HttpRequest& req, HttpResponse& res);
     void HandleGetLed(const HttpRequest& req, HttpResponse& res);
     void HandlePostLed(const HttpRequest& req, HttpResponse& res);
     void HandleWifiStatus(const HttpRequest& req, HttpResponse& res);
@@ -195,6 +211,8 @@ private:
     std::function<void(int)> volume_setter_;
     std::function<void(std::string* error)> aec_calib_start_;
     std::function<void(bool&, int&, std::string&)> aec_calib_status_;
+    std::function<void(int, bool)> aec_self_test_;
+    std::function<int(int)> aec_delay_setter_;
     std::function<std::string()> led_status_provider_;
     std::function<void(const LedControl&)> led_control_cb_;
     std::function<std::string()> wifi_status_provider_;

@@ -180,6 +180,12 @@ void ConfigServer::Attach(HttpServer& server) {
     server.OnPost("/api/aec/calibrate", [this](const HttpRequest& req, HttpResponse& res) {
         HandlePostAecCalib(req, res);
     });
+    server.OnPost("/api/aec/test", [this](const HttpRequest& req, HttpResponse& res) {
+        HandlePostAecTest(req, res);
+    });
+    server.OnPost("/api/aec/delay", [this](const HttpRequest& req, HttpResponse& res) {
+        HandlePostAecDelay(req, res);
+    });
     server.OnGet("/api/led", [this](const HttpRequest& req, HttpResponse& res) {
         HandleGetLed(req, res);
     });
@@ -607,6 +613,44 @@ void ConfigServer::HandlePostAecCalib(const HttpRequest& req, HttpResponse& res)
     res.body = str ? str : "{\"ok\":false}";
     if (str) cJSON_free(str);
     cJSON_Delete(root);
+}
+
+void ConfigServer::HandlePostAecTest(const HttpRequest& req, HttpResponse& res) {
+    res.content_type = "application/json";
+    if (!aec_self_test_) {
+        res.body = "{\"ok\":false,\"error\":\"test unavailable\"}";
+        return;
+    }
+    int seconds = 10;
+    auto it = req.form.find("seconds");
+    if (it != req.form.end()) {
+        seconds = std::atoi(it->second.c_str());
+    }
+    if (seconds < 1) seconds = 1;
+    if (seconds > 30) seconds = 30;
+    auto sig = req.form.find("signal");
+    const bool use_prompt = (sig != req.form.end() && sig->second == "prompt");
+    aec_self_test_(seconds, use_prompt);
+    res.body = std::string("{\"ok\":true,\"seconds\":") + std::to_string(seconds) +
+               ",\"signal\":\"" + (use_prompt ? "prompt" : "noise") + "\"}";
+}
+
+void ConfigServer::HandlePostAecDelay(const HttpRequest& req, HttpResponse& res) {
+    res.content_type = "application/json";
+    auto it = req.form.find("ms");
+    if (it == req.form.end()) {
+        res.status = 400;
+        res.body = "{\"ok\":false,\"error\":\"missing ms\"}";
+        return;
+    }
+    int ms = std::atoi(it->second.c_str());
+    if (ms < 0) ms = 0;
+    if (ms > 2000) ms = 2000;
+    if (aec_delay_setter_) {
+        ms = aec_delay_setter_(ms);
+    }
+    res.body = std::string("{\"ok\":true,\"aec_render_delay_ms\":") +
+               std::to_string(ms) + "}";
 }
 
 void ConfigServer::HandleGetLed(const HttpRequest& req, HttpResponse& res) {

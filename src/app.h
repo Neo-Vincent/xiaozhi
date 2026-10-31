@@ -166,6 +166,14 @@ public:
     // the final result/error are read via the /api/status provider.
     void RequestAecCalibration(std::string* error);
 
+    // Play a known signal through the normal playback path and inject the same
+    // PCM into the AEC render queue, so the regular capture/AEC pipeline sees a
+    // controlled far-end signal. Blocks for `seconds`. use_prompt=true loops the
+    // device wake prompt (speech) instead of broadband noise; speech survives
+    // the R1's asynchronous playback/capture resampling, whereas white noise
+    // does not correlate after that chain. Used by POST /api/aec/test.
+    void RunAecSelfTest(int seconds, bool use_prompt);
+
 private:
     void InitAudio();
     void InitProtocol();
@@ -192,6 +200,10 @@ private:
     // session's snapshotted follow-up settings.
     void BeginFollowupWindow(int window_ms, const char* reason);
     void FeedAecRender();
+    // Queue or forward the playback PCM as the AEC echo reference. With
+    // helper_aec it is sent to the 4-mic helper (its AEC runs before the
+    // beamformer); otherwise it is appended to render_queue_ for the app's AEC3.
+    void QueueRenderReference(const int16_t* data, size_t samples);
     // Arm the post-playback uplink guard (see tx_resume_at_ms_). Event-loop
     // thread only.
     void ArmTxResumeGuard();
@@ -207,6 +219,12 @@ private:
     void EventLoop();
     void HandleEvent(const AppEvent& ev);
     void HandleWakeWord();
+    // Plan B wake acknowledgement: the session starts immediately and the cue
+    // (short beep / deferred "在的") plays as an overlay. PlayWakeCue() is called
+    // from HandleWakeWord; PlayDeferredVoicePrompt() from the event loop when the
+    // deferred window expires without speech.
+    void PlayWakeCue();
+    void PlayDeferredVoicePrompt();
     void HandleToggleChat();
     void HandleStartListening(ListeningMode mode);
     void HandleStopListening();
@@ -469,6 +487,21 @@ private:
     //    kPromptDone callback is a no-op.
     bool wake_prompt_pending_ = false;
 
+    // Plan B cue overlay (listen immediately; the cue plays on top):
+    //  - prompt_guard_until_ms_: keep the uplink closed until this steady-clock
+    //    time. Set while the beep/voice cue plays and for wake_prompt_guard_ms
+    //    after it ends, so the cue echo never reaches ASR.
+    //  - prompt_guard_mute_preroll_: true for the speech cue (drop the pre-roll
+    //    so "在的" is not uploaded); false for the beep (keep the pre-roll so a
+    //    command spoken during the beep is still flushed when the gate opens).
+    //  - wake_prompt_due_ms_/wake_speech_heard_: deferred_voice mode; the capture
+    //    thread cancels the due time when it hears speech, the event loop plays
+    //    the voice cue if the window expires in silence.
+    std::atomic<int64_t> prompt_guard_until_ms_{0};
+    std::atomic<bool> prompt_guard_mute_preroll_{false};
+    std::atomic<int64_t> wake_prompt_due_ms_{0};
+    std::atomic<bool> wake_speech_heard_{false};
+
     // Steady-clock ms of the last local VAD "speaking" detection (written on
     // the audio-capture thread). The event loop uses it to end a wake-over-
     // music session and resume the track after kMusicInterruptSilenceMs of no
@@ -558,6 +591,9 @@ private:
     // interrupt) only raise this flag; the capture callback performs the reset
     // before its next ProcessCapture.
     std::atomic<bool> aec_reset_pending_{false};
+    // True when the 4-mic helper runs the AEC before its beamformer and the app
+    // forwards playback PCM to it instead of using render_queue_/AEC3.
+    bool helper_aec_ = false;
 
     // Audio thread -> encoder queue. std::deque so the encoder thread pops the
     // front in O(1) instead of memmoving the whole backlog on every sample

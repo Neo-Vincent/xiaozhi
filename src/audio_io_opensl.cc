@@ -38,6 +38,10 @@ bool OpenSlAudioIO::capture_connected() const {
     return uni4mic_ != nullptr && uni4mic_->connected();
 }
 
+bool OpenSlAudioIO::SendHelperAecRef(const int16_t* data, size_t samples) {
+    return uni4mic_ != nullptr && uni4mic_->SendReference(data, samples);
+}
+
 bool OpenSlAudioIO::Init(int sample_rate, size_t frame_samples) {
     sample_rate_ = sample_rate;
     frame_samples_ = frame_samples;

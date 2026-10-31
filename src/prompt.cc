@@ -162,10 +162,16 @@ void PromptPlayer::Run(const std::string& file, const std::string& slot) {
     const size_t frame = audio_->frame_samples();
     for (size_t off = 0; off < pcm.size() && !cancel_.load(); off += frame) {
         const size_t n = (frame > 0 && off + frame <= pcm.size()) ? frame : pcm.size() - off;
+        // Play first, then push the AEC render reference, matching the TTS path
+        // (App::OnIncomingAudio): Play() blocks until the device accepts the
+        // chunk, so the reference enters the delay line at the same point in the
+        // playback pipeline. Pushing before Play made the reference early by the
+        // blocking time (~one chunk) and measurably hurt prompt echo
+        // cancellation on the R1.
+        audio_->Play(pcm.data() + off, n);
         if (aec_cb_) {
             aec_cb_(pcm.data() + off, n);
         }
-        audio_->Play(pcm.data() + off, n);
     }
     // Let the tail drain off the speaker before signalling completion.
     std::this_thread::sleep_for(std::chrono::milliseconds(kPromptTailMs));

@@ -5,6 +5,8 @@
 #include <cstring>
 #include <memory>
 
+#include "log.h"
+
 namespace xzcli {
 
 using webrtc::AudioProcessing;
@@ -41,20 +43,24 @@ bool Aec::Init(int sample_rate, int frame_duration_ms, bool enable_aec) {
     AudioProcessingBuilder builder;
     auto* apm = builder.Create();
     if (apm == nullptr) {
+        XZ_LOGE("[aec] AudioProcessingBuilder::Create() returned null");
         return false;
     }
 
     AudioProcessing::Config config = apm->GetConfig();
     config.pipeline.maximum_internal_processing_rate = 48000;
     config.echo_canceller.enabled = enable_aec;    // AEC3 (or off: NS-only)
-    // mobile_mode = AECM instead of full AEC3. AECM is tuned for mobile/speaker
-    // devices and is far more conservative about suppressing the near-end speech
-    // during double-talk (speaker playing + user talking simultaneously).
-    // Measured on the R1: with full AEC3, loud near-end frames lost ~3.5 dB on
-    // average (and occasional -15..-46 dB transient collapses); with AECM the
-    // same frames are preserved with 0.0 dB average loss. R1's echo path delay
-    // (~670 ms) also exceeds AEC3's comfort zone; AECM tracks it better.
-    config.echo_canceller.mobile_mode = true;      // AECM (not full AEC3)
+    // Full AEC3, NOT AECM. The ARM build of the WebRTC APM library in
+    // third_party/webrtc-apm-android returns -11 from ProcessStream when
+    // mobile_mode (AECM) is enabled, both at 16 kHz and 48 kHz. Because the
+    // capture path processes in place and ignored the return code, the failure
+    // was silent: the mic buffer passed through unchanged (measured on the R1:
+    // the AEC WAV dump was exactly raw * mic_gain). Full AEC3 returns 0 and
+    // cancels ~30 dB of a synthetic linear echo on the same library. The old
+    // AECM choice was made to preserve near-end speech during double-talk; with
+    // AEC3 we keep the near-end intact by leaving AGC/transient suppression off
+    // and NS at kLow.
+    config.echo_canceller.mobile_mode = false;     // AEC3, not AECM
     config.echo_canceller.export_linear_aec_output = false;
     config.high_pass_filter.enabled = true;
     // NOTE: gain_controller1 (AGC) is DISABLED. Its kFixedDigital mode applies a
@@ -85,12 +91,16 @@ bool Aec::Init(int sample_rate, int frame_duration_ms, bool enable_aec) {
     pconfig.reverse_input_stream() = input;
     pconfig.reverse_output_stream() = input;
     if (apm->Initialize(pconfig) != 0) {
+        XZ_LOGE("[aec] AudioProcessing::Initialize failed (rate=%d, frame=%d, aec=%d)",
+                sample_rate_, frame_duration_ms_, enable_aec ? 1 : 0);
         delete apm;
         return false;
     }
 
     apm_ = apm;
     initialized_ = true;
+    XZ_LOGI("[aec] initialized (rate=%d, frame=%d, aec=%d, 10ms=%d)",
+            sample_rate_, frame_duration_ms_, enable_aec ? 1 : 0, frame_samples_);
     return true;
 }
 
@@ -101,7 +111,11 @@ void Aec::ProcessRender(const int16_t* data, size_t samples) {
     auto* apm = static_cast<AudioProcessing*>(apm_);
     StreamConfig sc(sample_rate_, 1);
     std::vector<int16_t> out(samples);
-    apm->ProcessReverseStream(data, sc, sc, out.data());
+    int rc = apm->ProcessReverseStream(data, sc, sc, out.data());
+    if (rc != 0) {
+        static int warned = 0;
+        if (warned++ < 5) XZ_LOGW("[aec] ProcessReverseStream failed rc=%d", rc);
+    }
 }
 
 void Aec::ProcessCapture(int16_t* data, size_t samples) {
@@ -110,7 +124,14 @@ void Aec::ProcessCapture(int16_t* data, size_t samples) {
     }
     auto* apm = static_cast<AudioProcessing*>(apm_);
     StreamConfig sc(sample_rate_, 1);
-    apm->ProcessStream(data, sc, sc, data);
+    // NOTE: in-place. If ProcessStream fails it returns before writing the
+    // output, so the buffer is left unchanged (raw echo passes through). That
+    // silent failure is why the return code is checked and logged here.
+    int rc = apm->ProcessStream(data, sc, sc, data);
+    if (rc != 0) {
+        static int warned = 0;
+        if (warned++ < 5) XZ_LOGW("[aec] ProcessStream failed rc=%d (raw passthrough)", rc);
+    }
 }
 
 void Aec::Reset() {

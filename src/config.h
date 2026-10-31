@@ -25,13 +25,21 @@ struct Config {
     std::string vad_model;       // silero_vad.mnn (CLI --vad-model only;
                                  // APK uses its packaged path, not configurable)
     std::string prompt_dir;      // directory with device-side prompt WAVs
-                                 // (16k mono; "wake.wav" = "在的", played on an
-                                 // idle/music wake before the session starts;
-                                 // "network.wav" = "网络未连接", played as
-                                 // feedback when waking while disconnected;
+                                 // (16k mono; "wake.wav" = "在的",
+                                 // "wake_beep.wav" = short wake cue,
+                                 // "network.wav" = "网络未连接",
                                  // "alarm.wav" = timer chime). Empty = all local
-                                 // prompts disabled (wake starts the session
-                                 // directly).
+                                 // prompts disabled.
+    // How a wake from idle/music acknowledges:
+    //   "beep"           start listening immediately + short wake_beep.wav
+    //   "deferred_voice" start listening; play wake.wav only if the user stays
+    //                    silent for wake_prompt_defer_ms
+    //   "voice"          legacy: play wake.wav first, then start the session
+    //   "off"            start listening immediately, no sound
+    std::string wake_prompt_mode = "beep";
+    int wake_prompt_guard_ms = 250;  // keep the uplink closed this long after the
+                                     // cue ends (hides the cue echo)
+    int wake_prompt_defer_ms = 600;  // deferred_voice: silence before the cue
     int protocol_version = 1;    // 1, 2, or 3
     int sample_rate = 16000;
     int playback_rate = 0;       // playback sample rate; 0 = use sample_rate.
@@ -50,6 +58,12 @@ struct Config {
                                // use_aec but echo canceller disabled, so no render
                                // reference is fed. Helps quiet/short consonants
                                // survive the server ASR.
+    bool helper_aec = false;   // R1 4-mic only: run AEC inside the root helper,
+                               // BEFORE the Unisound beamformer, using the app's
+                               // playback PCM as the software echo reference
+                               // (helper env UNI4MIC_SW_AEC=1). The app must not
+                               // run its own AEC3 in that case (do not combine
+                               // with use_aec/use_ns).
     bool vad_trigger = false;  // No wake word: treat the local VAD speech onset as
                                // the wake trigger (hands-free). Used by the
                                // ReSpeaker port, which has no KWS model. Onset is

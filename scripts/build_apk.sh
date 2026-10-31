@@ -174,6 +174,7 @@ cat > "$ASSETS/config.json" << EOF
   "frame_duration_ms": 60,
   "use_aec": false,
   "use_ns": true,
+  "helper_aec": false,
   "full_duplex": true,
   "barge_in": false,
   "session_idle_timeout_s": 8,

@@ -62,6 +62,46 @@ bool Uni4MicCapture::SpawnHelper() {
     return true;
 }
 
+bool Uni4MicCapture::ConnectRef() {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(static_cast<uint16_t>(port_ + 1));
+    if (connect(fd, reinterpret_cast<struct sockaddr*>(&a), sizeof(a)) != 0) {
+        close(fd);
+        return false;
+    }
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    ref_fd_ = fd;
+    XZ_LOGI("[uni4mic] AEC reference connected on 127.0.0.1:%d", port_ + 1);
+    return true;
+}
+
+bool Uni4MicCapture::SendReference(const int16_t* data, size_t samples) {
+    if (data == nullptr || samples == 0) return false;
+    std::lock_guard<std::mutex> lock(ref_mutex_);
+    if (ref_fd_ < 0 && !ConnectRef()) {
+        return false;
+    }
+    ref_pending_.insert(ref_pending_.end(), data, data + samples);
+    const size_t frame = frame_samples_ > 0 ? frame_samples_ : 960;
+    while (ref_pending_.size() >= frame) {
+        const size_t bytes = frame * sizeof(int16_t);
+        ssize_t w = send(ref_fd_, ref_pending_.data(), bytes, 0);
+        if (w != static_cast<ssize_t>(bytes)) {
+            close(ref_fd_);
+            ref_fd_ = -1;
+            ref_pending_.clear();
+            return false;
+        }
+        ref_pending_.erase(ref_pending_.begin(), ref_pending_.begin() + frame);
+    }
+    return true;
+}
+
 bool Uni4MicCapture::Open(int sample_rate, size_t frame_samples, int port,
                           const std::string& helper_path) {
     if (sample_rate != 16000) {
@@ -111,6 +151,14 @@ void Uni4MicCapture::Stop() {
     if (fd_ >= 0) {
         close(fd_);
         fd_ = -1;
+    }
+    {
+        std::lock_guard<std::mutex> lock(ref_mutex_);
+        if (ref_fd_ >= 0) {
+            close(ref_fd_);
+            ref_fd_ = -1;
+        }
+        ref_pending_.clear();
     }
     opened_ = false;
 }

@@ -56,6 +56,16 @@ public:
     // cancelled before the PCM reaches us.
     virtual bool echo_cancelled() const { return false; }
 
+    // R1 4-mic helper AEC: the helper cancels the echo before the beamformer,
+    // using the app's playback PCM as the reference. SetHelperAec(true) makes
+    // echo_cancelled() true and enables SendHelperAecRef() forwarding.
+    virtual void SetHelperAec(bool enabled) { (void)enabled; }
+    virtual bool SendHelperAecRef(const int16_t* data, size_t samples) {
+        (void)data;
+        (void)samples;
+        return false;
+    }
+
     // True when capture currently comes from a direct 4-mic front-end rather
     // than the system audio HAL (R1 "uni4mic" backend). Used by the status page.
     virtual bool capture_is_4mic() const { return false; }

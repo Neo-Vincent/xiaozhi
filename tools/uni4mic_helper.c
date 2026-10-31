@@ -18,11 +18,13 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
 #include <dlfcn.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <signal.h>
+#include <pthread.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -54,6 +56,7 @@ int (*pcm_close)(struct pcm*);
 
 typedef void* (*init_fn)(const char*);
 typedef int (*set_fn)(void*, int, int*);
+typedef int (*get_fn)(void*, int, int*);
 typedef int (*proc_fn)(void*, int16_t*, int, int16_t*, int, int16_t**, int16_t**, int*);
 
 #define PCM_IN 0x10000000u
@@ -70,6 +73,97 @@ static int write_all(int fd, const void* buf, size_t n) {
         p += w; n -= (size_t)w;
     }
     return 0;
+}
+
+// ---- software AEC reference (app playback PCM over TCP 127.0.0.1:port+1) ----
+// The app sends 60 ms (960-sample) mono frames of the exact PCM it is playing.
+// We delay them by the measured echo-path delay (default 548 ms) and feed them
+// to Unisound_MicArray_Process() as echo_ref, so the algorithm's AEC runs on the
+// 4 raw mics BEFORE the adaptive beamformer. A one-sample-per-call slip keeps
+// the delay line aligned despite the playback (44.1 kHz) and capture (96 kHz)
+// clock domains.
+#define REF_RING 65536
+static int16_t g_ref_ring[REF_RING];
+static size_t g_ref_r = 0, g_ref_w = 0, g_ref_count = 0;
+static pthread_mutex_t g_ref_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_ref_delay = 548 * 16;
+static int g_ref_port = 0;
+static volatile int g_sw_aec = 0;
+
+static void ref_push(const int16_t* data, size_t n) {
+    pthread_mutex_lock(&g_ref_mu);
+    for (size_t i = 0; i < n; i++) {
+        g_ref_ring[g_ref_w] = data[i];
+        g_ref_w = (g_ref_w + 1) % REF_RING;
+        if (g_ref_count < REF_RING) g_ref_count++;
+        else g_ref_r = (g_ref_r + 1) % REF_RING;
+    }
+    pthread_mutex_unlock(&g_ref_mu);
+}
+
+// Feed n samples delayed by g_ref_delay. The target fill is g_ref_delay; when
+// the fill drifts outside a 10 ms deadband, drop one sample (reference too old)
+// or hold the oldest one (too new). This mirrors the app's render queue but with
+// a gradual slip instead of a multi-sample jump.
+static void ref_take(int16_t* out, size_t n) {
+    pthread_mutex_lock(&g_ref_mu);
+    if (g_ref_count > (size_t)g_ref_delay + 160) {
+        g_ref_r = (g_ref_r + 1) % REF_RING;
+        g_ref_count--;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (g_ref_count > (size_t)g_ref_delay) {
+            out[i] = g_ref_ring[g_ref_r];
+            g_ref_r = (g_ref_r + 1) % REF_RING;
+            g_ref_count--;
+        } else if (g_ref_count > 0) {
+            out[i] = g_ref_ring[g_ref_r];  // underrun: hold (duplicate)
+        } else {
+            out[i] = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_ref_mu);
+}
+
+static void* ref_thread(void* arg) {
+    (void)arg;
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) return NULL;
+    int one = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons((uint16_t)g_ref_port);
+    if (bind(srv, (struct sockaddr*)&a, sizeof(a)) != 0) {
+        fprintf(stderr, "[helper] ref bind failed: %s\n", strerror(errno));
+        close(srv);
+        return NULL;
+    }
+    listen(srv, 1);
+    fprintf(stderr, "[helper] AEC reference listening on 127.0.0.1:%d\n", g_ref_port);
+    for (;;) {
+        int c = accept(srv, NULL, NULL);
+        if (c < 0) continue;
+        fprintf(stderr, "[helper] AEC reference client connected\n");
+        int16_t frame[960];
+        for (;;) {
+            size_t got = 0;
+            while (got < sizeof(frame)) {
+                ssize_t n = recv(c, (char*)frame + got, sizeof(frame) - got, 0);
+                if (n <= 0) {
+                    if (n < 0 && errno == EINTR) continue;
+                    break;
+                }
+                got += (size_t)n;
+            }
+            if (got < sizeof(frame)) break;
+            ref_push(frame, 960);
+        }
+        close(c);
+        fprintf(stderr, "[helper] AEC reference client disconnected\n");
+    }
+    return NULL;
 }
 
 int main(int argc, char** argv) {
@@ -98,11 +192,36 @@ int main(int argc, char** argv) {
     if (!h) { fprintf(stderr, "[helper] libUniMicArray: %s\n", dlerror()); return 2; }
     init_fn init = dlsym(h, "Unisound_MicArray_Init");
     set_fn set = dlsym(h, "Unisound_MicArray_Set");
+    get_fn get = dlsym(h, "Unisound_MicArray_Get");
     proc_fn proc = dlsym(h, "Unisound_MicArray_Process");
     void* alg = init("/system/usr/uni_4mic_config/");
     if (!alg) { fprintf(stderr, "[helper] algorithm init failed\n"); return 3; }
-    int aec_on = 0;
+    g_sw_aec = getenv("UNI4MIC_SW_AEC") != NULL;
+    if (g_sw_aec) {
+        const char* d = getenv("UNI4MIC_SW_AEC_DELAY_MS");
+        int ms = d ? atoi(d) : 548;
+        if (ms < 0) ms = 0;
+        g_ref_delay = ms * 16;
+        g_ref_port = port + 1;
+        // Prefill with `delay` zeros: they represent the silence before the
+        // playback started. The first reference sample pushed by the app is then
+        // fed exactly `delay` ms later, when its echo reaches the mics.
+        static const int16_t kZeros[256] = {0};
+        for (int i = 0; i < g_ref_delay; i += 256) {
+            int n = g_ref_delay - i;
+            if (n > 256) n = 256;
+            ref_push(kZeros, (size_t)n);
+        }
+        pthread_t rt;
+        if (pthread_create(&rt, NULL, ref_thread, NULL) == 0) pthread_detach(rt);
+    }
+    int aec_on = g_sw_aec ? 1 : 0;
     set(alg, 10, &aec_on);
+    if (get) {
+        int aec_state = -1;
+        get(alg, 10, &aec_state);
+        fprintf(stderr, "[helper] aec_on=%d sw_ref=%d\n", aec_state, g_sw_aec);
+    }
     fprintf(stderr, "[helper] ready (card1 + 4mic); serving 127.0.0.1:%d\n", port);
 
     uint32_t* words = malloc(BPR);
@@ -143,6 +262,25 @@ int main(int argc, char** argv) {
                 }
                 for (int k = 0; k < 4; k++) mic[g * 4 + k] = m[k];
                 ref[g * 2] = rf[0]; ref[g * 2 + 1] = rf[1];
+            }
+            if (g_sw_aec) {
+                int16_t mono[FPR];
+                ref_take(mono, FPR);
+                for (int g = 0; g < FPR; g++) {
+                    ref[g * 2] = mono[g];
+                    ref[g * 2 + 1] = mono[g];
+                }
+                static int dbg = 0;
+                if (++dbg % 60 == 0) {
+                    double ms = 0, rs = 0;
+                    for (int i = 0; i < FPR * 4; i++) ms += (double)mic[i] * mic[i];
+                    for (int i = 0; i < FPR * 2; i++) rs += (double)ref[i] * ref[i];
+                    ms = sqrt(ms / (FPR * 4));
+                    rs = sqrt(rs / (FPR * 2));
+                    int aec_state = -1;
+                    if (get) get(alg, 10, &aec_state);
+                    fprintf(stderr, "[helper] mic=%.0f ref=%.0f aec=%d\n", ms, rs, aec_state);
+                }
             }
             int16_t* out = NULL; int16_t* ov = NULL; int out_len = 0;
             if (proc(alg, mic, FPR, ref, 1, &out, &ov, &out_len) != 0) continue;

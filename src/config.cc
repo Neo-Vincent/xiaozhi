@@ -49,6 +49,12 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsString(v)) cfg.wake_word = v->valuestring;
     v = cJSON_GetObjectItem(root, "prompt_dir");
     if (cJSON_IsString(v)) cfg.prompt_dir = v->valuestring;
+    v = cJSON_GetObjectItem(root, "wake_prompt_mode");
+    if (cJSON_IsString(v)) cfg.wake_prompt_mode = v->valuestring;
+    v = cJSON_GetObjectItem(root, "wake_prompt_guard_ms");
+    if (cJSON_IsNumber(v)) cfg.wake_prompt_guard_ms = v->valueint;
+    v = cJSON_GetObjectItem(root, "wake_prompt_defer_ms");
+    if (cJSON_IsNumber(v)) cfg.wake_prompt_defer_ms = v->valueint;
     v = cJSON_GetObjectItem(root, "protocol_version");
     if (cJSON_IsNumber(v)) cfg.protocol_version = v->valueint;
     v = cJSON_GetObjectItem(root, "sample_rate");
@@ -61,6 +67,8 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsBool(v)) cfg.use_aec = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "use_ns");
     if (cJSON_IsBool(v)) cfg.use_ns = cJSON_IsTrue(v);
+    v = cJSON_GetObjectItem(root, "helper_aec");
+    if (cJSON_IsBool(v)) cfg.helper_aec = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "use_audio");
     if (cJSON_IsBool(v)) cfg.use_audio = cJSON_IsTrue(v);
     v = cJSON_GetObjectItem(root, "vad_trigger");
@@ -153,12 +161,16 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddStringToObject(root, "client_id", cfg.client_id.c_str());
     cJSON_AddStringToObject(root, "wake_word", cfg.wake_word.c_str());
     cJSON_AddStringToObject(root, "prompt_dir", cfg.prompt_dir.c_str());
+    cJSON_AddStringToObject(root, "wake_prompt_mode", cfg.wake_prompt_mode.c_str());
+    cJSON_AddNumberToObject(root, "wake_prompt_guard_ms", cfg.wake_prompt_guard_ms);
+    cJSON_AddNumberToObject(root, "wake_prompt_defer_ms", cfg.wake_prompt_defer_ms);
     cJSON_AddNumberToObject(root, "protocol_version", cfg.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg.sample_rate);
     cJSON_AddNumberToObject(root, "playback_rate", cfg.playback_rate);
     cJSON_AddNumberToObject(root, "frame_duration_ms", cfg.frame_duration_ms);
     cJSON_AddBoolToObject(root, "use_aec", cfg.use_aec);
     cJSON_AddBoolToObject(root, "use_ns", cfg.use_ns);
+    cJSON_AddBoolToObject(root, "helper_aec", cfg.helper_aec);
     cJSON_AddBoolToObject(root, "use_audio", cfg.use_audio);
     cJSON_AddBoolToObject(root, "vad_trigger", cfg.vad_trigger);
     cJSON_AddBoolToObject(root, "kws_always_feed", cfg.kws_always_feed);

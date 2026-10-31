@@ -49,6 +49,9 @@ public:
     int device_rate() const override { return play_rate_ > 0 ? play_rate_ : sample_rate_; }
     bool capture_is_4mic() const override;
     bool capture_connected() const override;
+    bool echo_cancelled() const override { return helper_aec_; }
+    void SetHelperAec(bool enabled) override { helper_aec_ = enabled; }
+    bool SendHelperAecRef(const int16_t* data, size_t samples) override;
     void FlushPlayback() override;
     void KeepPlaybackAlive() override;
     void SetDevices(const std::string&, const std::string&) override {}
@@ -93,6 +96,9 @@ private:
     bool use_uni4mic_ = false;
     std::unique_ptr<Uni4MicCapture> uni4mic_;
     std::string uni4mic_helper_path_;
+    // In-helper AEC (helper env UNI4MIC_SW_AEC=1): capture is echo-cancelled
+    // before the beamformer; forward the app's playback PCM as the reference.
+    bool helper_aec_ = false;
 
     // Playback: pending mono PCM + buffers handed to OpenSL. play_pending_dev_
     // holds music PCM already at the device rate; play_pending_ holds app-rate

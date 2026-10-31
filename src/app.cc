@@ -391,6 +391,7 @@ void App::EndConversation() {
 }
 
 void App::InitAudio() {
+    helper_aec_ = config_.helper_aec;
     if (!config_.use_audio) {
         fprintf(stderr, "[app] audio disabled; running headless\n");
         return;
@@ -406,6 +407,7 @@ void App::InitAudio() {
         }
     }
     audio_ = CreateAudioIO(config_.capture_backend, uni4mic_helper);
+    audio_->SetHelperAec(helper_aec_);
     if (!config_.input_device.empty() || !config_.output_device.empty()) {
         audio_->SetDevices(config_.input_device, config_.output_device);
     }
@@ -422,21 +424,30 @@ void App::InitAudio() {
     });
     calib_ = std::make_unique<AecCalibrator>(audio_.get());
 
-    if (config_.use_aec || config_.use_ns) {
+    if (!config_.helper_aec && (config_.use_aec || config_.use_ns)) {
         aec_ = std::make_unique<Aec>();
         if (!aec_->Init(config_.sample_rate, config_.frame_duration_ms,
                         config_.use_aec)) {
+            XZ_LOGE("[app] AEC/NS init failed; continuing without it");
             fprintf(stderr, "[app] AEC/NS init failed; continuing without it\n");
             aec_.reset();
         } else if (config_.use_aec) {
+            XZ_LOGI("[app] AEC3 enabled (%d Hz, %d ms, mic_gain %+ddB)",
+                    config_.sample_rate, config_.frame_duration_ms,
+                    config_.mic_gain_db);
             fprintf(stderr, "[app] AEC3 enabled (%d Hz, %d ms, mic_gain %+ddB)\n",
                     config_.sample_rate, config_.frame_duration_ms,
                     config_.mic_gain_db);
         } else {
+            XZ_LOGI("[app] noise suppression (NS) enabled, no AEC3 (%d Hz, %d ms)",
+                    config_.sample_rate, config_.frame_duration_ms);
             fprintf(stderr, "[app] noise suppression (NS) enabled, no AEC3 "
                     "(%d Hz, %d ms)\n",
                     config_.sample_rate, config_.frame_duration_ms);
         }
+    }
+    if (helper_aec_) {
+        XZ_LOGI("[app] AEC delegated to the 4mic helper (software ref, before beamformer)");
     }
 
     encoder_ = std::make_unique<OpusCodec>();
@@ -692,14 +703,7 @@ void App::InitMcp() {
     // Gated on AEC3 being active: FeedAecRender drains the queue only when the
     // echo canceller is enabled, so pushing otherwise would grow it unboundedly.
     media_player_->SetRenderReferenceCallback([this](const int16_t* data, size_t samples) {
-        if (!aec_ || !aec_->echo_cancellation_enabled()) {
-            return;
-        }
-        if (data == nullptr || samples == 0) {
-            return;
-        }
-        std::lock_guard<std::mutex> lock(render_mutex_);
-        render_queue_.insert(render_queue_.end(), data, data + samples);
+        QueueRenderReference(data, samples);
     });
     // TTS/music never overlap on the R1's single speaker: a music.play that
     // arrives during assistant speech is opened but held (deferred) until
@@ -1096,6 +1100,27 @@ void App::CloseWavDump() {
     close_one(dump_raw_wav_, dump_raw_wav_samples_);
 }
 
+// Queue or forward the playback PCM as the AEC echo reference. The in-helper
+// path sends the raw playback samples to the 4-mic helper over its reference
+// socket (the helper delays/aligns them and runs AEC before the beamformer);
+// the app-side path appends them to the render delay line for WebRTC AEC3.
+void App::QueueRenderReference(const int16_t* data, size_t samples) {
+    if (data == nullptr || samples == 0) {
+        return;
+    }
+    if (helper_aec_) {
+        if (audio_ != nullptr) {
+            audio_->SendHelperAecRef(data, samples);
+        }
+        return;
+    }
+    if (aec_ == nullptr || !aec_->echo_cancellation_enabled()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(render_mutex_);
+    render_queue_.insert(render_queue_.end(), data, data + samples);
+}
+
 void App::FeedAecRender() {
     // NS-only mode has no echo canceller, so there is no render reference to
     // feed (and the render_queue would otherwise just grow and get dropped).
@@ -1308,6 +1333,12 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
             vad_.Process(buf.data(), buf.size());
             if (vad_.speaking()) {
                 last_speech_ms_.store(now);
+                // The user spoke inside the deferred wake-cue window: cancel the
+                // "在的" cue, they are already talking.
+                if (wake_prompt_due_ms_.load() != 0) {
+                    wake_prompt_due_ms_.store(0);
+                    wake_speech_heard_.store(true);
+                }
             }
         } else {
             vad_.UpdateLevel(buf.data(), buf.size());
@@ -1333,6 +1364,31 @@ void App::AudioCaptureHandler(const int16_t* data, size_t samples) {
                 vad_.Reset();
                 uplink_gate_open_.store(false);
             }
+            return;
+        }
+
+        // Plan B wake-cue guard: the session is already listening while the
+        // beep/"在的" cue plays. Keep the uplink closed (digital silence) so the
+        // cue echo never reaches ASR. For the beep, keep filling the pre-roll so
+        // a command spoken during the cue is flushed when the gate opens; for the
+        // spoken cue, drop the pre-roll (it contains the cue itself).
+        if (now < prompt_guard_until_ms_.load()) {
+            local_speech_active_.store(false);
+            if (prompt_guard_mute_preroll_.load()) {
+                uplink_preroll_.clear();
+            } else if (uplink_vad_gate) {
+                AppendUplinkPreroll(
+                    buf.data(), buf.size(),
+                    static_cast<size_t>(sample_rate) * uplink_preroll_ms / 1000,
+                    uplink_frame_samples);
+            }
+            if (uplink_gate_.open()) {
+                uplink_gate_.Reset();
+                uplink_preroll_.clear();
+                vad_.Reset();
+                uplink_gate_open_.store(false);
+            }
+            QueuePcmForUplink(nullptr, buf.size(), uplink_frame_samples);
             return;
         }
 
@@ -1766,15 +1822,10 @@ void App::PlaybackLoop() {
         if (led_) {
             led_->SetLevel(PcmRmsLevel01(decode_pcm_.data(), decode_pcm_.size()));
         }
-        // Queue the far-end (TTS) PCM as the AEC render reference. It is fed to
-        // the AEC from the capture thread after the echo-path delay (see
-        // FeedAecRender), so the reference is time-aligned with the actual
-        // speaker echo in the mic capture.
-        if (aec_) {
-            std::lock_guard<std::mutex> lock(render_mutex_);
-            render_queue_.insert(render_queue_.end(), decode_pcm_.begin(),
-                                 decode_pcm_.end());
-        }
+        // Queue/forward the far-end (TTS) PCM as the AEC render reference. With
+        // helper_aec it goes to the 4-mic helper; otherwise it is fed to AEC3
+        // from the capture thread after the echo-path delay (see FeedAecRender).
+        QueueRenderReference(decode_pcm_.data(), decode_pcm_.size());
     }
 }
 
@@ -1912,15 +1963,22 @@ void App::HandleWakeWord() {
     // wake again.
     const DeviceState st = State();
     std::string prompt_dir;
+    std::string wake_mode;
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
         prompt_dir = config_.prompt_dir;
+        wake_mode = config_.wake_prompt_mode;
     }
     const bool prompt_on = prompt_ != nullptr && !prompt_dir.empty();
+    // "voice" keeps the legacy behaviour (prompt first, then the session). All
+    // other modes start listening immediately (plan B) and play the cue as an
+    // overlay, so a command spoken right after the wake word is not lost.
+    const bool legacy_voice = prompt_on && wake_mode == "voice";
     switch (st) {
         case DeviceState::kIdle:
-            if (!prompt_on) {
+            if (!legacy_voice) {
                 HandleStartListening(DefaultListeningMode());
+                PlayWakeCue();
             } else {
                 SetState(DeviceState::kPrompting);
                 if (prompt_->Play(prompt_dir + "/wake.wav", "wake")) {
@@ -1932,22 +1990,27 @@ void App::HandleWakeWord() {
             }
             break;
         case DeviceState::kMusic:
-            // Enter kPrompting BEFORE pausing the player: its kPaused observer
-            // (which moves kMusic -> kListening and clears music_suspended_)
-            // would otherwise clobber our pending wake.
-            SetState(DeviceState::kPrompting);
-            if (media_player_ &&
-                media_player_->State() == IMediaPlayer::PlayerState::kPlaying) {
-                media_player_->Pause();
-            }
-            music_suspended_ = true;
-            last_speech_ms_.store(NowMs());
-            if (!prompt_on) {
+            if (!legacy_voice) {
+                // HandleStartListening pauses the track, sets music_suspended_
+                // and enters kListening; the cue then plays on top.
                 HandleStartListening(DefaultListeningMode());
-            } else if (prompt_->Play(prompt_dir + "/wake.wav", "wake")) {
-                wake_prompt_pending_ = true;
+                PlayWakeCue();
             } else {
-                HandleStartListening(DefaultListeningMode());
+                // Enter kPrompting BEFORE pausing the player: its kPaused
+                // observer (which moves kMusic -> kListening and clears
+                // music_suspended_) would otherwise clobber our pending wake.
+                SetState(DeviceState::kPrompting);
+                if (media_player_ &&
+                    media_player_->State() == IMediaPlayer::PlayerState::kPlaying) {
+                    media_player_->Pause();
+                }
+                music_suspended_ = true;
+                last_speech_ms_.store(NowMs());
+                if (prompt_->Play(prompt_dir + "/wake.wav", "wake")) {
+                    wake_prompt_pending_ = true;
+                } else {
+                    HandleStartListening(DefaultListeningMode());
+                }
             }
             break;
         case DeviceState::kSpeaking:
@@ -1975,6 +2038,61 @@ void App::HandleWakeWord() {
     }
 }
 
+// Plan B: the session is already listening when this runs. Play the wake cue
+// as an overlay and keep the uplink closed while it sounds (+ a short guard),
+// so the cue echo cannot reach ASR.
+void App::PlayWakeCue() {
+    std::string dir;
+    std::string mode;
+    int defer_ms = 600;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        dir = config_.prompt_dir;
+        mode = config_.wake_prompt_mode;
+        defer_ms = std::max(0, config_.wake_prompt_defer_ms);
+    }
+    if (dir.empty() || prompt_ == nullptr || mode == "off") {
+        return;
+    }
+    if (mode == "deferred_voice") {
+        // Listen first; only cue if the user has not started speaking.
+        wake_speech_heard_.store(false);
+        wake_prompt_due_ms_.store(NowMs() + defer_ms);
+        return;
+    }
+    if (mode == "beep") {
+        // Do NOT gate the uplink for the beep: it is a short non-speech tone
+        // (150 ms < uplink_open_ms), so it cannot open the VAD gate on its own,
+        // but gating would swallow the first ~700 ms of a command spoken right
+        // after the wake word. The user's speech and the pre-roll do the work.
+        prompt_guard_until_ms_.store(0);
+        prompt_guard_mute_preroll_.store(false);
+        prompt_->Play(dir + "/wake_beep.wav", "wake_beep");
+    } else {
+        prompt_guard_mute_preroll_.store(true);
+        if (prompt_->Play(dir + "/wake.wav", "wake_voice")) {
+            prompt_guard_until_ms_.store(NowMs() + 2500);
+        }
+    }
+}
+
+void App::PlayDeferredVoicePrompt() {
+    std::string dir;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        dir = config_.prompt_dir;
+    }
+    if (dir.empty() || prompt_ == nullptr) {
+        return;
+    }
+    // The user stayed silent for the defer window: play the spoken cue. Drop the
+    // pre-roll (the cue is speech and must not be uploaded).
+    prompt_guard_mute_preroll_.store(true);
+    if (prompt_->Play(dir + "/wake.wav", "wake_voice")) {
+        prompt_guard_until_ms_.store(NowMs() + 2500);
+    }
+}
+
 void App::HandlePromptDone(const std::string& slot) {
     if (slot == "alarm") {
         if (alarm_paused_music_) {
@@ -1984,6 +2102,21 @@ void App::HandlePromptDone(const std::string& slot) {
                 media_player_->Resume();  // observer drives kMusic
             }
         }
+        return;
+    }
+    if (slot == "wake_beep") {
+        // Non-speech cue: never gate the uplink for it (see PlayWakeCue).
+        return;
+    }
+    if (slot == "wake_voice") {
+        int guard_ms = 250;
+        {
+            std::lock_guard<std::mutex> lock(config_mutex_);
+            guard_ms = std::max(0, config_.wake_prompt_guard_ms);
+        }
+        // The spoken cue finished (the player already waited its tail): keep the
+        // uplink closed a little longer, then the normal VAD/gate takes over.
+        prompt_guard_until_ms_.store(NowMs() + guard_ms);
         return;
     }
     if (wake_prompt_pending_) {
@@ -2410,6 +2543,78 @@ void App::RequestAecCalibration(std::string* error) {
     });
 }
 
+// Plays a known broadband signal through the normal playback path (audio_->Play)
+// and injects the exact same PCM into the AEC render queue, so the regular
+// capture/AEC pipeline sees a controlled far-end signal. The WAV dumps
+// (dump_wav_path / dump_raw_wav_path) then give a repeatable ERLE measurement.
+void App::RunAecSelfTest(int seconds, bool use_prompt) {
+    if (audio_ == nullptr ||
+        (!helper_aec_ && (aec_ == nullptr || !aec_->echo_cancellation_enabled()))) {
+        XZ_LOGW("[aec-test] unavailable (audio or AEC missing)");
+        return;
+    }
+    if (State() == DeviceState::kSpeaking || State() == DeviceState::kMusic) {
+        XZ_LOGW("[aec-test] busy (state=%s)", StateName(State()));
+        return;
+    }
+    if (seconds < 1) seconds = 1;
+    if (seconds > 30) seconds = 30;
+
+    if (use_prompt) {
+        // Loop the device-side wake prompt ("在的"): speech, fed through the same
+        // audio_->Play + AEC render path as TTS. Preferred for ERLE measurement
+        // on the R1, where the asynchronous playback/capture resampling makes
+        // broadband white noise decorrelate.
+        std::string prompt_dir;
+        {
+            std::lock_guard<std::mutex> lock(config_mutex_);
+            prompt_dir = config_.prompt_dir;
+        }
+        if (prompt_ == nullptr || prompt_dir.empty()) {
+            XZ_LOGW("[aec-test] prompt unavailable (prompt_dir empty)");
+            return;
+        }
+        const int64_t until = NowMs() + static_cast<int64_t>(seconds) * 1000;
+        XZ_LOGI("[aec-test] start %d s (prompt loop)", seconds);
+        while (NowMs() < until) {
+            // Play() joins the previous prompt thread before starting the next,
+            // so this naturally paces to the prompt duration.
+            if (!prompt_->Play(prompt_dir + "/wake.wav", "aectest")) {
+                break;
+            }
+        }
+        XZ_LOGI("[aec-test] done");
+        return;
+    }
+
+    int rate = 0;
+    int frame_ms = 0;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        rate = config_.sample_rate;
+        frame_ms = config_.frame_duration_ms;
+    }
+    if (rate <= 0 || frame_ms <= 0) {
+        return;
+    }
+    const size_t frame_samples = static_cast<size_t>(rate) * frame_ms / 1000;
+    std::vector<int16_t> frame(frame_samples);
+    unsigned seed = 0x5eed1234u;
+    const int64_t total = static_cast<int64_t>(seconds) * rate;
+    XZ_LOGI("[aec-test] start %d s (%zu samples/frame)", seconds, frame_samples);
+    for (int64_t off = 0; off < total; off += static_cast<int64_t>(frame_samples)) {
+        for (size_t i = 0; i < frame_samples; i++) {
+            seed = seed * 1103515245u + 12345u;
+            frame[i] = static_cast<int16_t>((static_cast<int>((seed >> 16) & 0xffff) - 32768) / 4);
+        }
+        audio_->Play(frame.data(), frame.size());
+        // Same timing as TTS: queue or forward the reference when the frame is
+        // handed to the speaker.
+        QueueRenderReference(frame.data(), frame.size());
+    }
+    XZ_LOGI("[aec-test] done");
+}
+
 bool App::SendChatText(const std::string& text) {
     if (protocol_ == nullptr || !protocol_->IsConnected()) {
         fprintf(stderr, "[chat] not connected to server\n");
@@ -2448,6 +2653,16 @@ void App::EventLoop() {
             }
             for (const auto& ev : batch) {
                 HandleEvent(ev);
+            }
+        }
+
+        // Deferred wake cue: if the user has not spoken since the wake, play
+        // the "在的" cue now (the session is already listening).
+        const int64_t cue_due = wake_prompt_due_ms_.load();
+        if (cue_due > 0 && NowMs() >= cue_due) {
+            wake_prompt_due_ms_.store(0);
+            if (!wake_speech_heard_.load() && State() == DeviceState::kListening) {
+                PlayDeferredVoicePrompt();
             }
         }
 
@@ -2877,6 +3092,23 @@ int App::Run() {
         config_server_->SetAecCalibStartCallback([this](std::string* error) {
             RequestAecCalibration(error);
         });
+        config_server_->SetAecSelfTestCallback([this](int seconds, bool use_prompt) {
+            RunAecSelfTest(seconds, use_prompt);
+        });
+        config_server_->SetAecDelaySetter([this](int ms) {
+            std::string path;
+            {
+                std::lock_guard<std::mutex> lock(config_mutex_);
+                if (ms < 0) ms = 0;
+                if (ms > 2000) ms = 2000;
+                config_.aec_render_delay_ms = ms;
+                path = config_.config_path;
+            }
+            if (!path.empty()) {
+                SaveConfigFile(path, SnapshotConfig());
+            }
+            return ms;
+        });
         config_server_->SetAecCalibStatusProvider(
             [this](bool& running, int& result, std::string& err) {
                 running = aec_calib_pending_.load();
@@ -2968,10 +3200,7 @@ int App::Run() {
                    IMediaPlayer::PlayerState::kIdle, slot});
     });
     prompt_->SetAecRenderCallback([this](const int16_t* data, size_t samples) {
-        if (aec_ && aec_->echo_cancellation_enabled()) {
-            std::lock_guard<std::mutex> lock(render_mutex_);
-            render_queue_.insert(render_queue_.end(), data, data + samples);
-        }
+        QueueRenderReference(data, samples);
     });
     InitProtocol();
     InitMcp();

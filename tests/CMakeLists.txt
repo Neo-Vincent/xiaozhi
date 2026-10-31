@@ -129,6 +129,7 @@ add_test(NAME opensl_lock_discipline_test
 # captured mic+ref files, or on the R1 with echo_cap.raw + ref.raw).
 add_executable(aec_rtl_test aec_rtl_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/aec.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/resampler.cc)
 target_include_directories(aec_rtl_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
