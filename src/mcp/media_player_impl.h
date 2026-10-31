@@ -29,6 +29,7 @@ public:
     ~MediaPlayer() override;
 
     bool PlayList(const std::vector<std::string>& urls) override;
+    bool PlayTracks(const std::vector<MediaTrack>& tracks) override;
     void Pause() override;
     void Resume() override;
     void Stop() override;
@@ -36,6 +37,14 @@ public:
     std::string CurrentUrl() const override {
         std::lock_guard<std::mutex> lock(url_mutex_);
         return current_url_;
+    }
+    std::string CurrentTitle() const override {
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        return current_title_;
+    }
+    std::string CurrentArtist() const override {
+        std::lock_guard<std::mutex> lock(url_mutex_);
+        return current_artist_;
     }
     int PlaylistIndex() const override {
         std::lock_guard<std::mutex> lock(url_mutex_);
@@ -103,15 +112,17 @@ private:
     std::thread decode_thread_;
     std::thread output_thread_;
     std::atomic<IMediaPlayer::PlayerState> state_{IMediaPlayer::PlayerState::kIdle};
-    // current_url_ is written by PlayList() (event loop / MCP worker) and by
-    // the decode thread when it advances to the next entry; it is read by
-    // CurrentUrl() from the HTTP status thread and the decode thread, so it is
+    // current_url_/current_title_/current_artist_ are written by PlayTracks()
+    // (event loop / MCP worker) and by the decode thread when it advances to
+    // the next entry; they are read by the status page thread, so they are
     // guarded rather than copied unsynchronized. playlist_ holds the current
     // playlist (first entry included); playlist_pos_ indexes the track being
     // played.
     mutable std::mutex url_mutex_;
     std::string current_url_;
-    std::vector<std::string> playlist_;
+    std::string current_title_;
+    std::string current_artist_;
+    std::vector<MediaTrack> playlist_;
     int playlist_pos_ = -1;
     IMediaPlayer::StateObserver state_observer_;
     IMediaPlayer::TrackEndedCallback track_ended_cb_;

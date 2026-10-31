@@ -146,10 +146,19 @@ void MediaPlayer::FeedAecReference(const int16_t* data, size_t samples) {
 }
 
 bool MediaPlayer::PlayList(const std::vector<std::string>& urls) {
-    std::vector<std::string> list;
-    list.reserve(urls.size());
+    std::vector<MediaTrack> tracks;
+    tracks.reserve(urls.size());
     for (const auto& u : urls) {
-        if (!u.empty()) list.push_back(u);
+        if (!u.empty()) tracks.push_back(MediaTrack{u, std::string(), std::string()});
+    }
+    return PlayTracks(tracks);
+}
+
+bool MediaPlayer::PlayTracks(const std::vector<MediaTrack>& tracks) {
+    std::vector<MediaTrack> list;
+    list.reserve(tracks.size());
+    for (const auto& t : tracks) {
+        if (!t.url.empty()) list.push_back(t);
     }
     if (list.empty()) {
         return false;
@@ -158,10 +167,12 @@ bool MediaPlayer::PlayList(const std::vector<std::string>& urls) {
     Stop();
     played_samples_ = 0;
     {
-        // Record the first URL before opening (CurrentUrl() must reflect the
+        // Record the first track before opening (CurrentUrl() must reflect the
         // attempted track even when the open fails immediately).
         std::lock_guard<std::mutex> lock(url_mutex_);
-        current_url_ = list.front();
+        current_url_ = list.front().url;
+        current_title_ = list.front().title;
+        current_artist_ = list.front().artist;
         playlist_ = list;
         playlist_pos_ = 0;
     }
@@ -170,10 +181,10 @@ bool MediaPlayer::PlayList(const std::vector<std::string>& urls) {
     // timeout) so an immediate failure can be reported to the MCP caller. A
     // broken entry is skipped instead of aborting the whole playlist.
     size_t first = 0;
-    while (first < list.size() && !stream_.Open(list[first], 10)) {
+    while (first < list.size() && !stream_.Open(list[first].url, 10)) {
         if (list.size() > 1) {
             XZ_LOGW("[music] cannot open playlist entry %zu: %s (skipping)", first,
-                    list[first].c_str());
+                    list[first].url.c_str());
         }
         first++;
     }
@@ -182,11 +193,15 @@ bool MediaPlayer::PlayList(const std::vector<std::string>& urls) {
         std::lock_guard<std::mutex> lock(url_mutex_);
         playlist_.clear();
         playlist_pos_ = -1;
+        current_title_.clear();
+        current_artist_.clear();
         return false;
     }
     {
         std::lock_guard<std::mutex> lock(url_mutex_);
-        current_url_ = list[first];
+        current_url_ = list[first].url;
+        current_title_ = list[first].title;
+        current_artist_ = list[first].artist;
         playlist_pos_ = static_cast<int>(first);
     }
     abort_ = false;
@@ -223,7 +238,7 @@ bool MediaPlayer::StartDeferred() {
 
 bool MediaPlayer::AdvanceToNextTrack() {
     while (!abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
-        std::string next;
+        MediaTrack next;
         int index = -1;
         {
             std::lock_guard<std::mutex> lock(url_mutex_);
@@ -234,21 +249,23 @@ bool MediaPlayer::AdvanceToNextTrack() {
             index = playlist_pos_;
             next = playlist_[playlist_pos_];
         }
-        if (stream_.Open(next, 10)) {
+        if (stream_.Open(next.url, 10)) {
             {
                 std::lock_guard<std::mutex> lock(url_mutex_);
-                current_url_ = next;
+                current_url_ = next.url;
+                current_title_ = next.title;
+                current_artist_ = next.artist;
             }
             // Position reporting is per track; the audio ring still holds the
             // tail of the previous track, so the first frames of the new track
             // may become audible slightly after this reset.
             played_samples_ = 0;
             XZ_LOGI("[music] playlist track %d/%d: %s", index + 1, PlaylistSize(),
-                    next.c_str());
+                    next.url.c_str());
             return true;
         }
         XZ_LOGW("[music] cannot open playlist entry %d: %s (skipping)", index,
-                next.c_str());
+                next.url.c_str());
     }
     return false;
 }
@@ -299,6 +316,8 @@ void MediaPlayer::Stop() {
         std::lock_guard<std::mutex> lock(url_mutex_);
         playlist_.clear();
         playlist_pos_ = -1;
+        current_title_.clear();
+        current_artist_.clear();
     }
     std::lock_guard<std::mutex> lock(ring_mutex_);
     ring_head_ = ring_tail_ = 0;

@@ -7,6 +7,15 @@
 
 namespace xzcli {
 
+// One playlist entry plus the optional metadata the server supplied with it.
+// title/artist are for display only (status page) and may be empty when the
+// server has no metadata; the player never parses tags itself.
+struct MediaTrack {
+    std::string url;
+    std::string title;
+    std::string artist;
+};
+
 // Media player interface. MCP tools depend only on this interface; the
 // concrete implementation is provided by the app (dependency injection).
 // This keeps the MCP module decoupled from the audio plumbing.
@@ -71,6 +80,12 @@ public:
     // only when no entry could be opened.
     virtual bool PlayList(const std::vector<std::string>& urls) = 0;
 
+    // Start streaming a playlist together with per-track display metadata
+    // (usually title/artist supplied by the server). Implementations that do
+    // not care about metadata can keep overriding PlayList(); this default
+    // drops the metadata and delegates to it.
+    virtual bool PlayTracks(const std::vector<MediaTrack>& tracks);
+
     // Convenience wrapper for a single track.
     bool Play(const std::string& url) { return PlayList(std::vector<std::string>{url}); }
 
@@ -80,6 +95,12 @@ public:
 
     virtual PlayerState State() const = 0;
     virtual std::string CurrentUrl() const = 0;
+
+    // Display metadata for the track currently playing, as supplied through
+    // PlayTracks(). Empty when the server did not provide it; the status page
+    // then falls back to a plain "播放中"/"已暂停".
+    virtual std::string CurrentTitle() const { return std::string(); }
+    virtual std::string CurrentArtist() const { return std::string(); }
 
     // 0-based index of the track currently playing, and the number of entries
     // in the current playlist (0 when idle). Single-track playback reports
@@ -96,6 +117,15 @@ public:
     // True while a track is being fetched/decoded (i.e. not idle).
     virtual bool Active() const = 0;
 };
+
+inline bool IMediaPlayer::PlayTracks(const std::vector<MediaTrack>& tracks) {
+    std::vector<std::string> urls;
+    urls.reserve(tracks.size());
+    for (const auto& t : tracks) {
+        urls.push_back(t.url);
+    }
+    return PlayList(urls);
+}
 
 }  // namespace xzcli
 

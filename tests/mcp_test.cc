@@ -35,11 +35,24 @@ public:
         state_ = urls.empty() ? PlayerState::kIdle : PlayerState::kPlaying;
         return !urls.empty();
     }
+    bool PlayTracks(const std::vector<MediaTrack>& tracks) override {
+        played_tracks = tracks;
+        std::vector<std::string> urls;
+        urls.reserve(tracks.size());
+        for (const auto& t : tracks) urls.push_back(t.url);
+        return PlayList(urls);
+    }
     void Pause() override { state_ = PlayerState::kPaused; }
     void Resume() override { state_ = PlayerState::kPlaying; }
     void Stop() override { state_ = PlayerState::kIdle; }
     PlayerState State() const override { return state_; }
     std::string CurrentUrl() const override { return played_url; }
+    std::string CurrentTitle() const override {
+        return played_tracks.empty() ? "" : played_tracks.front().title;
+    }
+    std::string CurrentArtist() const override {
+        return played_tracks.empty() ? "" : played_tracks.front().artist;
+    }
     int PositionMs() const override { return 1234; }
     bool Active() const override { return state_ != PlayerState::kIdle; }
     void SetStateObserver(StateObserver) override {}
@@ -49,6 +62,7 @@ public:
     PlayerState state_ = PlayerState::kIdle;
     std::string played_url;
     std::vector<std::string> played_urls;
+    std::vector<MediaTrack> played_tracks;
     TrackEndedCallback ended_cb;
 };
 
@@ -302,6 +316,39 @@ int main() {
               player.played_urls[0] == "http://example.com/a.mp3" &&
               player.played_urls[1] == "http://example.com/b.mp3",
           "self.music.play passes the URL array through");
+
+    // Optional per-track metadata is aligned with the URL list.
+    call("self.music.play",
+         "{\"url\":[\"http://example.com/a.mp3\",\"http://example.com/b.mp3\"],"
+         "\"title\":[\"晴天\",\"十年\"],\"artist\":[\"周杰伦\",\"陈奕迅\"]}", 14);
+    if (!wait_reply(3000)) {
+        Check(false, "async self.music.play (metadata) produced a reply");
+    }
+    Check(player.played_tracks.size() == 2 &&
+              player.played_tracks[0].title == "晴天" &&
+              player.played_tracks[0].artist == "周杰伦" &&
+              player.played_tracks[1].title == "十年" &&
+              player.played_tracks[1].artist == "陈奕迅",
+          "self.music.play passes per-track title/artist through");
+
+    // Single-track metadata; get_status exposes it for the status page/server.
+    call("self.music.play",
+         "{\"url\":\"http://example.com/c.mp3\",\"title\":\"稻香\",\"artist\":\"周杰伦\"}",
+         15);
+    if (!wait_reply(3000)) {
+        Check(false, "async self.music.play (single metadata) produced a reply");
+    }
+    Check(player.played_tracks.size() == 1 &&
+              player.played_tracks[0].title == "稻香" &&
+              player.played_tracks[0].artist == "周杰伦",
+          "self.music.play accepts single-string title/artist");
+    call("self.music.get_status", "{}", 16);
+    {
+        std::string status = ReplyText(get_reply());
+        Check(status.find("\"title\":\"稻香\"") != std::string::npos &&
+                  status.find("\"artist\":\"周杰伦\"") != std::string::npos,
+              "self.music.get_status reports title/artist");
+    }
 
     // A non-string array element is rejected by schema validation.
     call("self.music.play", "{\"url\":[\"http://example.com/a.mp3\",42]}", 13);

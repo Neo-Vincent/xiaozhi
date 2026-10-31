@@ -66,7 +66,8 @@ public:
     void SetChatHistoryProvider(
         std::function<std::vector<std::array<std::string, 3>>()> cb);
 
-    // Fetch music playback state as a short string (e.g. "playing - song.mp3 (70%)").
+    // Fetch music playback state as a short display string: the server-supplied
+    // "title - artist", or just "播放中"/"已暂停" when there is no metadata.
     void SetMusicStatusProvider(std::function<std::string()> cb);
 
     // Provides local VAD + mic level + wake status for /status: vad_speaking

@@ -16,6 +16,58 @@ std::string StateName(IMediaPlayer::PlayerState s) {
     }
     return "idle";
 }
+
+// Metadata is only for the status page, so keep it small and display-safe:
+// trim surrounding whitespace/control bytes, drop meaningless values (empty, or
+// only '?' as seen in some files' broken ID3 tags), and cap the byte length on
+// a UTF-8 boundary.
+std::string CleanDisplayText(const std::string& in) {
+    auto is_space = [](unsigned char c) { return c <= 0x20 || c == 0x7f; };
+    size_t begin = 0;
+    size_t end = in.size();
+    while (begin < end && is_space(static_cast<unsigned char>(in[begin]))) begin++;
+    while (end > begin && is_space(static_cast<unsigned char>(in[end - 1]))) end--;
+    // JSON null/undefined reaches a tool as a string; treat it as absent.
+    if ((end - begin == 4 && in.compare(begin, 4, "null") == 0) ||
+        (end - begin == 9 && in.compare(begin, 9, "undefined") == 0)) {
+        return std::string();
+    }
+    bool meaningful = false;
+    for (size_t i = begin; i < end; i++) {
+        const char c = in[i];
+        if (c != '?' && c != ' ' && c != '\t') {
+            meaningful = true;
+            break;
+        }
+    }
+    if (!meaningful) {
+        return std::string();
+    }
+    constexpr size_t kMaxBytes = 160;
+    size_t len = end - begin;
+    if (len > kMaxBytes) {
+        len = kMaxBytes;
+        while (len > 0 &&
+               (static_cast<unsigned char>(in[begin + len]) & 0xC0) == 0x80) {
+            len--;
+        }
+    }
+    return in.substr(begin, len);
+}
+
+// Read a string-or-array-of-strings argument into |out|.
+void ReadStringOrArray(const std::map<std::string, McpArg>& args, const char* key,
+                       std::vector<std::string>& out) {
+    auto it = args.find(key);
+    if (it == args.end()) {
+        return;
+    }
+    if (it->second.is_string) {
+        out.push_back(it->second.str);
+    } else if (it->second.is_array && it->second.is_string_array) {
+        out = it->second.strings;
+    }
+}
 }  // namespace
 
 McpTool* MusicTools::MakePlayTool() {
@@ -23,23 +75,39 @@ McpTool* MusicTools::MakePlayTool() {
     auto* tool = new McpTool(
         "self.music.play",
         "播放音乐。url 可以是单个 mp3 地址，也可以是按顺序播放的 URL 数组（自动续播，"
-        "整张列表播完才发送 music.finished）。");
+        "整张列表播完才发送 music.finished）。可选 title/artist 为曲目元信息，"
+        "与 url 顺序一一对应（可传字符串或字符串数组），状态页用于显示歌名/歌手；"
+        "缺省时状态页只显示“播放中”。");
     tool->AddStringOrArrayParam("url", "mp3 地址，或按顺序播放的 mp3 地址数组", true);
+    tool->AddStringOrArrayParam(
+        "title", "歌曲名，与 url 顺序一一对应（可选；没有元信息时省略）", false);
+    tool->AddStringOrArrayParam(
+        "artist", "歌手，与 url 顺序一一对应（可选；没有元信息时省略）", false);
     tool->SetCallback([player](const std::map<std::string, McpArg>& args) -> McpResult {
         // Accept both a single URL (backward compatible) and a URL array.
         std::vector<std::string> urls;
-        auto it = args.find("url");
-        if (it != args.end()) {
-            if (it->second.is_string) {
-                urls.push_back(it->second.str);
-            } else if (it->second.is_array && it->second.is_string_array) {
-                urls = it->second.strings;
-            }
-        }
+        std::vector<std::string> titles;
+        std::vector<std::string> artists;
+        ReadStringOrArray(args, "url", urls);
+        ReadStringOrArray(args, "title", titles);
+        ReadStringOrArray(args, "artist", artists);
         if (urls.empty()) {
             return {true, "缺少 url 参数"};
         }
-        if (!player->PlayList(urls)) {
+        std::vector<MediaTrack> tracks;
+        tracks.reserve(urls.size());
+        for (size_t i = 0; i < urls.size(); i++) {
+            MediaTrack track;
+            track.url = urls[i];
+            if (i < titles.size()) {
+                track.title = CleanDisplayText(titles[i]);
+            }
+            if (i < artists.size()) {
+                track.artist = CleanDisplayText(artists[i]);
+            }
+            tracks.push_back(std::move(track));
+        }
+        if (!player->PlayTracks(tracks)) {
             return {true, "播放失败: " + urls.front()};
         }
         if (urls.size() == 1) {
@@ -55,12 +123,15 @@ McpTool* MusicTools::MakePlayTool() {
 
 McpTool* MusicTools::MakeStatusTool() {
     IMediaPlayer* player = player_;
-    auto* tool = new McpTool("self.music.get_status",
-                             "查询音乐播放状态（state/url/position_ms/index/total）。");
+    auto* tool = new McpTool(
+        "self.music.get_status",
+        "查询音乐播放状态（state/url/title/artist/position_ms/index/total）。");
     tool->SetCallback([player](const std::map<std::string, McpArg>&) -> McpResult {
         cJSON* root = cJSON_CreateObject();
         cJSON_AddStringToObject(root, "state", StateName(player->State()).c_str());
         cJSON_AddStringToObject(root, "url", player->CurrentUrl().c_str());
+        cJSON_AddStringToObject(root, "title", player->CurrentTitle().c_str());
+        cJSON_AddStringToObject(root, "artist", player->CurrentArtist().c_str());
         cJSON_AddNumberToObject(root, "position_ms", player->PositionMs());
         cJSON_AddNumberToObject(root, "index", player->PlaylistIndex());
         cJSON_AddNumberToObject(root, "total", player->PlaylistSize());

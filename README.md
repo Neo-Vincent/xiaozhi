@@ -551,19 +551,24 @@ src/mcp/
 
 | 工具 | 说明 |
 |------|------|
-| `self.music.play(url)` | 播放 mp3 URL（HTTP 拉流，minimp3 解码）；**同步打开流**，失败向服务器返回错误 |
-| `self.music.play(urls)` | `url` 传 **URL 数组**时按列表顺序自动续播：一首播完立即打开下一首；打不开的条目跳过；整张列表播完才发一次 `music.finished` |
+| `self.music.play(url[, title, artist])` | 播放 mp3 URL（HTTP 拉流，minimp3 解码）；**同步打开流**，失败向服务器返回错误。`title`/`artist` 为可选元信息，状态页用于显示歌名/歌手 |
+| `self.music.play(urls[, titles, artists])` | `url` 传 **URL 数组**时按列表顺序自动续播：一首播完立即打开下一首；打不开的条目跳过；整张列表播完才发一次 `music.finished`。`titles`/`artists` 与 `urls` 顺序一一对应 |
 | `self.music.pause` / `self.music.resume` | 暂停 / 继续 |
 | `self.music.stop` | 停止并清空缓冲（同时清空播放列表） |
-| `self.music.get_status` | 返回 state/url/position_ms/index/total（index 为当前曲目在列表中的下标，从 0 开始；position_ms 为当前曲目的估算播放进度） |
+| `self.music.get_status` | 返回 state/url/title/artist/position_ms/index/total（index 为当前曲目在列表中的下标，从 0 开始；position_ms 为当前曲目的估算播放进度） |
 
-播放列表示例：
+`title`/`artist` 也可以传字符串或字符串数组（与 `url` 同形），缺省或为空时状态页只显示
+“播放中”/“已暂停”，不会回退到 URL 文件名（缓存 URL 是 percent-encoded，直接显示会乱码）。
+
+播放列表示例（带元信息）：
 
 ```json
 {"type":"mcp","payload":{
   "jsonrpc":"2.0","id":10,"method":"tools/call",
   "params":{"name":"self.music.play","arguments":{
-    "url":["https://example.com/01.mp3","https://example.com/02.mp3","https://example.com/03.mp3"]
+    "url":["https://example.com/01.mp3","https://example.com/02.mp3","https://example.com/03.mp3"],
+    "title":["晴天","十年","稻香"],
+    "artist":["周杰伦","陈奕迅","周杰伦"]
   }}
 }}
 ```

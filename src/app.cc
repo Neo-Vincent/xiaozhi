@@ -2290,6 +2290,8 @@ std::string App::DeviceStatusJson() {
         }
         cJSON_AddStringToObject(music, "state", ms);
         cJSON_AddStringToObject(music, "url", media_player_->CurrentUrl().c_str());
+        cJSON_AddStringToObject(music, "title", media_player_->CurrentTitle().c_str());
+        cJSON_AddStringToObject(music, "artist", media_player_->CurrentArtist().c_str());
         cJSON_AddNumberToObject(music, "position_ms", media_player_->PositionMs());
     }
     cJSON_AddItemToObject(root, "music", music);
@@ -3002,14 +3004,28 @@ int App::Run() {
             if (!media_player_ || !media_player_->Active()) {
                 return std::string();
             }
-            const char* state = "播放中";
-            if (media_player_->State() == IMediaPlayer::PlayerState::kPaused) {
-                state = "已暂停";
+            const bool paused =
+                media_player_->State() == IMediaPlayer::PlayerState::kPaused;
+            const std::string state = paused ? "已暂停" : "播放中";
+            // Prefer the metadata supplied by the server through
+            // self.music.play; never show the raw URL/filename (cache URLs are
+            // percent-encoded and look like garbled text).
+            const std::string title = media_player_->CurrentTitle();
+            const std::string artist = media_player_->CurrentArtist();
+            if (title.empty() && artist.empty()) {
+                return state;
             }
-            std::string url = media_player_->CurrentUrl();
-            size_t slash = url.find_last_of('/');
-            std::string name = (slash != std::string::npos) ? url.substr(slash + 1) : url;
-            return std::string(state) + " · " + name;
+            std::string out = state + " · ";
+            if (!title.empty()) {
+                out += title;
+            }
+            if (!artist.empty()) {
+                if (!title.empty()) {
+                    out += " - ";
+                }
+                out += artist;
+            }
+            return out;
         });
         config_server_->SetInputStatusProvider([this](bool& vad, int& level,
                                                      int& wake_count,
