@@ -410,6 +410,13 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 - `src/vad.cc` 的 `kNeuralHangoverFrames`（8，约 0.5s）：说话结束后 `speaking` 保持的帧数（迟滞）。
 - `src/vad.cc` 的 `kNeuralResetNoSpeechFrames`（50，约 3s）：有能量但 Silero 一直不判为语音时
   重置神经 VAD 的帧数（防止连续噪声/音乐让内部缓冲无界增长）。
+- **KWS 解码器参数**（硬编码在 `src/wake_word_mnn.cc`，`config.json` / 网页均无法修改，改后需重编译）：
+  `keywords_score=4.0`（context-graph 每 token 加分，越大召回越高、误唤醒越多）、
+  `keywords_threshold=0.1`（命中要求 keyword token 平均后验概率下限）、
+  `num_trailing_blanks=0`（判定条件是 `> num_trailing_blanks`，0 表示词尾需 1 帧 blank≈40ms；
+  这是「说快一点就唤不醒」的主因——连读时词尾没有 80ms 静音，旧值 1 会一直不触发）、
+  `max_active_paths=8`（每帧保留的假设数，越大越不容易把完整拼音链剪掉；只增加轻量 joiner 计算，
+  encoder 成本不变，且 KWS 有 VAD 门控，仅说话时耗 CPU）。
 
 ## 唤醒提示音（设备端本地提示 / 未连接反馈 / 定时提醒）
 

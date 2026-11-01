@@ -48,9 +48,21 @@ public:
         kws::KwsConfig config;
         config.sample_rate = 16000;
         config.num_threads = 2;
-        config.max_active_paths = 4;
-        config.num_trailing_blanks = 1;
-        config.keywords_score = 3.0f;
+        // Recall over precision, tuned for brisk speech: the decoder keeps 8
+        // hypotheses (the exact pinyin chain survives even when the acoustic
+        // model is unsure and a token would otherwise be pruned). The encoder
+        // cost is unchanged; only the (cheap) joiner runs more paths, and the
+        // KWS is VAD-gated so this only costs CPU while someone speaks.
+        config.max_active_paths = 8;
+        // Detection uses `num_trailing_blanks > config` (upstream sherpa
+        // semantics), so 0 still needs one blank frame after the keyword,
+        // while 1 would need two (~80 ms). Fast speakers who run straight into
+        // the command never leave that 80 ms gap, so the wake word was dropped.
+        config.num_trailing_blanks = 0;
+        // A higher context-graph boost makes the wake word easier to spot on
+        // the R1's quiet mic, at the cost of a slightly higher false-trigger
+        // rate.
+        config.keywords_score = 4.0f;
         config.keywords_threshold = 0.1f;
 
         if (!spotter_.Init(model_path, keyword_buf, config)) {
