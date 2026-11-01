@@ -187,7 +187,7 @@ cat > "$ASSETS/config.json" << EOF
   "uplink_preroll_ms": 500,
   "uplink_max_turn_ms": 15000,
   "use_audio": true,
-  "mic_gain": 0,
+  "mic_gain": 6,
   "vad_pre_gate_db": -50,
   "vad_threshold": 0.25,
   "kws_preroll_frames": 10,

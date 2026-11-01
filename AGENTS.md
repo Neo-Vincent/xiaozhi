@@ -214,7 +214,7 @@ Target is `192.168.9.101`; use `bash xiaozhi-cli/respeaker/deploy.sh` and read
 | `protocol_version` | `1` in the APK template |
 | `playback_rate` | `44100` on R1 (music stays 44.1 kHz) |
 | `max_volume` | `70`; hard ceiling for every volume entry point (loud music masks the wake word and clips the mic) |
-| `mic_gain` | `0` in template; the `uni4mic` output is already hot (positive gain clips before AEC), while `opensl` needs `+12..+18` |
+| `mic_gain` | `6` in template; the `uni4mic` output is already hot (higher gain clips before AEC), while `opensl` needs `+12..+18` |
 | `use_aec` | `false` by default; AEC3 can over-suppress near-end speech |
 | `barge_in` | `false` by default; only enable with working echo cancellation |
 | `full_duplex` | `true`; effective only when capture is echo-cancelled |
@@ -260,7 +260,7 @@ If the server turns out not to tolerate silence frames, the fallback is
   OpenSL players at different rates simultaneously.
 - Capture: 16 kHz mono. The R1 4-mic array arrives via `uni4mic` helper (root, local TCP)
   or falls back to OpenSL/system HAL.
-- `mic_gain` default is 0. `uni4mic` beamformer output is already near full scale, so any
+- `mic_gain` default is 6. `uni4mic` beamformer output is already near full scale, so higher
   positive gain clips before AEC (measured +12 dB: ~2–7% clipped samples on loud music) and
   breaks the echo path. The `opensl` path has a quiet raw mic (~-28 dBFS) and needs
   `+12..+18`. Verify on `/api/status`: idle speech `mic_level` roughly 70–80%, and it must

@@ -132,17 +132,18 @@ struct Config {
                                // this long without a server reply (prevents an
                                // endless upload if the server never answers)
     bool use_audio = true;     // set false for headless protocol testing
-    int mic_gain_db = 0;       // extra fixed digital gain (dB) for a quiet mic,
+    int mic_gain_db = 6;       // extra fixed digital gain (dB) for a quiet mic,
                                // applied on the RAW capture BEFORE AEC/VAD/encode
-                               // (0 = none). Default 0: the uni4mic helper output
-                               // is already hot (loud music peaks near 0 dBFS), so
-                               // +12..+18 dB clips 2-7% of samples *before* AEC and
-                               // breaks the echo path; no fixed gain can fit both
-                               // loud music and far-field speech. Raise this (e.g.
-                               // +12) for the OpenSL path, where raw speech is
-                               // ~-28 dBFS: verify on /status that idle speech reads
-                               // mic_level ~70-80%; too little gain starves the
-                               // VAD gate + KWS, too much clips on playback.
+                               // (0 = none). Default 6: a compromise for the
+                               // uni4mic path, whose beamformer output is already
+                               // hot (loud music peaks near 0 dBFS). +12..+18 dB
+                               // clips 2-7% of samples *before* AEC and breaks the
+                               // echo path; 6 keeps far-field speech usable while
+                               // limiting the clipping. The OpenSL path has a much
+                               // quieter raw mic (~-28 dBFS) and usually needs
+                               // +12..+18. Verify on /status that idle speech reads
+                               // mic_level ~70-80% and does not sit at 90+ during
+                               // loud playback.
     int aec_render_delay_ms = 670;  // echo-path delay: how far ahead of the mic
                                // capture the AEC render reference is fed. The
                                // OpenSL playback pipeline buffers audio (pending
