@@ -46,9 +46,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::string model_dir = argv[1];
-    // Use the model's own test keyword (小爱同学 in pinyin form).
-    // The engine uses fixed keywords; the wenetspeech model test wavs contain
-    // various names. Feed a couple of test wavs.
+    // Feed the model's test wavs; the engine is initialized with the default
+    // wake word (天猫精灵), so these are only a smoke test for the audio path.
     std::vector<std::string> wavs;
     for (int i = 0; i < 7; i++) {
         wavs.push_back(model_dir + "/test_wavs/" + std::to_string(i) + ".wav");
@@ -65,7 +64,7 @@ int main(int argc, char** argv) {
         engine->Reset();
     }
     printf("total detected: %d\n", detected);
-    // We cannot guarantee a detection (keywords are hardcoded to 你好小智), so
+    // We cannot guarantee a detection (keywords default to 天猫精灵), so
     // this is a smoke test: PASS if it ran without crashing.
     printf("RESULT: PASS\n");
     return 0;

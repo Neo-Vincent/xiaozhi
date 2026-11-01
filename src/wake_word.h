@@ -17,7 +17,8 @@ public:
     virtual ~WakeWordEngine() = default;
 
     // Initialize with model path. sample_rate is the mic sample rate (Hz).
-    // keywords is a list of wake words (plain text, e.g. {"你好小智","你好小智同学"}).
+    // keywords is a list of wake words (plain text, e.g.
+    // {"天猫精灵","小爱同学"}); the app default comes from the config file.
     virtual bool Init(const std::string& model_path, int sample_rate,
                       const std::vector<std::string>& keywords = {"你好小智"}) = 0;
 

@@ -20,12 +20,14 @@ C++ 命令行客户端。使用自研的最小 RFC6455 WebSocket 客户端、Opu
   （`aec_render_delay_ms`，实测 R1 约 670ms）、渲染参考按扬声器音量缩放、渲染/采集在
   单线程串行调用（详见「回声抑制说明」）。内置**一键校准**（MCP `self.aec.calibrate` + 状态页按钮），
   换设备可重新测量并自动写回配置。
-- **麦克风增益**: 软件固定增益（`mic_gain`，R1 实测 **+18dB**）。R1 4 麦阵列经 OpenSL 采集的信号
-  比正常语音低约 20-28dB，若不放大则服务器 ASR 识别质量很差、且 VAD 门控会饿死唤醒词 KWS；
-  增益加在**原始采集（AEC 之前）**，确保上传给 ASR 的信号始终处于满幅（详见「麦克风增益校准」）。
+- **麦克风增益**: 软件固定增益（`mic_gain`，**默认 0 dB**）。增益加在**原始采集（AEC 之前）**。
+  `uni4mic` 波束输出本身已经偏热（大音量音乐峰值接近 0 dBFS），再加 +12~+18dB 会在 AEC 前
+  削顶 2-7% 样本、破坏回声线性；而 OpenSL 原始麦约 -28dBFS，需要 +12~+18dB 才够 ASR/唤醒。
+  因此默认 0，按采集后端在网页/状态页按 `mic_level` 调整（详见「麦克风增益校准」）。
 - **唤醒词**: **MNN** 关键词识别（`kws_mnn`：移植自 sherpa-onnx 的流式 zipformer transducer，
   encoder/decoder/joiner 由 MNN 推理，特征/切块/解码/拼音匹配在 `src/kws_mnn/`），默认唤醒词
-  「你好小智」，支持自定义中文唤醒词（自动转换为
+  「天猫精灵」，内置「小爱同学」「你好小智」等可选词；`wake_word` 用逗号分隔可同时启用多个
+  （如 `天猫精灵,小爱同学`），也支持自定义中文唤醒词（自动转换为
   模型拼音 token）或直接提供拼音格式。**空闲态由 VAD 门控**：静音时完全跳过神经推理，仅有
   声音能量时才把音频喂给 VAD/KWS（详见「唤醒词 KWS CPU 优化」与「VAD（对齐 ESP32）」）。
   **KWS 覆盖 idle/not_connected/music/speaking**（speaking 播报中可随时唤醒打断；not_connected
@@ -390,11 +392,13 @@ AudioFlinger/HAL 自动转换到 AK7755 硬件时钟并完成 codec 配置。麦
 
 **调参**（均可通过 `config.json` / 启动参数 / 网页配置页修改，无需重编译）：
 
-- `mic_gain`（dB，默认 **+18**）：麦克风固定数字增益。R1 4 麦阵列原始峰值约 **-28dBFS**
-  （比正常语音低 20-28dB），不放大则 VAD 门控 + 唤醒词 KWS 都只看到近乎静音、**唤醒词
-  根本不会触发**（门控把 KWS「饿死」）。+18dB 后语音峰值约 -12dBFS，ASR 与唤醒都正常。
-  建议以状态页 `mic_level` 为准调到人声时 ~70-80%（约 -12~-18dBFS）；太小唤醒/识别差，
-  太大放大底噪/残响。
+- `mic_gain`（dB，默认 **0**）：麦克风固定数字增益，加在 AEC 之前。
+  - `uni4mic`（4 麦 helper）：输出已经接近满幅（大音量音乐峰值 ~0 dBFS），**保持 0**；
+    +6dB 已开始削顶、+12dB 削顶约 2-7%，会破坏 AEC 的线性回声路径。
+  - `opensl`：原始麦峰值约 **-28dBFS**，需要 **+12~+18dB**，否则 VAD 门控 + KWS 只看到
+    近乎静音、唤醒词不会触发。
+  - 以状态页 `mic_level` 为准：安静环境正常人声 ~70-80%（约 -12~-18dBFS），且播放音乐时
+    不应长期顶到 90+（说明在削顶）。
 - `vad_threshold`（Silero 检测阈值，默认 0.25）：`src/vad.cc` 传给 MNN Silero VAD 的阈值。唤醒不灵可
   调低（更灵敏，门控更早打开喂 KWS），环境噪声大可调高。
 - `vad_pre_gate_db`（能量预门控阈值，默认 **-50 dBFS**）：`src/vad.cc` 的能量预门控。
@@ -989,7 +993,8 @@ adb shell "am start -n com.xiaozhi.cli/.MainActivity"   # 首次启动（清除 
 > App 自动从 MAC 读取（`/sys/class/net/{wlan0,eth0}/address`）。web 页保存后会覆盖默认配置。
 
 `config.json` 关键项（与 CLI 同格式，见 `config.json.example`）：`server_url`（内部测试服务器
-`ws://192.168.9.100:8001/xiaozhi/v1/`）、`wake_word`（如"你好小智"）、`playback_rate: 44100`
+`ws://192.168.9.100:8001/xiaozhi/v1/`）、`wake_word`（默认"天猫精灵"，如
+"天猫精灵,小爱同学"）、`playback_rate: 44100`
 （音乐 44.1 kHz 原生）。`input_device`/`output_device` 已被 OpenSL ES 忽略（走系统 HAL），
 配置里可不填。
 
@@ -1073,7 +1078,8 @@ R1 4 麦阵列经 OpenSL 采集的信号极低（原始峰值约 **-28dBFS**，�
 
 - 尝试过 WebRTC AGC 的 `compression_gain_db`，实测在该版本（webrtc-audio-processing v1.3）**不生效**，
   故用确定性软件增益。
-- 配置项：`mic_gain`（dB，**默认 18**）；CLI 参数 `--mic-gain <db>`；网页配置页可调。
+- 配置项：`mic_gain`（dB，**默认 0**）；CLI 参数 `--mic-gain <db>`；网页配置页可调。
+  `uni4mic` 后端保持 0（否则播放时在 AEC 前削顶）；`opensl` 后端按原始麦电平加到 +12~+18。
 - 增益位置：`AudioCaptureHandler` 中原始 PCM 先放大再进 AEC（`src/app.cc`）。
 - **与 VAD 门控的关系**：mic_gain 太低会直接导致唤醒词失效——VAD 门控只在 `speaking()`
   为真时喂唤醒词 KWS，信号太弱时 VAD 判不出「有人说话」，KWS 被饿死。检查顺序：
@@ -1104,7 +1110,9 @@ tools/aec_calib/build.sh -a $ANDROID_NDK -b $ANDROID_BUILD_TOOLS -j $ANDROID_PLA
   `.mnn`。神经 VAD 也移植到 MNN（`models/silero_vad.mnn`，`src/vad_mnn/`）；
   已无 sherpa-onnx/onnxruntime 依赖，`XZ_USE_MNN_KWS=OFF` 构建为无唤醒词（VAD/按键触发），
   `XZ_USE_MNN_VAD=OFF` 回退能量 VAD。
-- 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到「你好小智」）。
+- 自定义中文唤醒词依赖内置的小型拼音映射表；未收录的字会被跳过（回退到内置词「你好小智」）。
+  已覆盖的唤醒词：天猫精灵、小爱同学、你好小智；默认值写在配置里（`config.json`），
+  多个词用逗号分隔。
 - 音频统一走 OpenSL ES（真机验证通过：SELinux Enforcing 下扬声器/麦克风正常），无 ALSA 通路。
 - `aec_render_delay_ms`（回声路径延迟）和 `mic_gain`（麦克风增益）与具体设备相关：R1 实测
   670ms / +18dB，换设备后可用内置校准（`self.aec.calibrate` 或状态页按钮）重新测量延迟；增益需按

@@ -24,6 +24,7 @@
 #include "mcp/tools/volume_tool.h"
 #include "mcp/tools/wifi_tool.h"
 #include "version.h"
+#include "wake_word_keywords.h"
 #include "wifi.h"
 
 namespace xzcli {
@@ -741,6 +742,16 @@ void App::InitMcp() {
         XZ_LOGI("[volume] system volume controller not available (software volume)");
     }
 
+    // Apply the configured ceiling immediately. The Android system volume
+    // persists across reboots, so a previously loud level must not survive a
+    // restart (the R1 gets hard to wake over loud music). All later writes go
+    // through SetCurrentVolume(), which clamps to the same value.
+    int max_vol = config_.max_volume;
+    if (max_vol < 0) max_vol = 0;
+    if (max_vol > 100) max_vol = 100;
+    max_volume_.store(max_vol);
+    SetCurrentVolume(CurrentVolume());
+
     // Register volume tools (self.audio_speaker.*). The app owns the effective
     // volume + mute bookkeeping; the tools just call back into it.
     VolumeTools volume_tools(
@@ -1033,10 +1044,7 @@ void App::RestartWakeWord() {
     if (!wake_word_) {
         return;
     }
-    std::vector<std::string> keywords;
-    if (!word.empty()) {
-        keywords.push_back(word);
-    }
+    std::vector<std::string> keywords = ParseWakeWords(word);
     if (!wake_word_->Init(model, sample_rate, keywords)) {
         fprintf(stderr, "[app] wake word reload failed\n");
         wake_word_.reset();
@@ -2230,6 +2238,12 @@ int App::CurrentVolume() const {
     }
     if (v < 0) v = 0;
     if (v > 100) v = 100;
+    // Report the capped value even if the system volume was raised behind our
+    // back; the event loop re-applies the ceiling to the actual stream.
+    int cap = max_volume_.load();
+    if (cap < 0) cap = 0;
+    if (cap > 100) cap = 100;
+    if (v > cap) v = cap;
     // Publish for the AEC render path (which must not call JNI from the
     // capture thread; see FeedAecRender).
     render_volume_.store(v);
@@ -2239,6 +2253,12 @@ int App::CurrentVolume() const {
 void App::SetCurrentVolume(int vol) {
     if (vol < 0) vol = 0;
     if (vol > 100) vol = 100;
+    // Hard ceiling (config `max_volume`). Single choke point for the web
+    // slider, MCP volume tools, physical keys, mute-restore and AEC calib.
+    int cap = max_volume_.load();
+    if (cap < 0) cap = 0;
+    if (cap > 100) cap = 100;
+    if (vol > cap) vol = cap;
     // Keep the AEC render-reference scale in sync without a capture-thread JNI
     // call. Store before applying: if the system clamps differently, the next
     // CurrentVolume() refresh corrects it.
@@ -2468,11 +2488,17 @@ int App::RunAecCalibration(std::string* error) {
         return -1;
     }
 
+    // The echo must be strong enough to measure, but never above the user's
+    // configured ceiling (calibrating is not a reason to blast the speaker).
+    int cal_cap = max_volume_.load();
+    if (cal_cap < 0) cal_cap = 0;
+    if (cal_cap > 100) cal_cap = 100;
+    const int cal_target = cal_cap < 80 ? cal_cap : 80;
     const int old_vol = audio_ ? audio_->Volume() : 100;
-    // The echo must be strong enough to measure; use at least 80%.
-    const int cal_vol = old_vol < 80 ? 80 : old_vol;
-    XZ_LOGI("[aec-calib] starting (volume %d%%)", cal_vol);
-    fprintf(stderr, "[aec-calib] starting at volume %d%%\n", cal_vol);
+    const int cal_vol = old_vol < cal_target ? cal_target : old_vol;
+    XZ_LOGI("[aec-calib] starting (volume %d%%, ceiling %d%%)", cal_vol, cal_cap);
+    fprintf(stderr, "[aec-calib] starting at volume %d%% (ceiling %d%%)\n",
+            cal_vol, cal_cap);
 
     // With the system-volume controller active the audible level is the Android
     // system volume (the internal software volume is fixed at 100): raise the
@@ -2480,8 +2506,8 @@ int App::RunAecCalibration(std::string* error) {
     // restore it afterwards.
     const bool sys_vol_avail = volume_ && volume_->Available();
     const int old_sys_vol = sys_vol_avail ? volume_->Volume() : -1;
-    if (sys_vol_avail && old_sys_vol < 80) {
-        volume_->SetVolume(80);
+    if (sys_vol_avail && old_sys_vol < cal_target) {
+        volume_->SetVolume(cal_target);
     }
 
     if (!calib_->Start(cal_vol)) {
@@ -2698,7 +2724,19 @@ void App::EventLoop() {
         if (volume_ && volume_->Available() &&
             NowMs() - last_volume_refresh_ms >= 500) {
             last_volume_refresh_ms = NowMs();
-            CurrentVolume();  // updates render_volume_
+            const int cap = max_volume_.load();
+            const int raw = volume_->Volume();
+            if (raw > cap) {
+                // Something outside the app (Android UI, Bluetooth AVRCP,
+                // restored system state) raised the stream above the ceiling.
+                // Pull it back; SetCurrentVolume() clamps and refreshes the
+                // cached render level.
+                XZ_LOGW("[volume] clamp system volume %d -> %d (max_volume)",
+                        raw, cap);
+                SetCurrentVolume(raw);
+            } else {
+                CurrentVolume();  // updates render_volume_
+            }
         }
 
         // Continuous-conversation follow-up window. The capture thread
@@ -2966,6 +3004,13 @@ int App::Run() {
         config_server_->OnConfigSaved([this](const Config& cfg) {
             fprintf(stderr, "\n[config] saved by web UI; server_url=%s\n",
                     cfg.server_url.c_str());
+            // Follow a live max_volume change and pull the current level down
+            // immediately if it now exceeds the new ceiling.
+            int max_vol = cfg.max_volume;
+            if (max_vol < 0) max_vol = 0;
+            if (max_vol > 100) max_vol = 100;
+            max_volume_.store(max_vol);
+            SetCurrentVolume(CurrentVolume());
             // Always let the event loop re-evaluate the wake word/model and
             // reload the engine only if it actually changed. Comparing against
             // the event-loop-owned wake_engine_word_/model_ here (HTTP thread)
@@ -3224,10 +3269,7 @@ int App::Run() {
     last_speech_ms_.store(NowMs());
     if (!config_.wake_word_model.empty()) {
         wake_word_ = WakeWordEngine::Create();
-        std::vector<std::string> keywords;
-        if (!config_.wake_word.empty()) {
-            keywords.push_back(config_.wake_word);
-        }
+        std::vector<std::string> keywords = ParseWakeWords(config_.wake_word);
         if (!wake_word_->Init(config_.wake_word_model, config_.sample_rate, keywords)) {
             fprintf(stderr, "[app] wake word init failed; continuing without it\n");
             wake_word_.reset();

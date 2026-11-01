@@ -3,6 +3,7 @@
 #include <sstream>
 
 #include "cJSON.h"
+#include "wake_word_keywords.h"
 
 namespace xzcli {
 
@@ -150,6 +151,7 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddNumberToObject(root, "mem_total_mb", sys.mem_total_mb);
         cJSON_AddNumberToObject(root, "uptime_seconds", sys.uptime_seconds);
         cJSON_AddNumberToObject(root, "volume", cur_volume);
+        cJSON_AddNumberToObject(root, "max_volume", cfg_.max_volume);
         cJSON_AddNumberToObject(root, "aec_render_delay_ms", cfg_.aec_render_delay_ms);
         cJSON_AddBoolToObject(root, "aec_calibrating", aec_calibrating);
         cJSON_AddNumberToObject(root, "aec_calib_result", aec_calib_result);
@@ -240,7 +242,19 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
     field("token", "访问令牌 (Token)", cfg_.token, "留空表示无令牌", true);
     field("device_id", "设备 ID", cfg_.device_id, "服务器用于标识设备（如 MAC）");
     field("client_id", "客户端 ID (UUID)", cfg_.client_id, "绑定激活用的客户端标识");
-    field("wake_word", "唤醒词", cfg_.wake_word, "如：你好小智");
+    // Wake word presets (see src/wake_word_keywords.h); the field stays free
+    // text so custom pinyin-mapped words still work, and several wake words can
+    // be enabled at once with commas.
+    html << "<label for=\"wake_word\">唤醒词</label>"
+         << "<input type=\"text\" id=\"wake_word\" name=\"wake_word\" list=\"wake_word_list\""
+         << " value=\"" << HtmlEscape(cfg_.wake_word) << "\">"
+         << "<datalist id=\"wake_word_list\">";
+    for (const char* word : kSupportedWakeWords) {
+        html << "<option value=\"" << word << "\"></option>";
+    }
+    html << "</datalist>"
+         << "<div class=\"hint\">内置唤醒词：天猫精灵、小爱同学、你好小智。"
+            "同时启用多个时用逗号分隔，如：天猫精灵,小爱同学</div>";
     field("prompt_dir", "提示音目录（可选）", cfg_.prompt_dir,
           "含 network.wav（网络未连接）/ alarm.wav（定时提醒），留空禁用");
 
@@ -256,6 +270,14 @@ void ConfigServer::HandleIndex(const HttpRequest& req, HttpResponse& res) {
          << "<input type=\"text\" id=\"frame_duration_ms\" name=\"frame_duration_ms\" value=\""
          << cfg_.frame_duration_ms << "\">"
          << "</div></div>";
+
+    html << "<div class=\"row\"><div>";
+    html << "<label for=\"max_volume\">最大音量上限 (0-100)</label>"
+         << "<input type=\"text\" id=\"max_volume\" name=\"max_volume\" value=\""
+         << cfg_.max_volume << "\">"
+         << "<div class=\"hint\">网页/语音/按键能调到的最高音量。默认 70：R1 音量过高时音乐回声会盖过唤醒词，"
+            "麦克风也容易削顶。调到 100 可解除限制</div>";
+    html << "</div><div></div></div>";
 
     html << "<div class=\"row\"><div>";
     html << "<label><input type=\"checkbox\" name=\"use_aec\""
@@ -441,6 +463,7 @@ void ConfigServer::HandleGetConfig(const HttpRequest& req, HttpResponse& res) {
     cJSON_AddStringToObject(root, "prompt_dir", cfg_.prompt_dir.c_str());
     cJSON_AddNumberToObject(root, "protocol_version", cfg_.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg_.sample_rate);
+    cJSON_AddNumberToObject(root, "max_volume", cfg_.max_volume);
     cJSON_AddNumberToObject(root, "frame_duration_ms", cfg_.frame_duration_ms);
     cJSON_AddBoolToObject(root, "use_aec", cfg_.use_aec);
     cJSON_AddBoolToObject(root, "use_ns", cfg_.use_ns);
@@ -511,6 +534,9 @@ void ConfigServer::HandlePostConfig(const HttpRequest& req, HttpResponse& res) {
             ms = 60;
         }
         cfg_.frame_duration_ms = ms;
+    }
+    if (req.form.count("max_volume")) {
+        cfg_.max_volume = ClampInt(std::atoi(set_str("max_volume").c_str()), 0, 100);
     }
     cfg_.use_aec = req.form.count("use_aec") > 0;
     cfg_.use_ns = req.form.count("use_ns") > 0;
@@ -797,11 +823,13 @@ void ConfigServer::HandlePostVolume(const HttpRequest& req, HttpResponse& res) {
     if (vol < 0) vol = 0;
     if (vol > 100) vol = 100;
     if (volume_setter_) {
-        volume_setter_(vol);
+        volume_setter_(vol);  // the app clamps to max_volume
     }
     cJSON* root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "ok", true);
-    cJSON_AddNumberToObject(root, "volume", vol);
+    // Report the effective value (the app's max_volume ceiling and the system
+    // volume step mapping may both change it from the requested value).
+    cJSON_AddNumberToObject(root, "volume", CurrentVolume());
     char* str = cJSON_Print(root);
     res.body = str ? str : "{\"ok\":true}";
     if (str) cJSON_free(str);
@@ -935,6 +963,7 @@ void ConfigServer::HandleStatus(const HttpRequest& req, HttpResponse& res) {
             "setText('wakecnt',j.wake_count||0);"
             "setHtml('kwsready',j.kws_ready?'<span class=\"ok\">已就绪</span>':'<span class=\"bad\">未就绪</span>');"
             "setText('wakeago',(j.wake_ago_s>=0)?(j.wake_ago_s+' 秒前'):'未唤醒');"
+            "v.max=(j.max_volume!=null?j.max_volume:100);"
             "if(document.activeElement!==v){const vol=j.volume||0;"
             "v.value=vol;vv.textContent=vol+'%';}"
             "setText('aecdelay',j.aec_render_delay_ms!=null?j.aec_render_delay_ms:'-');"

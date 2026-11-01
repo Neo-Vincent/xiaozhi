@@ -407,6 +407,11 @@ private:
     // pre-mute volume is remembered for unmute.
     std::atomic<bool> muted_{false};
     std::atomic<int> mute_saved_volume_{50};
+    // Effective playback volume ceiling (config `max_volume`, 0-100). An atomic
+    // mirror so SetCurrentVolume() can clamp from the HTTP/MCP/key threads
+    // without taking config_mutex_; refreshed from config on startup and on
+    // every web-UI save.
+    std::atomic<int> max_volume_{70};
     // Volume used to scale the AEC render reference (0-100). Cached so the
     // capture thread never calls CurrentVolume() -> JNI/AudioManager: on the R1
     // that JNI + binder round trip is expensive and, when done once per 10 ms

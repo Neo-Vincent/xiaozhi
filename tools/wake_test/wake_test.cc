@@ -196,7 +196,7 @@ Java_com_xiaozhi_waketest_MainActivity_startTest(JNIEnv* env, jclass,
     const char* vad_c = env->GetStringUTFChars(vadModel, nullptr);
     const char* wav_c = env->GetStringUTFChars(wavPath, nullptr);
     const std::string model_dir = model_c ? model_c : "";
-    const std::string kw = keyword_c ? keyword_c : "你好小智";
+    const std::string kw = keyword_c ? keyword_c : "天猫精灵";
     const std::string vad_path = vad_c ? vad_c : "";
     const std::string wav = wav_c ? wav_c : "";
     if (model_c) env->ReleaseStringUTFChars(modelDir, model_c);

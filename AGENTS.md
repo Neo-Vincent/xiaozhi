@@ -213,7 +213,8 @@ Target is `192.168.9.101`; use `bash xiaozhi-cli/respeaker/deploy.sh` and read
 | `server_url` | `ws://192.168.9.100:8001/xiaozhi/v1/` in the APK template |
 | `protocol_version` | `1` in the APK template |
 | `playback_rate` | `44100` on R1 (music stays 44.1 kHz) |
-| `mic_gain` | `18` in template; device may have a tuned value (e.g. 12) |
+| `max_volume` | `70`; hard ceiling for every volume entry point (loud music masks the wake word and clips the mic) |
+| `mic_gain` | `0` in template; the `uni4mic` output is already hot (positive gain clips before AEC), while `opensl` needs `+12..+18` |
 | `use_aec` | `false` by default; AEC3 can over-suppress near-end speech |
 | `barge_in` | `false` by default; only enable with working echo cancellation |
 | `full_duplex` | `true`; effective only when capture is echo-cancelled |
@@ -259,8 +260,11 @@ If the server turns out not to tolerate silence frames, the fallback is
   OpenSL players at different rates simultaneously.
 - Capture: 16 kHz mono. The R1 4-mic array arrives via `uni4mic` helper (root, local TCP)
   or falls back to OpenSL/system HAL.
-- `mic_gain` compensates the quiet 4-mic raw signal. Verify on `/api/status`: normal speech
-  should show `mic_level` roughly 70–80%.
+- `mic_gain` default is 0. `uni4mic` beamformer output is already near full scale, so any
+  positive gain clips before AEC (measured +12 dB: ~2–7% clipped samples on loud music) and
+  breaks the echo path. The `opensl` path has a quiet raw mic (~-28 dBFS) and needs
+  `+12..+18`. Verify on `/api/status`: idle speech `mic_level` roughly 70–80%, and it must
+  not sit at 90+ during loud playback.
 - AEC: WebRTC AEC3 (`use_aec`) is optional. `barge_in` must stay off unless AEC is clean;
   otherwise the assistant's own TTS interrupts every reply.
 - The `uni4mic` helper has its own front-end; its built-in AEC is off. App-side AEC is

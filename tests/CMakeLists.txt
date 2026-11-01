@@ -150,6 +150,15 @@ target_include_directories(vad_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(vad_test PRIVATE Threads::Threads)
 add_test(NAME vad_test COMMAND vad_test)
 
+# Built-in wake words: pinyin mapping and comma-separated parsing. The model's
+# tokens.txt is passed so missing pinyin tokens fail instead of silently
+# disabling a wake word on-device.
+add_executable(wake_word_keywords_test wake_word_keywords_test.cc)
+target_include_directories(wake_word_keywords_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_test(NAME wake_word_keywords_test
+    COMMAND wake_word_keywords_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/../models/kws-zipformer-wenetspeech-3.3M-MNN/tokens.txt)
+
 # Continuous-conversation uplink gate (sustained onset / max-turn cooldown).
 add_executable(uplink_gate_test uplink_gate_test.cc)
 target_include_directories(uplink_gate_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)

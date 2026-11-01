@@ -21,7 +21,9 @@ struct Config {
     std::string client_id;       // persistent client UUID
     std::string wake_word_model; // KWS model dir (CLI -m only; APK uses its
                                  // packaged copy, not configurable)
-    std::string wake_word;       // e.g. "你好小智"
+    std::string wake_word;       // one or more, comma-separated, e.g.
+                                 // "天猫精灵,小爱同学"; the default comes from
+                                 // the config file, not from code
     std::string vad_model;       // silero_vad.mnn (CLI --vad-model only;
                                  // APK uses its packaged path, not configurable)
     std::string prompt_dir;      // directory with device-side prompt WAVs
@@ -44,6 +46,14 @@ struct Config {
     int sample_rate = 16000;
     int playback_rate = 0;       // playback sample rate; 0 = use sample_rate.
                                  // R1 (OpenSL ES) uses 44100 for native MP3.
+    int max_volume = 70;        // Hard ceiling for the effective playback volume
+                                 // (0-100). Every entry point (web slider, MCP
+                                 // volume tools, physical keys, AEC calibration)
+                                 // is clamped to this, and the ceiling is
+                                 // re-applied at startup so a previously loud
+                                 // system volume cannot survive a restart. The
+                                 // R1 gets hard to wake over loud music and the
+                                 // speaker can clip the mic, so 70 by default.
     int frame_duration_ms = 60;
     bool use_aec = false;      // off by default: local AEC3 can over-suppress the
                                // near-end speech on some devices; enable explicitly.
@@ -122,15 +132,17 @@ struct Config {
                                // this long without a server reply (prevents an
                                // endless upload if the server never answers)
     bool use_audio = true;     // set false for headless protocol testing
-    int mic_gain_db = 18;      // extra fixed digital gain (dB) for a quiet mic,
+    int mic_gain_db = 0;       // extra fixed digital gain (dB) for a quiet mic,
                                // applied on the RAW capture BEFORE AEC/VAD/encode
-                               // (0 = none). R1 4-mic array raw peak is ~-28 dBFS;
-                               // +18 dB brings speech to ~-12 dBFS (verified good
-                               // for both ASR and the VAD-gated wake KWS). Too
-                               // little gain and the VAD gate + KWS see near-
-                               // silence and the wake word never fires; verify on
-                               // the /status page that speech reads ~-12..-18 dBFS
-                               // (mic_level ~ 70-80%).
+                               // (0 = none). Default 0: the uni4mic helper output
+                               // is already hot (loud music peaks near 0 dBFS), so
+                               // +12..+18 dB clips 2-7% of samples *before* AEC and
+                               // breaks the echo path; no fixed gain can fit both
+                               // loud music and far-field speech. Raise this (e.g.
+                               // +12) for the OpenSL path, where raw speech is
+                               // ~-28 dBFS: verify on /status that idle speech reads
+                               // mic_level ~70-80%; too little gain starves the
+                               // VAD gate + KWS, too much clips on playback.
     int aec_render_delay_ms = 670;  // echo-path delay: how far ahead of the mic
                                // capture the AEC render reference is fed. The
                                // OpenSL playback pipeline buffers audio (pending

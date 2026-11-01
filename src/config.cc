@@ -61,6 +61,12 @@ bool LoadConfigFile(const std::string& path, Config& cfg) {
     if (cJSON_IsNumber(v)) cfg.sample_rate = v->valueint;
     v = cJSON_GetObjectItem(root, "playback_rate");
     if (cJSON_IsNumber(v)) cfg.playback_rate = v->valueint;
+    v = cJSON_GetObjectItem(root, "max_volume");
+    if (cJSON_IsNumber(v)) {
+        cfg.max_volume = v->valueint;
+        if (cfg.max_volume < 0) cfg.max_volume = 0;
+        if (cfg.max_volume > 100) cfg.max_volume = 100;
+    }
     v = cJSON_GetObjectItem(root, "frame_duration_ms");
     if (cJSON_IsNumber(v)) cfg.frame_duration_ms = v->valueint;
     v = cJSON_GetObjectItem(root, "use_aec");
@@ -167,6 +173,7 @@ bool SaveConfigFile(const std::string& path, const Config& cfg) {
     cJSON_AddNumberToObject(root, "protocol_version", cfg.protocol_version);
     cJSON_AddNumberToObject(root, "sample_rate", cfg.sample_rate);
     cJSON_AddNumberToObject(root, "playback_rate", cfg.playback_rate);
+    cJSON_AddNumberToObject(root, "max_volume", cfg.max_volume);
     cJSON_AddNumberToObject(root, "frame_duration_ms", cfg.frame_duration_ms);
     cJSON_AddBoolToObject(root, "use_aec", cfg.use_aec);
     cJSON_AddBoolToObject(root, "use_ns", cfg.use_ns);
@@ -236,7 +243,8 @@ void PrintUsage(const char* prog) {
             "  -d, --device-id <id>     device id (default: MAC address)\n"
             "  -i, --client-id <id>     client uuid\n"
             "  -m, --wake-model <dir>   MNN KWS model directory (encoder/decoder/joiner)\n"
-            "  -w, --wake-word <word>   wake word text (default 你好小智)\n"
+            "  -w, --wake-word <word>   wake word text; comma-separated for several\n"
+            "                           (e.g. 天猫精灵,小爱同学; default from config)\n"
             "      --vad-model <file>   silero_vad.mnn neural VAD model (MNN)\n"
             "      --prompt-dir <dir>   dir with wake prompt WAVs (wake.wav /\n"
             "                           network.wav / alarm.wav, 16k mono; empty=off)\n"

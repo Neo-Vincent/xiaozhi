@@ -64,7 +64,11 @@ public class VolumeBridge {
         if (percent > 100) percent = 100;
         int max = maxIndex();
         if (max <= 0) return;
-        int index = (int) Math.round(percent * max / 100.0);
+        // Floor, not round: the MUSIC stream has only ~15 steps, so rounding
+        // 70% up to index 11 reads back as 73%. That overshoots a max_volume
+        // ceiling and made the engine re-clamp the same value every 500 ms.
+        // Flooring keeps the effective level at or below the requested one.
+        int index = (int) (percent * max / 100.0);
         if (index < 0) index = 0;
         if (index > max) index = max;
         try {
