@@ -1,5 +1,7 @@
 #include "system_info.h"
 
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstring>
 
@@ -76,20 +78,44 @@ SystemInfo SystemMonitor::Sample() {
     if (f != nullptr) {
         char name[64];
         unsigned long long val;
-        unsigned long long total = 0, free = 0, avail = 0;
+        unsigned long long total = 0, free = 0, avail = 0, buffers = 0, cached = 0;
         while (fscanf(f, "%63s %llu", name, &val) == 2) {
             if (std::strcmp(name, "MemTotal:") == 0) total = val;
             else if (std::strcmp(name, "MemFree:") == 0) free = val;
             else if (std::strcmp(name, "MemAvailable:") == 0) avail = val;
+            else if (std::strcmp(name, "Buffers:") == 0) buffers = val;
+            else if (std::strcmp(name, "Cached:") == 0) cached = val;
             // Skip the "kB" unit token on each line.
             char unit[16];
             fscanf(f, "%15s", unit);
         }
         fclose(f);
         double total_mb = static_cast<double>(total) / 1024.0;
-        double free_mb = static_cast<double>(avail ? avail : free) / 1024.0;
+        // Kernel 3.10 on the R1 has no MemAvailable. Fall back to the classic
+        // "total - free - buffers - cached" instead of "total - free": the
+        // latter counts the reclaimable page cache as used and made the status
+        // page report ~485/490 MB permanently, which hides the real headroom.
+        unsigned long long available = avail;
+        if (available == 0) {
+            available = free + buffers + cached;
+            if (available > total) available = total;
+        }
         info.mem_total_mb = total_mb;
-        info.mem_used_mb = total_mb - free_mb;
+        info.mem_used_mb = total_mb - static_cast<double>(available) / 1024.0;
+    }
+
+    // This process's resident set (/proc/self/statm: pages). Useful to watch the
+    // app's own footprint (native MNN sessions dominate) while tuning memory.
+    f = fopen("/proc/self/statm", "r");
+    if (f != nullptr) {
+        unsigned long long size_pages = 0, rss_pages = 0;
+        if (fscanf(f, "%llu %llu", &size_pages, &rss_pages) == 2) {
+            long page_kb = sysconf(_SC_PAGESIZE) / 1024;
+            if (page_kb <= 0) page_kb = 4;
+            info.app_rss_mb =
+                static_cast<double>(rss_pages) * static_cast<double>(page_kb) / 1024.0;
+        }
+        fclose(f);
     }
 
     f = fopen("/proc/uptime", "r");

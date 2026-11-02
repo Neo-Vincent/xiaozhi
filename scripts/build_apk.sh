@@ -131,6 +131,17 @@ cmake -S "$ROOT/android" -B "$CMAKE_OUT" \
     "${SRC_ARGS[@]}"
 cmake --build "$CMAKE_OUT" -j"$(nproc)"
 cp "$CMAKE_OUT/libxiaozhi.so" "$LIB_OUT/"
+# Ship a *stripped* library. The build output is ~86 MB (it keeps the full
+# symbol table, which is what addr2line/debuggerd symbolication needs on the
+# host). Android extracts native libs into /data/app on every install, so
+# shipping the unstripped file means writing ~86 MB to the eMMC and pulling it
+# through page cache on a 490 MB device that already runs near the memory
+# limit (that is what made `pm install` hang the whole box). Stripping takes it
+# to ~8 MB; keep the unstripped copy in android/build-cmake for crash analysis.
+if [ -x "$TOOLCHAIN/bin/llvm-strip" ]; then
+    "$TOOLCHAIN/bin/llvm-strip" --strip-unneeded "$LIB_OUT/libxiaozhi.so"
+    echo "[apk] stripped libxiaozhi.so: $(du -h "$LIB_OUT/libxiaozhi.so" | cut -f1)"
+fi
 
 # libc++_shared: aarch64 keeps the arm64 tripled lib path; armv7 the old one.
 CXX_TRIPLET="arm-linux-androideabi"

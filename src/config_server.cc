@@ -149,6 +149,7 @@ void ConfigServer::Attach(HttpServer& server) {
         cJSON_AddNumberToObject(root, "cpu_percent", sys.cpu_percent);
         cJSON_AddNumberToObject(root, "mem_used_mb", sys.mem_used_mb);
         cJSON_AddNumberToObject(root, "mem_total_mb", sys.mem_total_mb);
+        cJSON_AddNumberToObject(root, "app_rss_mb", sys.app_rss_mb);
         cJSON_AddNumberToObject(root, "uptime_seconds", sys.uptime_seconds);
         cJSON_AddNumberToObject(root, "volume", cur_volume);
         cJSON_AddNumberToObject(root, "max_volume", cfg_.max_volume);

@@ -27,7 +27,9 @@ Read the relevant doc before acting; do not rely on memory or assumptions:
 - `xiaozhi-cli/config.json.example` — complete config surface.
 - `xiaozhi-cli/r1-deploy/README.md` — R1 system/4-mic HAL patch.
 - `xiaozhi-cli/respeaker/README.md` — ReSpeaker build/deploy.
-- `xiaozhi-cli/docs/*.md` — state machine, thread safety, AEC/mic reuse details.
+- `xiaozhi-cli/docs/*.md` — 状态机、线程安全、AEC/麦复用。
+- `xiaozhi-cli/docs/r1-tts-hang-and-memory.md` — 「播报中但没声音」看门狗、HAL standby、
+  整机死机排查与 APK 体积/内存优化（必读，改动播报超时或打包脚本前先看）。
 - `readme.md` — top-level project summary.
 
 ## Hard rules
@@ -115,6 +117,12 @@ KISSFFT_SRC="$PWD/build-android/_deps/kissfft-src" \
 default is `opensl`. The APK packages models, prompts, the uni4mic helper and a default
 `config.json` from `scripts/build_apk.sh`. If you change default config values, update
 `config.json.example` **and** the heredoc in `scripts/build_apk.sh`.
+
+`build_apk.sh` strips `libxiaozhi.so` before packaging (86MB unstripped → ~8MB; APK
+~9MB instead of ~32MB). Keep it that way: Android extracts native libs to `/data/app`
+on install, and writing 86MB is what made `pm install` hang the whole box on the
+490MB R1. The unstripped copy stays at `android/build-cmake/libxiaozhi.so` for
+`addr2line`/debuggerd symbolization.
 
 `XZ_ENABLE_LOG_PAGE=ON` enables the web log page; default is `OFF`.
 
@@ -294,8 +302,17 @@ Before reporting a change as done:
 - R1 DHCP address changes; confirm with `adb devices -l`.
 - Plain `adb install` hangs; use root `pm install -r`.
 - `pm list packages` can fail with `error: closed`; use `dumpsys package`.
-- `adb push` is very slow; allow minutes.
+- `adb push` is very slow; allow minutes. A stripped build pushes in ~30 s.
 - R1 has ~490 MB RAM and little free memory; avoid parallel heavy work on-device.
+- **`pm install` can hang the whole box** (adb shell dies, then it drops off the network)
+  when free memory is low. Always `am force-stop com.xiaozhi.cli`, `sync`, and
+  `echo 3 > /proc/sys/vm/drop_caches` before installing; never ship an unstripped
+  `libxiaozhi.so` (86MB of install writes).
+- `/api/status` `mem_used_mb` excludes reclaimable cache (3.10 has no `MemAvailable`);
+  `app_rss_mb` is the app's own RSS. Do not read "free memory" from `ps`.
+- A TTS/TTS-like stall is handled by the speaking watchdog in `App::EventLoop`
+  (20 s no data / 30 s no audible audio / 180 s cap). Do not "fix" a stuck reply by
+  touching `OnIncomingAudio`'s `TouchServerActivity()` — that re-breaks the watchdog.
 - `/system` is read-only until remounted; HAL patching is risky and documented separately.
 - The 4-mic HAL debug build floods logcat unless `r1-deploy/patch_uni4mic.sh` is applied.
 - Config saved by the web UI persists across APK upgrades; code defaults do not override it.

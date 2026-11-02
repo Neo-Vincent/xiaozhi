@@ -8,8 +8,9 @@ namespace xzcli {
 // Reads system metrics from /proc (works on Linux and Android).
 struct SystemInfo {
     double cpu_percent = 0.0;   // overall CPU usage since last query
-    double mem_used_mb = 0.0;
+    double mem_used_mb = 0.0;   // used excluding reclaimable cache (best effort)
     double mem_total_mb = 0.0;
+    double app_rss_mb = 0.0;    // this process's RSS (native MNN models dominate)
     double uptime_seconds = 0.0;  // raw uptime in seconds
     std::string model;          // e.g. "rk322x-box"
 };
