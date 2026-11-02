@@ -62,15 +62,32 @@ bool MediaPlayer::RingPush(const int16_t* data, size_t samples, int64_t stall_ms
     // consumer (the audio device) stalls, this would block forever; bound the
     // wait so the decode loop can detect the stall and end the track.
     const auto t0 = std::chrono::steady_clock::now();
-    const auto deadline = t0 + std::chrono::milliseconds(stall_ms);
+    auto deadline = t0 + std::chrono::milliseconds(stall_ms);
     size_t available = (ring_tail_ + ring_cap_ - ring_head_) % ring_cap_;
     size_t free_space = ring_cap_ - 1 - available;
     while (free_space < samples && !abort_ && state_ != IMediaPlayer::PlayerState::kIdle) {
         // A pause intentionally stops the output thread from draining the ring,
         // so a full ring during kPaused is NOT a stall: keep waiting (released
         // by Resume()/Stop()) instead of force-ending the track.
-        if (state_ != IMediaPlayer::PlayerState::kPaused &&
-            std::chrono::steady_clock::now() >= deadline) {
+        //
+        // The assistant's TTS owning the speaker has the same effect: while it
+        // streams, the shared OpenSL queue is full of TTS frames, so the music
+        // output thread is throttled and the ring stays full. That is not a
+        // stalled device either - treating it as one used to stop a healthy
+        // track every time "下一首" raced the reply (observed on the R1).
+        //
+        // While waiting for either of those legitimate reasons, the stall clock
+        // must be re-armed: otherwise a RingPush that waited >stall_ms during a
+        // pause/reply trips the moment playback resumes and the track is killed
+        // (observed: "music paused" for a long reply -> immediate
+        // "playback stalled; stopping track" on tts:stop).
+        const bool legit_wait =
+            (state_ == IMediaPlayer::PlayerState::kPaused) ||
+            (start_gate_ && !start_gate_());
+        if (legit_wait) {
+            deadline = std::chrono::steady_clock::now() +
+                       std::chrono::milliseconds(stall_ms);
+        } else if (std::chrono::steady_clock::now() >= deadline) {
             return false;
         }
         ring_cv_.wait_for(lock, std::chrono::milliseconds(5));

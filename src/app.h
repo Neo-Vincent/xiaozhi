@@ -552,6 +552,19 @@ private:
     // Steady-clock ms of the last incoming server message (audio or JSON). The
     // event loop ends a session after 120 s without server data (ESP32 aligned).
     std::atomic<int64_t> last_server_activity_ms_{0};
+    // Speaking (TTS) progress watchdog. The server may keep the link busy with
+    // audio that has no audible content at all (observed: a TTS backend produced
+    // ~5 minutes of silent frames for two short sentences, so the R1 showed
+    // "播报中" with no sound for minutes; another failure trickled 60 ms frames
+    // every few seconds). "Audio packets keep arriving" must therefore not count
+    // as reply progress on its own:
+    //   speaking_start_ms_ - tts:start time of the current reply (hard cap);
+    //   last_loud_tts_ms_  - wall clock of the last decoded TTS frame whose RMS
+    //                        was above kTtsSilenceRms (playback thread).
+    // The event loop ends the session when no audible TTS has been produced for
+    // kSpeakingSilenceMs or the reply exceeds kSpeakingMaxMs.
+    std::atomic<int64_t> speaking_start_ms_{0};
+    std::atomic<int64_t> last_loud_tts_ms_{0};
     // Steady-clock ms of the last playback keep-alive nudge (see audio_io.h).
     int64_t last_keepalive_ms_ = 0;
     // Steady-clock ms of the last music.playing heartbeat sent to the server.

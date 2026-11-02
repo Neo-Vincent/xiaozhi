@@ -68,10 +68,27 @@ constexpr int64_t kMusicInterruptSilenceMs = 5 * 1000;
 
 // Speaking stall: if the server sent tts:start but then no data arrives (a hang
 // mid-reply, e.g. a music search that died), the device would otherwise sit in
-// kSpeaking until the 120 s session timeout. A real reply never triggers this:
-// TTS audio streams continuously, so there is no >20 s gap with zero server
-// data (a server-side fetch happens in kListening, after tts:stop).
+// kSpeaking until the 120 s session timeout.
 constexpr int64_t kSpeakingStallMs = 20 * 1000;
+
+// Speaking silence stall: a broken/slow TTS backend can keep the link busy with
+// padded or empty Opus frames forever, so "more audio arrived" alone never
+// proves the reply is progressing (observed on the R1: ~5 minutes of silent TTS
+// frames for two short sentences with mic level 0, and later a 60 s trickle of
+// 60 ms frames that kept the HAL in a standby/reopen loop). If no *audible* TTS
+// PCM has been decoded for this long while kSpeaking, the reply is dead: end the
+// session instead of leaving the device in "播报中" with nothing playing. Real
+// speech never leaves a gap this long inside one reply (slow tool calls happen
+// before tts:start / between sentences and are covered by kSpeakingStallMs).
+constexpr int64_t kSpeakingSilenceMs = 30 * 1000;
+
+// Hard cap for one spoken reply. Safety net for a server that keeps producing
+// audible-but-endless TTS (a loop): no normal answer talks for 3 minutes.
+constexpr int64_t kSpeakingMaxMs = 180 * 1000;
+
+// Decoded TTS frames below this RMS (-54 dBFS) count as silence for the
+// silent-stream watchdog above.
+constexpr float kTtsSilenceRms = 0.002f;
 
 // Steady-clock epoch milliseconds.
 int64_t NowMs() {
@@ -841,6 +858,10 @@ void App::HandleServerJson(const cJSON* root) {
         if (st != nullptr && cJSON_IsString(st)) {
             if (std::strcmp(st->valuestring, "start") == 0) {
                 session_had_tts_ = true;
+                // Start the speaking-progress watchdog for this reply: from here
+                // on, only actual (audible) TTS progress keeps kSpeaking alive.
+                speaking_start_ms_.store(NowMs());
+                last_loud_tts_ms_.store(NowMs());
                 // The reply is the rest of this turn: close the uplink gate and
                 // cancel any follow-up window. The next window opens at
                 // tts:stop.
@@ -1796,6 +1817,18 @@ void App::PlaybackLoop() {
         if (calib_ && calib_->calibrating()) {
             continue;  // AEC calibration owns the speaker.
         }
+        // Music owns the speaker (TTS and music never overlap on the R1). A TTS
+        // packet that shows up while a track plays is stale - typically the tail
+        // of a stream the server kept sending after tts:stop. Pushing it would
+        // only block Play() for 2 s before dropping it (and can starve the
+        // track), so discard it here. kIdle is the same case after a speaking
+        // stall / session end: the reply is over, only the server's leftover
+        // stream remains, and a new reply re-enters through kSpeaking with its
+        // own tts:start (a real reply is never played from kIdle -> the common
+        // turn path is kListening -> kSpeaking).
+        if (State() == DeviceState::kIdle || State() == DeviceState::kMusic) {
+            continue;
+        }
         // Re-init the decoder if the server changed the downlink sample rate.
         if (item.packet->sample_rate > 0 &&
             item.packet->sample_rate != decode_codec_->decoder_sample_rate()) {
@@ -1811,6 +1844,15 @@ void App::PlaybackLoop() {
         }
         if (decode_pcm_.empty()) {
             continue;
+        }
+        // Feeding the speaking-progress watchdog: remember when the reply last
+        // produced *audible* TTS. A broken backend can stream empty frames (or
+        // trickle a 60 ms frame every few seconds) for minutes; the event loop
+        // ends the session when this goes stale by kSpeakingSilenceMs. Only
+        // measured while kSpeaking so music/prompts don't count.
+        if (State() == DeviceState::kSpeaking &&
+            PcmRmsLevel01(decode_pcm_.data(), decode_pcm_.size()) >= kTtsSilenceRms) {
+            last_loud_tts_ms_.store(NowMs());
         }
         XZ_LOGD("[app] decoded %zu samples -> audio_->Play", decode_pcm_.size());
         audio_->Play(decode_pcm_.data(), decode_pcm_.size());
@@ -2805,15 +2847,34 @@ void App::EventLoop() {
                     EndSession(true);
                 }
             }
-            // Speaking stall: the server sent tts:start but then went quiet (a
-            // hang mid-reply). End the session instead of waiting for the 120 s
-            // timeout; music the wake suspended resumes too.
-            if (running_ && State() == DeviceState::kSpeaking &&
-                NowMs() - last_server_activity_ms_.load() > kSpeakingStallMs) {
-                fprintf(stderr,
-                        "\n[app] speaking stalled (%lld s no server data); ending session\n",
-                        (long long)(kSpeakingStallMs / 1000));
-                EndSession(true, music_suspended_);
+            // Speaking stall: the server sent tts:start but the reply stopped
+            // making progress. Three cases, all of which otherwise leave the
+            // device in kSpeaking forever (the 120 s session timeout cannot
+            // catch the silent-stream ones, because downlink audio keeps
+            // arriving):
+            //   - no server data at all for kSpeakingStallMs;
+            //   - no audible TTS decoded for kSpeakingSilenceMs (a broken TTS
+            //     backend streaming empty frames, or a slow trickle of them:
+            //     "播报中" with no sound);
+            //   - the reply exceeds the hard cap kSpeakingMaxMs.
+            if (running_ && State() == DeviceState::kSpeaking) {
+                const int64_t now = NowMs();
+                const int64_t start = speaking_start_ms_.load();
+                const char* stall = nullptr;
+                const int64_t since = start > 0 ? now - start : -1;
+                if (since > kSpeakingMaxMs) {
+                    stall = "reply too long";
+                } else if (now - last_server_activity_ms_.load() > kSpeakingStallMs) {
+                    stall = "no server data";
+                } else if (now - last_loud_tts_ms_.load() > kSpeakingSilenceMs) {
+                    stall = "no audible TTS audio";
+                }
+                if (stall != nullptr) {
+                    fprintf(stderr,
+                            "\n[app] speaking stalled (%s, %lld s); ending session\n",
+                            stall, (long long)(since / 1000));
+                    EndSession(true, music_suspended_);
+                }
             }
             // Music heartbeat: keep the server's no-voice session timeout from
             // dropping the connection while a track is playing.
